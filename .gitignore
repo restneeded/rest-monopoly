@@ -1,0 +1,29 @@
+# deps
+node_modules/
+
+# build output
+dist/
+*.tsbuildinfo
+
+# tsc emit from vite.config.ts (we keep only the .ts source)
+client/vite.config.js
+client/vite.config.d.ts
+
+# env / secrets
+.env
+.env.*
+!.env.example
+
+# logs
+*.log
+npm-debug.log*
+
+# editor
+.vscode/
+.idea/
+.DS_Store
+
+# pm2 / certs (in case anything ever lands at the project root)
+*.pem
+*.key
+ecosystem.local.cjs
