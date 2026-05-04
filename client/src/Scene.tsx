@@ -172,7 +172,6 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
         finished={finished}
         controlsRef={controlsRef}
       />
-      <CameraBreathing />
 
       {/* Phase 16 lighting: warmer key, softer fill, deeper rim, larger softer shadows. */}
       <ambientLight intensity={0.42} color="#fbe8ce" />
@@ -278,16 +277,6 @@ export function GameCanvas({
 }
 
 void THREE;
-
-function CameraBreathing() {
-  // Phase 16: minimal cinematic breathing — only nudges camera Y/X by tiny sin offsets.
-  const { camera } = useThree();
-  const baseRef = useRef<{ x: number; y: number } | null>(null);
-  useFrame(() => {
-    if (!baseRef.current) baseRef.current = { x: camera.position.x, y: camera.position.y };
-    const t = performance.now();
-    camera.position.y += Math.sin(t * 0.0011) * 0.018;
-    camera.position.x += Math.cos(t * 0.00077) * 0.012;
-  });
-  return null;
-}
+// Phase 17: removed CameraBreathing — was introducing an unsettling drift even
+// when the user wasn't interacting. Camera now stays static at the default
+// position, with only OrbitControls and CameraFocus moving it.

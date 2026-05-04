@@ -1,57 +1,51 @@
-// Phase 11 board overhaul (preserved):
-//   - Felt base wrapped in <RigidBody type="fixed" colliders="cuboid"> so dice
-//     can never fall through. The visible felt is the SAME mesh used for the
-//     collider — no more invisible-floor desync.
-//   - Cream tile faces with prominent OUTER colored bands.
-//   - Each property tile shows its name + price.
-//   - Chance / Community Chest / corners get distinct visual treatments.
-//   - Railroads/utilities/tax get their own decorations.
-//   - Gold trim ring around the board for richer Monopoly feel.
+// Phase 17 board rewrite: textured-tile rendering pipeline.
 //
-// Phase 12 polish:
-//   - PER-SIDE text orientation. Bottom side reads naturally from the default
-//     camera. Top side rotated 180° so it isn't mirrored. Side text is
-//     rotated ±90° so it reads when you tilt your head / orbit to the side.
-//     Letter tops on every side point INWARD toward the board center, which
-//     also matches the convention of placing the OUTER color band along the
-//     outer edge.
-//   - INNER-FACING decorations. Each tile's icon (chest lock, train, car
-//     bonnet, etc.) is rotated so its "front" points toward the inner edge of
-//     the board, instead of always facing +Z.
-//   - Long property names use a tighter font + maxWidth so two-word names
-//     wrap into two lines instead of overflowing.
-//   - Building emergence overshoot bumped (1.3 from 1.1) and dust sparkle
-//     count tripled for more visible "pop" on house/hotel placement.
+// What changed vs. phase 16:
+//   - The drei <Text> per-tile rendering is gone. Each tile is now a single
+//     box mesh with a high-resolution canvas-rendered texture on the +Y face
+//     (see tileTextures.ts). Property names are razor-sharp regardless of
+//     viewing angle.
+//   - Per-side text orientation is a SINGLE `rotation.y` on the box mesh
+//     (no inner-facing rotations, no separate text/icon layers).
+//   - When a player completes a color group, every tile in that group
+//     emits a soft pulse glow in the group color.
+//   - All gameplay overlays preserved: owner markers, houses, hotel,
+//     mortgage badge, building emergence + dust, felt surface, gold trim.
+//
+// Geometry recap (from board.ts):
+//   World axes: +X right, +Y up, +Z toward the default camera (which sits
+//   at [0, 11.5, 13]).
+//   GO is at (+X, +Z); travel goes counter-clockwise.
+//   Side tile dims after rotation: bottom/top use (sideW × sideD), left/right
+//   use (sideD × sideW). Local box geometry is always (sideW, T, sideD) and
+//   the rotation.y per side puts world dimensions in the right place.
 
-import { Text, Sparkles, useTexture } from "@react-three/drei";
+import { Sparkles, Text, useTexture } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
 import { RigidBody } from "@react-three/rapier";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { easeOutBack, easeInCubic, clamp01 } from "./anim";
 import {
   BOARD_SIZE,
-  BOARD_THICKNESS,
   CORNER_SIZE,
   TILES,
+  SIDE_TILE_WIDTH,
+  SIDE_DEPTH,
   TILE_THICKNESS,
   COLOR_GROUP_HEX,
+  type ColorGroup,
   type SideKind,
   type Tile,
-  tileBandColor,
   tileTransform,
+  colorGroupTiles,
 } from "./board";
+import { makeTileTexture } from "./tileTextures";
 import type { BuildingState, GamePlayer } from "./types";
 
-const TILE_BG = "#f6ecd4";
 const FELT = "#1a5e2f";
 const TRIM_GOLD = "#d4af37";
 const LABEL = "#1a1a1a";
-const PRICE_LABEL = "#3a3a3a";
-
-const CHANCE_BG = "#f7941d";
-const CC_BG = "#0072bb";
-const SYMBOL_GOLD = "#f3d765";
 
 const TILE_Y = TILE_THICKNESS / 2;
 
@@ -59,150 +53,112 @@ const MARKER_RADIUS = 0.13;
 const MARKER_HEIGHT = 0.045;
 const MARKER_Y = TILE_THICKNESS + MARKER_HEIGHT / 2 + 0.001;
 
-// Property names that are too long for the standard NAME_FONT — use a smaller
-// font + 2-line wrap via maxWidth.
-const LONG_NAMES = new Set<string>([
-  "Mediterranean Ave",
-  "Connecticut Ave",
-  "St. Charles Place",
-  "Pennsylvania RR",
-  "St. James Place",
-  "Tennessee Ave",
-  "Kentucky Ave",
-  "Indiana Ave",
-  "Illinois Ave",
-  "B&O Railroad",
-  "Atlantic Ave",
-  "Ventnor Ave",
-  "Marvin Gardens",
-  "Pacific Ave",
-  "North Carolina Ave",
-  "Pennsylvania Ave",
-  "Reading Railroad",
-  "Electric Company",
-]);
-
-interface BoardTileProps {
-  tile: Tile;
-  ownerColor?: string;
-  building?: BuildingState;
-}
-
-function BoardTile({ tile, ownerColor, building }: BoardTileProps) {
-  const { x, z, side, width, depth } = tileTransform(tile.index);
-  const band = tileBandColor(tile);
-
-  let faceColor = TILE_BG;
-  if (tile.kind === "chance") faceColor = CHANCE_BG;
-  else if (tile.kind === "community-chest") faceColor = CC_BG;
-
-  const textRotY = textRotForSide(side);
-  const innerRotY = innerFacingRotY(side);
-  const innerShift = innerOffsetVec(side, width, depth);
-
-  return (
-    <group>
-      <mesh position={[x, TILE_Y, z]} receiveShadow castShadow={false}>
-        <boxGeometry args={[width, TILE_THICKNESS, depth]} />
-        <meshStandardMaterial color={faceColor} roughness={0.6} />
-      </mesh>
-
-      {band && tile.kind === "property" && (
-        <ColorBand x={x} z={z} side={side} width={width} depth={depth} color={band} />
-      )}
-
-      {tile.kind === "property" && (
-        <PropertyDeco tile={tile} x={x} z={z} side={side} width={width} depth={depth} textRotY={textRotY} innerShift={innerShift} />
-      )}
-      {tile.kind === "railroad" && (
-        <RailroadDeco x={x} z={z} side={side} width={width} depth={depth} textRotY={textRotY} innerRotY={innerRotY} name={tile.name} />
-      )}
-      {tile.kind === "utility" && (
-        <UtilityDeco x={x} z={z} side={side} width={width} depth={depth} textRotY={textRotY} name={tile.name} />
-      )}
-      {tile.kind === "tax" && (
-        <TaxDeco x={x} z={z} side={side} width={width} depth={depth} textRotY={textRotY} name={tile.name} />
-      )}
-      {tile.kind === "chance" && (
-        <ChanceDeco x={x} z={z} side={side} width={width} depth={depth} textRotY={textRotY} />
-      )}
-      {tile.kind === "community-chest" && (
-        <CCDeco x={x} z={z} side={side} width={width} depth={depth} textRotY={textRotY} innerRotY={innerRotY} />
-      )}
-      {tile.kind === "go" && <GoCorner x={x} z={z} width={width} depth={depth} />}
-      {tile.kind === "jail" && <JailCorner x={x} z={z} width={width} depth={depth} />}
-      {tile.kind === "free-parking" && <FreeParkingCorner x={x} z={z} width={width} depth={depth} />}
-      {tile.kind === "go-to-jail" && <GoToJailCorner x={x} z={z} width={width} depth={depth} />}
-
-      {ownerColor && (
-        <OwnerMarker x={x} z={z} side={side} width={width} depth={depth} color={ownerColor} mortgaged={!!building?.mortgaged} />
-      )}
-
-      {building && building.houses > 0 && building.houses < 5 && (
-        <Houses count={building.houses} side={side} cx={x} cz={z} width={width} depth={depth} />
-      )}
-      {building && building.houses === 5 && (
-        <Hotel side={side} cx={x} cz={z} width={width} depth={depth} />
-      )}
-
-      {building?.mortgaged && (
-        <Text
-          position={[x + innerShift.x * 0.4, TILE_Y + TILE_THICKNESS / 2 + 0.02, z + innerShift.z * 0.4]}
-          rotation={[-Math.PI / 2, textRotY, 0]}
-          fontSize={0.085}
-          color="#aa1111"
-          anchorX="center"
-          anchorY="middle"
-          outlineWidth={0.005}
-          outlineColor="#fff"
-        >
-          MORTGAGED
-        </Text>
-      )}
-    </group>
-  );
-}
-
-interface ColorBandProps {
-  x: number; z: number; side: SideKind; width: number; depth: number; color: string;
-}
-
-function ColorBand({ x, z, side, width, depth, color }: ColorBandProps) {
-  const bandPortion = 0.30;
-  let bw = width;
-  let bd = depth * bandPortion;
-  let bx = x;
-  let bz = z;
+// Y-rotation per side, derived in tileTextures.ts comments. Canvas top
+// (default Three UV +Z direction) ends up pointing toward the OUTER edge of
+// the tile, which matches the color-band side.
+function sideRotationY(side: SideKind): number {
   switch (side) {
-    case "bottom": bz = z + depth / 2 - bd / 2; break;
-    case "top": bz = z - depth / 2 + bd / 2; break;
-    case "left":
-      bw = width * bandPortion; bd = depth;
-      bx = x - width / 2 + bw / 2;
-      break;
-    case "right":
-      bw = width * bandPortion; bd = depth;
-      bx = x + width / 2 - bw / 2;
-      break;
-    case "corner": return null;
+    case "bottom": return 0;
+    case "top": return Math.PI;
+    case "left": return -Math.PI / 2;
+    case "right": return Math.PI / 2;
+    case "corner": return 0; // overridden per-tile for corners
   }
-  const bandY = TILE_THICKNESS + 0.014;
+}
+
+// Corner orientation: each corner reads naturally from the side it begins.
+function cornerRotationY(idx: number): number {
+  switch (idx) {
+    case 0: return 0;          // GO -> bottom row
+    case 10: return -Math.PI / 2; // Jail -> left side begins here
+    case 20: return Math.PI;    // Free Parking -> top row
+    case 30: return Math.PI / 2; // Go to Jail -> right side begins here
+    default: return 0;
+  }
+}
+
+// What we pass to each tile face — pre-derived per-tile state.
+interface TileFaceProps {
+  tile: Tile;
+  glowColor: string | null;
+  pulseRef: React.MutableRefObject<number>;
+}
+
+function TileFace({ tile, glowColor, pulseRef }: TileFaceProps) {
+  const { x, z, side } = tileTransform(tile.index);
+  const matRef = useRef<THREE.MeshStandardMaterial>(null!);
+
+  // Generate (and cache) the canvas texture for this tile.
+  const texture = useMemo(() => makeTileTexture(tile), [tile]);
+
+  // Local geometry: side tiles use (sideW, T, sideD); corners are square.
+  const isCorner = side === "corner";
+  const geomW = isCorner ? CORNER_SIZE : SIDE_TILE_WIDTH;
+  const geomD = isCorner ? CORNER_SIZE : SIDE_DEPTH;
+
+  const rotY = isCorner ? cornerRotationY(tile.index) : sideRotationY(side);
+
+  // Pulse the emissive intensity each frame for tiles that are part of a
+  // completed monopoly. Only updates when glowColor is non-null — otherwise
+  // the material stays at emissiveIntensity = 0.
+  useFrame(() => {
+    if (!matRef.current) return;
+    if (glowColor) {
+      const pulse = 0.10 + 0.10 * pulseRef.current;
+      if (matRef.current.emissiveIntensity !== pulse) {
+        matRef.current.emissiveIntensity = pulse;
+      }
+    } else if (matRef.current.emissiveIntensity > 0) {
+      matRef.current.emissiveIntensity = 0;
+    }
+  });
+
+  // When glowColor changes, set the material's emissive color synchronously.
+  useEffect(() => {
+    if (!matRef.current) return;
+    if (glowColor) matRef.current.emissive = new THREE.Color(glowColor);
+    else matRef.current.emissive = new THREE.Color("#000000");
+  }, [glowColor]);
+
   return (
-    <mesh position={[bx, bandY, bz]} receiveShadow>
-      <boxGeometry args={[bw, 0.025, bd]} />
-      <meshStandardMaterial color={color} roughness={0.45} metalness={0.05} emissive={color} emissiveIntensity={0.08} />
+    <mesh
+      position={[x, TILE_Y, z]}
+      rotation={[0, rotY, 0]}
+      castShadow={false}
+      receiveShadow
+    >
+      <boxGeometry args={[geomW, TILE_THICKNESS, geomD]} />
+      <meshStandardMaterial
+        ref={matRef}
+        map={texture}
+        roughness={0.62}
+        metalness={0.02}
+      />
     </mesh>
   );
 }
 
-const NAME_FONT = 0.10;
-const NAME_FONT_LONG = 0.082;
-const PRICE_FONT = 0.075;
-const CORNER_FONT = 0.22;
-const TEXT_Y = TILE_THICKNESS + 0.025;
+// ---------- gameplay overlays (unchanged behavior, simplified) ----------
 
-interface DecoCommon {
-  x: number; z: number; side: SideKind; width: number; depth: number; textRotY: number;
+interface OwnerMarkerProps {
+  x: number; z: number; side: SideKind; width: number; depth: number; color: string; mortgaged: boolean;
+}
+
+function OwnerMarker({ x, z, side, width, depth, color, mortgaged }: OwnerMarkerProps) {
+  const inner = innerOffsetVec(side, width, depth);
+  const off = scaleInner(inner, 0.78);
+  return (
+    <mesh position={[x + off.x, MARKER_Y, z + off.z]} castShadow receiveShadow>
+      <cylinderGeometry args={[MARKER_RADIUS, MARKER_RADIUS, MARKER_HEIGHT, 24]} />
+      <meshStandardMaterial
+        color={color}
+        roughness={0.45}
+        metalness={0.15}
+        opacity={mortgaged ? 0.45 : 1.0}
+        transparent={mortgaged}
+      />
+    </mesh>
+  );
 }
 
 function innerOffsetVec(side: SideKind, width: number, depth: number): { x: number; z: number } {
@@ -215,421 +171,8 @@ function innerOffsetVec(side: SideKind, width: number, depth: number): { x: numb
   }
 }
 
-function PropertyDeco({ tile, x, z, side, width, depth, textRotY, innerShift }: DecoCommon & { tile: Tile; innerShift: { x: number; z: number } }) {
-  const nameOffset = scaleInner(innerShift, 0.18);
-  const priceOffset = scaleInner(innerShift, 0.55);
-  // Long names: smaller font + maxWidth tuned to wrap into 2 lines.
-  const isLong = LONG_NAMES.has(tile.name);
-  const fontSize = isLong ? NAME_FONT_LONG : NAME_FONT;
-  // Side tiles are deeper than they are wide (or vice-versa). Use the tile's
-  // INNER dimension along the direction of text so wrapping is sensible.
-  // For top/bottom: text runs along width (X). For left/right: along depth (Z).
-  const horizontal = side === "bottom" || side === "top";
-  const innerDim = horizontal ? width : depth;
-  const maxW = innerDim * 0.86;
-  void side;
-  return (
-    <group>
-      <Text
-        position={[x + nameOffset.x, TEXT_Y, z + nameOffset.z]}
-        rotation={[-Math.PI / 2, textRotY, 0]}
-        fontSize={fontSize}
-        color={LABEL}
-        anchorX="center"
-        anchorY="middle"
-        maxWidth={maxW}
-        textAlign="center"
-        lineHeight={1.0}
-      >
-        {tile.name}
-      </Text>
-      {tile.price !== undefined && (
-        <Text
-          position={[x + priceOffset.x, TEXT_Y, z + priceOffset.z]}
-          rotation={[-Math.PI / 2, textRotY, 0]}
-          fontSize={PRICE_FONT}
-          color={PRICE_LABEL}
-          anchorX="center"
-          anchorY="middle"
-        >
-          {`$${tile.price}`}
-        </Text>
-      )}
-    </group>
-  );
-}
-
-function RailroadDeco({ x, z, side, width, depth, textRotY, innerRotY, name }: DecoCommon & { innerRotY: number; name: string }) {
-  const inner = innerOffsetVec(side, width, depth);
-  const nameOffset = scaleInner(inner, 0.22);
-  const iconOffset = scaleInner(inner, -0.45);
-  const isLong = LONG_NAMES.has(name);
-  const fontSize = (isLong ? NAME_FONT_LONG : NAME_FONT) * 0.95;
-  const horizontal = side === "bottom" || side === "top";
-  const innerDim = horizontal ? width : depth;
-  const maxW = innerDim * 0.86;
-  return (
-    <group>
-      <Text
-        position={[x + nameOffset.x, TEXT_Y, z + nameOffset.z]}
-        rotation={[-Math.PI / 2, textRotY, 0]}
-        fontSize={fontSize}
-        color={LABEL}
-        anchorX="center"
-        anchorY="middle"
-        maxWidth={maxW}
-        textAlign="center"
-        lineHeight={1.0}
-      >
-        {name}
-      </Text>
-      <TrainIcon cx={x + iconOffset.x} cz={z + iconOffset.z} rotY={innerRotY} scale={Math.min(width, depth) * 0.55} />
-    </group>
-  );
-}
-
-function UtilityDeco({ x, z, side, width, depth, textRotY, name }: DecoCommon & { name: string }) {
-  const inner = innerOffsetVec(side, width, depth);
-  const nameOffset = scaleInner(inner, 0.22);
-  const iconOffset = scaleInner(inner, -0.45);
-  const isElectric = name.includes("Electric");
-  const isLong = LONG_NAMES.has(name);
-  const fontSize = isLong ? NAME_FONT_LONG : NAME_FONT;
-  const horizontal = side === "bottom" || side === "top";
-  const innerDim = horizontal ? width : depth;
-  const maxW = innerDim * 0.86;
-  return (
-    <group>
-      <Text
-        position={[x + nameOffset.x, TEXT_Y, z + nameOffset.z]}
-        rotation={[-Math.PI / 2, textRotY, 0]}
-        fontSize={fontSize}
-        color={LABEL}
-        anchorX="center"
-        anchorY="middle"
-        maxWidth={maxW}
-        textAlign="center"
-        lineHeight={1.0}
-      >
-        {name}
-      </Text>
-      <UtilityIcon cx={x + iconOffset.x} cz={z + iconOffset.z} scale={Math.min(width, depth) * 0.45} isElectric={isElectric} />
-    </group>
-  );
-}
-
-function TaxDeco({ x, z, side, width, depth, textRotY, name }: DecoCommon & { name: string }) {
-  const inner = innerOffsetVec(side, width, depth);
-  const nameOffset = scaleInner(inner, 0.22);
-  const iconOffset = scaleInner(inner, -0.45);
-  return (
-    <group>
-      <Text
-        position={[x + nameOffset.x, TEXT_Y, z + nameOffset.z]}
-        rotation={[-Math.PI / 2, textRotY, 0]}
-        fontSize={NAME_FONT}
-        color={LABEL}
-        anchorX="center"
-        anchorY="middle"
-        maxWidth={Math.max(width, depth) * 0.85}
-        textAlign="center"
-      >
-        {name}
-      </Text>
-      <Text
-        position={[x + iconOffset.x, TEXT_Y, z + iconOffset.z]}
-        rotation={[-Math.PI / 2, textRotY, 0]}
-        fontSize={NAME_FONT * 1.8}
-        color="#1a6f1a"
-        anchorX="center"
-        anchorY="middle"
-      >
-        $
-      </Text>
-    </group>
-  );
-}
-
-function ChanceDeco({ x, z, side, width, depth, textRotY }: DecoCommon) {
-  const inner = innerOffsetVec(side, width, depth);
-  const labelOffset = scaleInner(inner, 0.40);
-  return (
-    <group>
-      <Text
-        position={[x, TEXT_Y, z]}
-        rotation={[-Math.PI / 2, textRotY, 0]}
-        fontSize={NAME_FONT * 2.6}
-        color={SYMBOL_GOLD}
-        anchorX="center"
-        anchorY="middle"
-        outlineWidth={0.008}
-        outlineColor="#5b3304"
-      >
-        ?
-      </Text>
-      <Text
-        position={[x + labelOffset.x, TEXT_Y, z + labelOffset.z]}
-        rotation={[-Math.PI / 2, textRotY, 0]}
-        fontSize={NAME_FONT * 0.75}
-        color="#fff8e0"
-        anchorX="center"
-        anchorY="middle"
-        outlineWidth={0.004}
-        outlineColor="#5b3304"
-      >
-        CHANCE
-      </Text>
-    </group>
-  );
-}
-
-function CCDeco({ x, z, side, width, depth, textRotY, innerRotY }: DecoCommon & { innerRotY: number }) {
-  const inner = innerOffsetVec(side, width, depth);
-  const labelOffset = scaleInner(inner, 0.40);
-  const iconOffset = scaleInner(inner, -0.05);
-  return (
-    <group>
-      <ChestIcon cx={x + iconOffset.x} cz={z + iconOffset.z} rotY={innerRotY} scale={Math.min(width, depth) * 0.55} />
-      <Text
-        position={[x + labelOffset.x, TEXT_Y, z + labelOffset.z]}
-        rotation={[-Math.PI / 2, textRotY, 0]}
-        fontSize={NAME_FONT * 0.65}
-        color="#fff"
-        anchorX="center"
-        anchorY="middle"
-        outlineWidth={0.004}
-        outlineColor="#062a4a"
-      >
-        COMM. CHEST
-      </Text>
-    </group>
-  );
-}
-
-interface CornerProps { x: number; z: number; width: number; depth: number; }
-
-function GoCorner({ x, z }: CornerProps) {
-  return (
-    <group>
-      <Text
-        position={[x, TEXT_Y, z + 0.05]}
-        rotation={[-Math.PI / 2, Math.PI / 4, 0]}
-        fontSize={CORNER_FONT}
-        color="#cc2929"
-        anchorX="center"
-        anchorY="middle"
-        outlineWidth={0.012}
-        outlineColor="#5b0c0c"
-      >
-        GO
-      </Text>
-      <mesh position={[x - 0.25, TEXT_Y, z + 0.45]} rotation={[-Math.PI / 2, 0, Math.PI / 2]}>
-        <coneGeometry args={[0.13, 0.32, 3]} />
-        <meshStandardMaterial color="#cc2929" emissive="#cc2929" emissiveIntensity={0.15} />
-      </mesh>
-    </group>
-  );
-}
-
-function JailCorner({ x, z }: CornerProps) {
-  const cellSize = 0.7;
-  const cellX = x + 0.30;
-  const cellZ = z + 0.30;
-  return (
-    <group>
-      <mesh position={[cellX, TILE_THICKNESS + 0.012, cellZ]} receiveShadow>
-        <boxGeometry args={[cellSize, 0.025, cellSize]} />
-        <meshStandardMaterial color="#f7941d" roughness={0.5} />
-      </mesh>
-      {[-0.22, 0, 0.22].map((off) => (
-        <mesh key={off} position={[cellX + off, TILE_THICKNESS + 0.10, cellZ]} castShadow>
-          <cylinderGeometry args={[0.018, 0.018, 0.20, 8]} />
-          <meshStandardMaterial color="#222" metalness={0.7} roughness={0.4} />
-        </mesh>
-      ))}
-      <Text
-        position={[cellX, TEXT_Y, cellZ]}
-        rotation={[-Math.PI / 2, -Math.PI / 4, 0]}
-        fontSize={0.13}
-        color="#fff"
-        anchorX="center"
-        anchorY="middle"
-        outlineWidth={0.005}
-        outlineColor="#5b3304"
-      >
-        JAIL
-      </Text>
-      <Text
-        position={[x - 0.42, TEXT_Y, z - 0.42]}
-        rotation={[-Math.PI / 2, -Math.PI * 3 / 4, 0]}
-        fontSize={0.085}
-        color={LABEL}
-        anchorX="center"
-        anchorY="middle"
-      >
-        JUST VISITING
-      </Text>
-    </group>
-  );
-}
-
-function FreeParkingCorner({ x, z }: CornerProps) {
-  return (
-    <group>
-      <Text
-        position={[x, TEXT_Y, z - 0.42]}
-        rotation={[-Math.PI / 2, -Math.PI * 3 / 4, 0]}
-        fontSize={0.11}
-        color="#cc2929"
-        anchorX="center"
-        anchorY="middle"
-        outlineWidth={0.006}
-        outlineColor="#3b0a0a"
-      >
-        FREE PARKING
-      </Text>
-      <CarIcon cx={x} cz={z + 0.05} rotY={Math.PI / 4} scale={1} />
-    </group>
-  );
-}
-
-function GoToJailCorner({ x, z }: CornerProps) {
-  return (
-    <group>
-      <Text
-        position={[x, TEXT_Y, z + 0.30]}
-        rotation={[-Math.PI / 2, Math.PI * 3 / 4, 0]}
-        fontSize={0.13}
-        color="#cc2929"
-        anchorX="center"
-        anchorY="middle"
-        outlineWidth={0.008}
-        outlineColor="#3b0a0a"
-        maxWidth={1.3}
-        textAlign="center"
-      >
-        GO TO JAIL
-      </Text>
-      <mesh position={[x - 0.10, TEXT_Y, z - 0.30]} rotation={[-Math.PI / 2, 0, -Math.PI * 3 / 4]}>
-        <coneGeometry args={[0.14, 0.34, 3]} />
-        <meshStandardMaterial color="#cc2929" />
-      </mesh>
-    </group>
-  );
-}
-
-function TrainIcon({ cx, cz, rotY, scale }: { cx: number; cz: number; rotY: number; scale: number }) {
-  const s = scale;
-  const y = TILE_THICKNESS + 0.05;
-  return (
-    <group position={[cx, y, cz]} rotation={[0, rotY, 0]}>
-      <mesh castShadow>
-        <boxGeometry args={[0.7 * s, 0.18 * s, 0.28 * s]} />
-        <meshStandardMaterial color="#2c2c2c" roughness={0.5} />
-      </mesh>
-      <mesh position={[0.18 * s, 0.16 * s, 0]} castShadow>
-        <boxGeometry args={[0.30 * s, 0.16 * s, 0.22 * s]} />
-        <meshStandardMaterial color="#3a3a3a" roughness={0.5} />
-      </mesh>
-      <mesh position={[-0.22 * s, 0.18 * s, 0]} castShadow>
-        <cylinderGeometry args={[0.05 * s, 0.05 * s, 0.18 * s, 12]} />
-        <meshStandardMaterial color="#1a1a1a" />
-      </mesh>
-    </group>
-  );
-}
-
-function UtilityIcon({ cx, cz, scale, isElectric }: { cx: number; cz: number; scale: number; isElectric: boolean }) {
-  const s = scale;
-  const y = TILE_THICKNESS + 0.06;
-  if (isElectric) {
-    return (
-      <group position={[cx, y, cz]}>
-        <mesh castShadow>
-          <cylinderGeometry args={[0.07 * s, 0.07 * s, 0.06 * s, 12]} />
-          <meshStandardMaterial color="#888" metalness={0.7} roughness={0.4} />
-        </mesh>
-        <mesh position={[0, 0.10 * s, 0]} castShadow>
-          <sphereGeometry args={[0.13 * s, 16, 16]} />
-          <meshStandardMaterial color="#ffe066" emissive="#ffd23a" emissiveIntensity={0.6} roughness={0.3} />
-        </mesh>
-      </group>
-    );
-  }
-  return (
-    <group position={[cx, y, cz]}>
-      <mesh castShadow>
-        <sphereGeometry args={[0.13 * s, 16, 16]} />
-        <meshStandardMaterial color="#3aa9e0" roughness={0.3} metalness={0.2} />
-      </mesh>
-    </group>
-  );
-}
-
-function ChestIcon({ cx, cz, rotY, scale }: { cx: number; cz: number; rotY: number; scale: number }) {
-  const s = scale;
-  const y = TILE_THICKNESS + 0.06;
-  return (
-    <group position={[cx, y, cz]} rotation={[0, rotY, 0]}>
-      <mesh castShadow>
-        <boxGeometry args={[0.40 * s, 0.18 * s, 0.26 * s]} />
-        <meshStandardMaterial color="#8b5a2b" roughness={0.7} />
-      </mesh>
-      <mesh position={[0, 0.13 * s, 0]} castShadow>
-        <boxGeometry args={[0.40 * s, 0.10 * s, 0.26 * s]} />
-        <meshStandardMaterial color="#a86a35" roughness={0.7} />
-      </mesh>
-      <mesh position={[0, 0.10 * s, 0.135 * s]} castShadow>
-        <boxGeometry args={[0.08 * s, 0.10 * s, 0.04 * s]} />
-        <meshStandardMaterial color={TRIM_GOLD} metalness={0.85} roughness={0.25} />
-      </mesh>
-    </group>
-  );
-}
-
-function CarIcon({ cx, cz, rotY, scale }: { cx: number; cz: number; rotY?: number; scale: number }) {
-  const s = scale;
-  const y = TILE_THICKNESS + 0.06;
-  return (
-    <group position={[cx, y, cz]} rotation={[0, rotY ?? 0, 0]}>
-      <mesh castShadow>
-        <boxGeometry args={[0.55 * s, 0.10 * s, 0.28 * s]} />
-        <meshStandardMaterial color="#cc2929" roughness={0.4} metalness={0.1} />
-      </mesh>
-      <mesh position={[0, 0.10 * s, 0]} castShadow>
-        <boxGeometry args={[0.32 * s, 0.10 * s, 0.24 * s]} />
-        <meshStandardMaterial color="#cc2929" roughness={0.4} metalness={0.1} />
-      </mesh>
-      {[
-        [-0.18, 0.14],
-        [0.18, 0.14],
-        [-0.18, -0.14],
-        [0.18, -0.14],
-      ].map(([dx, dz], i) => (
-        <mesh key={i} position={[dx * s, -0.05 * s, dz * s]} rotation={[Math.PI / 2, 0, 0]}>
-          <cylinderGeometry args={[0.06 * s, 0.06 * s, 0.05 * s, 14]} />
-          <meshStandardMaterial color="#222" />
-        </mesh>
-      ))}
-    </group>
-  );
-}
-
-interface OwnerMarkerProps {
-  x: number; z: number; side: SideKind; width: number; depth: number; color: string; mortgaged: boolean;
-}
-
-function OwnerMarker({ x, z, side, width, depth, color, mortgaged }: OwnerMarkerProps) {
-  const inner = innerOffsetVec(side, width, depth);
-  const off = scaleInner(inner, 0.75);
-  const mx = x + off.x;
-  const mz = z + off.z;
-  return (
-    <mesh position={[mx, MARKER_Y, mz]} castShadow receiveShadow>
-      <cylinderGeometry args={[MARKER_RADIUS, MARKER_RADIUS, MARKER_HEIGHT, 24]} />
-      <meshStandardMaterial color={color} roughness={0.45} metalness={0.15} opacity={mortgaged ? 0.45 : 1.0} transparent={mortgaged} />
-    </mesh>
-  );
+function scaleInner(inner: { x: number; z: number }, factor: number): { x: number; z: number } {
+  return { x: inner.x * factor, z: inner.z * factor };
 }
 
 interface HousesProps {
@@ -670,9 +213,7 @@ function Houses({ count, side, cx, cz, width, depth }: HousesProps) {
   );
 }
 
-interface HotelProps { side: SideKind; cx: number; cz: number; width: number; depth: number; }
-
-function Hotel({ side, cx, cz, width, depth }: HotelProps) {
+function Hotel({ side, cx, cz, width, depth }: { side: SideKind; cx: number; cz: number; width: number; depth: number }) {
   const hotelY = TILE_THICKNESS + HOTEL_H / 2 + 0.001;
   const inner = innerOffsetVec(side, width, depth);
   const off = scaleInner(inner, 0.45);
@@ -686,8 +227,6 @@ function Hotel({ side, cx, cz, width, depth }: HotelProps) {
 interface EmergingBuildingProps { position: [number, number, number]; geomArgs: [number, number, number]; color: string; roughness: number; }
 
 const EMERGE_MS = 460;
-// Phase 12: bigger overshoot than phase 9 (k=1.5 → k=3.0) so houses POP up
-// to ~1.30 then settle to 1.0 instead of the meek 1.10 we had before.
 const EMERGE_OVERSHOOT_K = 3.0;
 
 function EmergingBuilding({ position, geomArgs, color, roughness }: EmergingBuildingProps) {
@@ -719,7 +258,6 @@ function EmergingBuilding({ position, geomArgs, color, roughness }: EmergingBuil
       </mesh>
       {showDust && (
         <Sparkles
-          // Phase 12: tripled count + bigger spread so the dust is impossible to miss.
           count={30}
           scale={[geomArgs[0] * 4.2, geomArgs[1] * 0.9, geomArgs[2] * 4.2]}
           size={3}
@@ -733,39 +271,56 @@ function EmergingBuilding({ position, geomArgs, color, roughness }: EmergingBuil
   );
 }
 
-// PHASE 12: text on each side reads naturally for a viewer on that side.
-// "Letter top" after [-π/2, textRotY, 0] points in the direction below.
-//   bottom (+Z): textRotY=0   → letter top at -Z (toward inner). Reads from default cam.
-//   top    (-Z): textRotY=π   → letter top at +Z (toward inner). Flipped vs bottom so it
-//                                doesn't appear backwards from the default camera tilt.
-//   left   (-X): textRotY=π/2 → letter top at +X (toward inner). Read by tilting head 90° CCW.
-//   right  (+X): textRotY=-π/2 → letter top at -X (toward inner). Read by tilting head 90° CW.
-function textRotForSide(side: SideKind): number {
-  switch (side) {
-    case "bottom": return 0;
-    case "top": return Math.PI;
-    case "left": return Math.PI / 2;
-    case "right": return -Math.PI / 2;
-    case "corner": return Math.PI / 4;
-  }
+// Mortgaged badge — inexpensive drei Text. Only renders when a property is
+// mortgaged, which is rare and transient. Sits above the tile face.
+function MortgagedBadge({ x, z, side, width, depth }: { x: number; z: number; side: SideKind; width: number; depth: number }) {
+  const inner = innerOffsetVec(side, width, depth);
+  const off = scaleInner(inner, 0.45);
+  // Keep the text upright relative to the same per-side rotation we use for
+  // the tile face. Drei Text needs the [-π/2, y, 0] form to lay flat.
+  const rotY = side === "corner" ? 0 : (side === "top" ? 0 : side === "bottom" ? Math.PI : side === "left" ? Math.PI / 2 : -Math.PI / 2);
+  return (
+    <Text
+      position={[x + off.x, TILE_THICKNESS + 0.03, z + off.z]}
+      rotation={[-Math.PI / 2, rotY, 0]}
+      fontSize={0.085}
+      color="#aa1111"
+      anchorX="center"
+      anchorY="middle"
+      outlineWidth={0.005}
+      outlineColor="#fff"
+    >
+      MORTGAGED
+    </Text>
+  );
 }
 
-// PHASE 12: rotation that makes a decoration's "front" (its +Z local axis
-// before this rotation) point toward the INNER edge of the board. Used by
-// chest lock, train cab direction, car bonnet, etc.
-function innerFacingRotY(side: SideKind): number {
-  switch (side) {
-    case "bottom": return Math.PI;     // +Z → -Z (inner is -Z for bottom side)
-    case "top":    return 0;            // +Z stays  (inner is +Z for top side)
-    case "left":   return Math.PI / 2;  // +Z → +X (inner is +X for left side)
-    case "right":  return -Math.PI / 2; // +Z → -X (inner is -X for right side)
-    case "corner": return 0;
+// ---------- monopoly group glow logic ----------
+
+/**
+ * For each color group, returns the group's hex color iff a single player
+ * owns every property in the group. Returns null otherwise. Result keyed by
+ * tile index so TileFace can look up its glow color in O(1).
+ */
+function computeGroupGlow(ownership: Record<number, string> | undefined): Map<number, string> {
+  const map = new Map<number, string>();
+  if (!ownership) return map;
+  const groups: ColorGroup[] = ["brown", "light-blue", "pink", "orange", "red", "yellow", "green", "blue"];
+  for (const g of groups) {
+    const idxs = colorGroupTiles(g);
+    if (idxs.length === 0) continue;
+    const owners = idxs.map((i) => ownership[i]);
+    const first = owners[0];
+    if (!first) continue;
+    if (owners.every((o) => o === first)) {
+      const hex = COLOR_GROUP_HEX[g];
+      for (const i of idxs) map.set(i, hex);
+    }
   }
+  return map;
 }
 
-function scaleInner(inner: { x: number; z: number }, factor: number): { x: number; z: number } {
-  return { x: inner.x * factor, z: inner.z * factor };
-}
+// ---------- top-level Board component ----------
 
 interface BoardProps {
   ownership?: Record<number, string>;
@@ -780,8 +335,16 @@ export function Board({ ownership, players, building }: BoardProps = {}) {
   const colorBySocketId: Record<string, string> = {};
   if (players) for (const p of players) colorBySocketId[p.socketId] = p.color;
 
+  const glowByTile = useMemo(() => computeGroupGlow(ownership), [ownership]);
+
+  // Shared pulse value updated once per frame by GlowPulse.
+  const pulseRef = useRef(0);
+
   return (
     <group>
+      {/* Pulse driver — single useFrame at the Board level. */}
+      <GlowPulse pulseRef={pulseRef} />
+
       {/* PHYSICS-FIXED FELT BASE — visible mesh IS the collider. */}
       <RigidBody type="fixed" colliders="cuboid" friction={0.9} restitution={0.25}>
         <mesh position={[0, -BASE_THICKNESS / 2, 0]} receiveShadow castShadow={false}>
@@ -790,9 +353,8 @@ export function Board({ ownership, players, building }: BoardProps = {}) {
         </mesh>
       </RigidBody>
 
-      {/* Top felt inside tile ring — Phase 16: real felt texture + sheen */}
+      {/* Top felt inside the tile ring. */}
       <FeltSurface />
-      {/* Phase 16: faint inner glow to lift the centre of the felt */}
       <mesh position={[0, 0.0015, 0]} rotation={[-Math.PI / 2, 0, 0]}>
         <circleGeometry args={[(BOARD_SIZE - CORNER_SIZE * 2) * 0.42, 48]} />
         <meshBasicMaterial color="#2d8348" transparent opacity={0.10} />
@@ -805,20 +367,45 @@ export function Board({ ownership, players, building }: BoardProps = {}) {
       </mesh>
 
       {TILES.map((t) => {
+        const xform = tileTransform(t.index);
+        const glow = glowByTile.get(t.index) ?? null;
         const ownerSocketId = ownership?.[t.index];
         const ownerColor = ownerSocketId ? colorBySocketId[ownerSocketId] : undefined;
         const b = building?.[t.index];
-        return <BoardTile key={t.index} tile={t} ownerColor={ownerColor} building={b} />;
+        return (
+          <group key={t.index}>
+            <TileFace tile={t} glowColor={glow} pulseRef={pulseRef} />
+
+            {ownerColor && (
+              <OwnerMarker
+                x={xform.x} z={xform.z} side={xform.side} width={xform.width} depth={xform.depth}
+                color={ownerColor} mortgaged={!!b?.mortgaged}
+              />
+            )}
+            {b && b.houses > 0 && b.houses < 5 && (
+              <Houses count={b.houses} side={xform.side} cx={xform.x} cz={xform.z} width={xform.width} depth={xform.depth} />
+            )}
+            {b && b.houses === 5 && (
+              <Hotel side={xform.side} cx={xform.x} cz={xform.z} width={xform.width} depth={xform.depth} />
+            )}
+            {b?.mortgaged && (
+              <MortgagedBadge x={xform.x} z={xform.z} side={xform.side} width={xform.width} depth={xform.depth} />
+            )}
+          </group>
+        );
       })}
     </group>
   );
 }
 
-
+function GlowPulse({ pulseRef }: { pulseRef: React.MutableRefObject<number> }) {
+  useFrame(() => {
+    pulseRef.current = 0.5 + 0.5 * Math.sin(performance.now() * 0.0028);
+  });
+  return null;
+}
 
 function FeltSurface() {
-  // Phase 16: load and tile the real pattern-felt.png so the centre reads as
-  // physical cardstock instead of plastic.
   const tex = useTexture("/art/pattern-felt.png");
   if (tex && tex.wrapS !== undefined) {
     tex.wrapS = THREE.RepeatWrapping;
@@ -841,5 +428,4 @@ function FeltSurface() {
   );
 }
 
-void COLOR_GROUP_HEX;
-void BOARD_THICKNESS;
+void LABEL;
