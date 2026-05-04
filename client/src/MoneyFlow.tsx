@@ -16,6 +16,7 @@
 //     (32px instead of 22px); see index.html.
 
 import { useEffect, useRef, useState } from "react";
+import { Sfx } from "./Sfx";
 import type { GameState, GamePlayer } from "./types";
 
 interface FlowBundle {
@@ -38,9 +39,9 @@ interface AmountPop {
   startedAt: number;
 }
 
-const FLIGHT_MS = 1500;
-const POP_MS = 900;
-const PARTICLES_PER_TRANSFER = 11;
+const FLIGHT_MS = 900;
+const POP_MS = 1200;
+const PARTICLES_PER_TRANSFER = 5;
 
 interface MoneyFlowProps {
   gameState: GameState | null;
@@ -179,6 +180,7 @@ export function MoneyFlow({ gameState }: MoneyFlowProps) {
           });
         }
       }
+      if (newBundles.length > 0) Sfx.play("moneyChime");
       setBundles((b) => [...b, ...newBundles]);
       setPops((p) => [...p, ...newPops]);
     });

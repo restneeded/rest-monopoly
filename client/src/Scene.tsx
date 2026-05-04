@@ -172,26 +172,29 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
         finished={finished}
         controlsRef={controlsRef}
       />
+      <CameraBreathing />
 
-      {/* Phase 11 lighting: warm ambient + key + cool fill + warm rim. */}
-      <ambientLight intensity={0.55} color="#fff5e8" />
+      {/* Phase 16 lighting: warmer key, softer fill, deeper rim, larger softer shadows. */}
+      <ambientLight intensity={0.42} color="#fbe8ce" />
+      <hemisphereLight intensity={0.35} color="#ffe9b8" groundColor="#0a3520" />
       <directionalLight
-        position={[8, 15, 6]}
-        intensity={1.2}
-        color="#ffffff"
+        position={[8, 16, 7]}
+        intensity={1.45}
+        color="#fff2dc"
         castShadow
-        shadow-mapSize-width={2048}
-        shadow-mapSize-height={2048}
-        shadow-bias={-0.0005}
+        shadow-mapSize-width={3072}
+        shadow-mapSize-height={3072}
+        shadow-radius={6}
+        shadow-bias={-0.0004}
         shadow-camera-near={1}
-        shadow-camera-far={40}
-        shadow-camera-left={-(BOARD_SIZE / 2 + 2)}
-        shadow-camera-right={BOARD_SIZE / 2 + 2}
-        shadow-camera-top={BOARD_SIZE / 2 + 2}
-        shadow-camera-bottom={-(BOARD_SIZE / 2 + 2)}
+        shadow-camera-far={42}
+        shadow-camera-left={-(BOARD_SIZE / 2 + 3)}
+        shadow-camera-right={BOARD_SIZE / 2 + 3}
+        shadow-camera-top={BOARD_SIZE / 2 + 3}
+        shadow-camera-bottom={-(BOARD_SIZE / 2 + 3)}
       />
-      <directionalLight position={[-8, 6, -6]} intensity={0.35} color="#cfd8ff" />
-      <directionalLight position={[0, 12, -10]} intensity={0.3} color="#ffe3b5" />
+      <directionalLight position={[-8, 7, -6]} intensity={0.42} color="#bdd2ff" />
+      <directionalLight position={[0, 12, -11]} intensity={0.38} color="#ffd6a0" />
 
       <Sparkles
         count={20}
@@ -261,7 +264,8 @@ export function GameCanvas({
       style={{ position: "fixed", inset: 0, zIndex: 0 }}
       camera={{ position: [0, 3, 8], fov: 45 }}
       dpr={[1, 2]}
-      shadows
+      shadows="soft"
+      gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.05 }}
     >
       <color attach="background" args={["#0a1422"]} />
       {view === "in-game" && gameState ? (
@@ -274,3 +278,16 @@ export function GameCanvas({
 }
 
 void THREE;
+
+function CameraBreathing() {
+  // Phase 16: minimal cinematic breathing — only nudges camera Y/X by tiny sin offsets.
+  const { camera } = useThree();
+  const baseRef = useRef<{ x: number; y: number } | null>(null);
+  useFrame(() => {
+    if (!baseRef.current) baseRef.current = { x: camera.position.x, y: camera.position.y };
+    const t = performance.now();
+    camera.position.y += Math.sin(t * 0.0011) * 0.018;
+    camera.position.x += Math.cos(t * 0.00077) * 0.012;
+  });
+  return null;
+}

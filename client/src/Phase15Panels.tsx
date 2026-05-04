@@ -8,6 +8,7 @@
 //   achievement:unlock (server→client) { id, playerId, playerName, label, name, desc, iconKey }
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Sfx as Sfx16 } from "./Sfx";
 import type { Socket } from "socket.io-client";
 import type { GamePlayer } from "./types";
 
@@ -213,6 +214,11 @@ interface AchievementToastsProps {
 }
 
 export function AchievementToasts({ unlocks, onDismiss }: AchievementToastsProps) {
+  // Phase 16: chime when a new achievement appears
+  useEffect(() => {
+    if (unlocks.length > 0) Sfx16.play("achievement");
+  }, [unlocks.length]);
+
   // Auto-dismiss each toast after 4s.
   useEffect(() => {
     const timers = unlocks.map((u) => {

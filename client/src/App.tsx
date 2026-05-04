@@ -1,3 +1,5 @@
+import { Sfx } from "./Sfx";
+import { SfxToggle } from "./SfxToggle";
 // Phase 13 root component. View states: landing -> lobby -> in-game.
 // HUD reorganized: top-row player cards, big bottom action bar with
 // integrated Roll/Trade/Wait, right-rail My Properties, left-bottom event log.
@@ -251,6 +253,7 @@ export default function App() {
   };
 
   const onRoll = () => {
+    Sfx.play("diceRoll");
     setError(null);
     setRolling(true);
     getSocket().emit("game:roll", {}, (ack: Ack) => {
@@ -403,6 +406,27 @@ export default function App() {
   const playerStats: Record<string, PlayerStats> =
     (room as unknown as { playerStats?: Record<string, PlayerStats> })?.playerStats ?? {};
 
+  // Phase 16: preload SFX once on mount.
+  useEffect(() => { Sfx.preload(); }, []);
+
+  // Phase 16: play SFX on dice / money / card / win events.
+  useEffect(() => {
+    if (!gs) return;
+    if (gs.lastRoll) Sfx.play("diceSettle");
+  }, [gs?.lastRoll?.[0], gs?.lastRoll?.[1]]);
+
+  useEffect(() => {
+    if (!gs?.lastCardDrawn) return;
+    Sfx.play("cardFlip");
+  }, [gs?.lastCardDrawn]);
+
+  useEffect(() => {
+    // Phase enum may be a string union; guard via stringly comparison.
+    if ((gs?.phase as string) === "game-over" || (gs?.phase as string) === "ended" || (gs?.phase as string) === "finished") {
+      Sfx.play("winFanfare");
+    }
+  }, [gs?.phase]);
+
   return (
     <>
       <GameCanvas
@@ -411,10 +435,12 @@ export default function App() {
         onMoveComplete={onMoveComplete}
       />
 
-      <div className="status-pill">
-        <span className={`led ${connected ? "led-on" : "led-off"}`} />
-        {connected ? `connected · ${transport || "ws"}` : "connecting…"}
-      </div>
+      {(view !== "in-game" || !connected) && (
+        <div className="status-pill">
+          <span className={`led ${connected ? "led-on" : "led-off"}`} />
+          {connected ? `connected · ${transport || "ws"}` : "connecting…"}
+        </div>
+      )}
 
       {view === "landing" && (
         <div
@@ -452,9 +478,10 @@ export default function App() {
         <>
           <MoneyFlow gameState={room.gameState} />
 
+          <SfxToggle />
           <div className="game-code-corner game-code-corner-v2">
-            <span style={{ color: "#8a9ab0", fontSize: 11 }}>code</span>{" "}
-            <span className="mono" style={{ fontSize: 14 }}>{room.code}</span>
+            <span className="game-code-label">CODE</span>
+            <span className="mono game-code-value">{room.code}</span>
             <button className="btn btn-ghost btn-leave-mini" onClick={onLeave}>Leave</button>
           </div>
 

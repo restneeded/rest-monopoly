@@ -92,11 +92,14 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
             <div className="pcard-money">${p.money.toLocaleString()}</div>
             <div className="pcard-bot">
               {p.inJail ? (
-                <span className="pcard-jail">in jail · {p.jailTurns}/3</span>
+                <span className="pcard-jail">In jail · {p.jailTurns}/3</span>
+              ) : p.position === 0 ? (
+                <span className="pcard-tile">On Go</span>
               ) : (
-                <span className="pcard-tile">tile {p.position}</span>
+                <span className="pcard-tile" title={TILES[p.position]?.name ?? `tile ${p.position}`}>
+                  {(TILES[p.position]?.name ?? `Tile ${p.position}`)}
+                </span>
               )}
-              {isActive && <span className="pcard-turn">TURN</span>}
             </div>
             {/* Self never expands here — uses MyPropertiesPanel rail. */}
             {!isSelf && (
@@ -105,15 +108,17 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
                 onClick={() => setOpenOwnerId(open ? null : p.socketId)}
                 title="View their properties"
               >
-                Properties: <strong>{owned.length}</strong>
-                {jfTotal > 0 && <span className="pcard-jf-tag">🎴 {jfTotal}</span>}
+                <span className="pcard-stat-label">Properties</span>
+                <strong className="pcard-stat-value">{owned.length}</strong>
+                {jfTotal > 0 && <span className="pcard-jf-tag">{jfTotal}× JF</span>}
                 <span className="caret">{open ? "▾" : "▸"}</span>
               </button>
             )}
             {isSelf && (
               <div className="pcard-self-summary">
-                Properties: <strong>{owned.length}</strong>
-                {jfTotal > 0 && <span className="pcard-jf-tag">🎴 {jfTotal}</span>}
+                <span className="pcard-stat-label">Properties</span>
+                <strong className="pcard-stat-value">{owned.length}</strong>
+                {jfTotal > 0 && <span className="pcard-jf-tag">{jfTotal}× JF</span>}
               </div>
             )}
             {!isSelf && open && (
@@ -368,7 +373,12 @@ export function DicePanel({ gameState, selfId, onRoll, rolling, onUseJailFree, o
       <div className="action-bar-left">
         {gameState.lastRoll && d1 != null && d2 != null && (
           <div className="action-bar-roll">
-            <span className="dice-eq">last: {d1} + {d2} = {d1 + d2}</span>
+            <span className="dice-eq">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="3"/>
+              </svg>
+              {d1} + {d2} = <strong>{d1 + d2}</strong>
+            </span>
             {gameState.lastMove?.isDoubles && <span className="dice-doubles">DOUBLES!</span>}
           </div>
         )}
@@ -395,7 +405,19 @@ export function DicePanel({ gameState, selfId, onRoll, rolling, onUseJailFree, o
             disabled={!canRoll}
             title={canRoll ? "Roll the dice" : rolling ? "Rolling…" : "Animating…"}
           >
-            {rolling ? "Rolling…" : gameState.turnPhase === "awaiting-roll" ? <>🎲<span>Roll Dice</span></> : "Animating…"}
+            {rolling ? "Rolling…" : gameState.turnPhase === "awaiting-roll" ? (
+              <>
+                <svg className="icon-dice" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="3"/>
+                  <circle cx="8.5" cy="8.5" r="1.4" fill="currentColor" stroke="none"/>
+                  <circle cx="15.5" cy="8.5" r="1.4" fill="currentColor" stroke="none"/>
+                  <circle cx="8.5" cy="15.5" r="1.4" fill="currentColor" stroke="none"/>
+                  <circle cx="15.5" cy="15.5" r="1.4" fill="currentColor" stroke="none"/>
+                  <circle cx="12"  cy="12"  r="1.4" fill="currentColor" stroke="none"/>
+                </svg>
+                <span>Roll Dice</span>
+              </>
+            ) : "Animating…"}
           </button>
         ) : (
           <div className="action-wait">
@@ -411,7 +433,10 @@ export function DicePanel({ gameState, selfId, onRoll, rolling, onUseJailFree, o
           disabled={!tradeEnabled}
           title="Propose a trade"
         >
-          🤝 Trade {hasIncomingTrade && <span className="trade-badge">!</span>}
+          <svg className="icon-trade" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+            <path d="M3 8h11l-3-3M21 16H10l3 3"/>
+          </svg>
+          Trade {hasIncomingTrade && <span className="trade-badge">!</span>}
         </button>
       </div>
     </div>
@@ -464,11 +489,12 @@ export function BuyModal({ tileIdx, price, myMoney, onBuy, onSkip }: BuyModalPro
       : null;
   const bandStyle: React.CSSProperties = groupSlug
     ? {
-        backgroundImage: `url('/art/banner-${groupSlug}.png')`,
+        backgroundImage: `linear-gradient(180deg, rgba(0,0,0,0.0) 0%, rgba(0,0,0,0.45) 100%), url('/art/banner-${groupSlug}.png')`,
         backgroundSize: "cover",
         backgroundPosition: "center",
-      }
-    : { background: bandColor };
+        ["--band-color" as string]: bandColor,
+      } as React.CSSProperties
+    : { background: bandColor, ["--band-color" as string]: bandColor } as React.CSSProperties;
 
   // Phase 15: structured rent rows instead of one long overflow-prone string.
   // Clean tabulated layout — base / monopoly / each house / hotel.

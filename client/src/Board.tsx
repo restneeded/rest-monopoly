@@ -23,7 +23,7 @@
 //   - Building emergence overshoot bumped (1.3 from 1.1) and dust sparkle
 //     count tripled for more visible "pop" on house/hotel placement.
 
-import { Text, Sparkles } from "@react-three/drei";
+import { Text, Sparkles, useTexture } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
 import { RigidBody } from "@react-three/rapier";
 import { useEffect, useRef, useState } from "react";
@@ -790,10 +790,12 @@ export function Board({ ownership, players, building }: BoardProps = {}) {
         </mesh>
       </RigidBody>
 
-      {/* Top felt inside tile ring */}
-      <mesh position={[0, 0.001, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-        <planeGeometry args={[BOARD_SIZE - CORNER_SIZE * 2, BOARD_SIZE - CORNER_SIZE * 2]} />
-        <meshStandardMaterial color={FELT} roughness={0.95} />
+      {/* Top felt inside tile ring — Phase 16: real felt texture + sheen */}
+      <FeltSurface />
+      {/* Phase 16: faint inner glow to lift the centre of the felt */}
+      <mesh position={[0, 0.0015, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <circleGeometry args={[(BOARD_SIZE - CORNER_SIZE * 2) * 0.42, 48]} />
+        <meshBasicMaterial color="#2d8348" transparent opacity={0.10} />
       </mesh>
 
       {/* Gold trim ring */}
@@ -809,6 +811,33 @@ export function Board({ ownership, players, building }: BoardProps = {}) {
         return <BoardTile key={t.index} tile={t} ownerColor={ownerColor} building={b} />;
       })}
     </group>
+  );
+}
+
+
+
+function FeltSurface() {
+  // Phase 16: load and tile the real pattern-felt.png so the centre reads as
+  // physical cardstock instead of plastic.
+  const tex = useTexture("/art/pattern-felt.png");
+  if (tex && tex.wrapS !== undefined) {
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(2, 2);
+    tex.anisotropy = 4;
+  }
+  return (
+    <mesh position={[0, 0.001, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+      <planeGeometry args={[BOARD_SIZE - CORNER_SIZE * 2, BOARD_SIZE - CORNER_SIZE * 2]} />
+      <meshStandardMaterial
+        map={tex}
+        color={FELT}
+        roughness={0.85}
+        metalness={0.02}
+        emissive="#0a3a1c"
+        emissiveIntensity={0.03}
+      />
+    </mesh>
   );
 }
 
