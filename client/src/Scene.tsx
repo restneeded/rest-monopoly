@@ -24,6 +24,7 @@ import { Board } from "./Board";
 import { DiceArena } from "./DiceArena";
 import { CardDecks } from "./CardDecks";
 import { CityCenter } from "./CityCenter";
+import { DayNightLights } from "./DayNightCycle";
 import { Vehicles } from "./Vehicles";
 import { Pedestrians } from "./Pedestrians";
 import { HouseSmoke, SkyscraperSteam } from "./Smoke";
@@ -178,27 +179,10 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
         controlsRef={controlsRef}
       />
 
-      {/* Phase 16 lighting: warmer key, softer fill, deeper rim, larger softer shadows. */}
-      <ambientLight intensity={0.42} color="#fbe8ce" />
-      <hemisphereLight intensity={0.35} color="#ffe9b8" groundColor="#0a3520" />
-      <directionalLight
-        position={[8, 16, 7]}
-        intensity={1.45}
-        color="#fff2dc"
-        castShadow
-        shadow-mapSize-width={3072}
-        shadow-mapSize-height={3072}
-        shadow-radius={6}
-        shadow-bias={-0.0004}
-        shadow-camera-near={1}
-        shadow-camera-far={42}
-        shadow-camera-left={-(BOARD_SIZE / 2 + 3)}
-        shadow-camera-right={BOARD_SIZE / 2 + 3}
-        shadow-camera-top={BOARD_SIZE / 2 + 3}
-        shadow-camera-bottom={-(BOARD_SIZE / 2 + 3)}
-      />
-      <directionalLight position={[-8, 7, -6]} intensity={0.42} color="#bdd2ff" />
-      <directionalLight position={[0, 12, -11]} intensity={0.38} color="#ffd6a0" />
+      {/* Phase 21: replaced static lighting with DayNightLights — sun/moon
+          arc across the sky, ambient/sky tint with t-of-day, shadow params
+          preserved on the sun light. */}
+      <DayNightLights />
 
       <Sparkles
         count={20}

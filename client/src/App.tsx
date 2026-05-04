@@ -1,5 +1,6 @@
 import { Sfx } from "./Sfx";
 import { SfxToggle } from "./SfxToggle";
+import { DayNightIndicator } from "./DayNightCycle";
 // Phase 13 root component. View states: landing -> lobby -> in-game.
 // HUD reorganized: top-row player cards, big bottom action bar with
 // integrated Roll/Trade/Wait, right-rail My Properties, left-bottom event log.
@@ -479,6 +480,7 @@ export default function App() {
           <MoneyFlow gameState={room.gameState} />
 
           <SfxToggle />
+          <DayNightIndicator />
           <div className="game-code-corner game-code-corner-v2">
             <span className="game-code-label">CODE</span>
             <span className="mono game-code-value">{room.code}</span>

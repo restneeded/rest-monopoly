@@ -1351,3 +1351,58 @@ body {
 .stats-rail .stats-body::-webkit-scrollbar { width: 6px; }
 .stats-rail .stats-body::-webkit-scrollbar-thumb { background: rgba(212, 175, 55, 0.25); border-radius: 3px; }
 .stats-rail .stats-player + .stats-player { border-top: 1px solid rgba(212, 175, 55, 0.12); padding-top: 12px; margin-top: 12px; }
+
+/* --- 21.1 Day/Night cycle indicator + pause toggle (Phase 21) --- */
+.daynight-pill {
+  position: fixed;
+  bottom: 16px;
+  right: 60px; /* sits to the left of .sfx-toggle */
+  height: 36px;
+  min-width: 50px;
+  padding: 0 10px 0 8px;
+  border-radius: 18px;
+  background: var(--surface-glass);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(212, 175, 55, 0.25);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: #fff8e8;
+  z-index: 90;
+  overflow: hidden;
+  transition: transform var(--t-base), border-color var(--t-base);
+}
+.daynight-pill:hover {
+  transform: scale(1.06);
+  border-color: var(--accent-gold);
+}
+.daynight-pill.paused {
+  border-color: rgba(212, 175, 55, 0.6);
+}
+.daynight-pill .daynight-pill-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  opacity: 0.55;
+  transition: background 0.4s linear;
+}
+.daynight-pill .daynight-pill-icon {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  filter: drop-shadow(0 1px 2px rgba(0,0,0,0.45));
+}
+.daynight-pill .daynight-pill-pause {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff8e8;
+  filter: drop-shadow(0 1px 2px rgba(0,0,0,0.5));
+}

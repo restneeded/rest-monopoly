@@ -39,6 +39,7 @@
 import { useFrame } from "@react-three/fiber";
 import { useMemo, useRef } from "react";
 import * as THREE from "three";
+import { dayNightShared } from "./DayNightCycle";
 
 // ---------------------------------------------------------------------------
 // Texture helpers — one canvas per (palette, density). Cached at module load.
@@ -277,15 +278,18 @@ function pushBase(handle: TwinkleHandle, mat: THREE.MeshStandardMaterial | undef
 function TwinkleDriver({ handle }: { handle: TwinkleHandle }) {
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime();
-    const slow = 0.85 + Math.sin(t * (Math.PI * 2 / 7)) * 0.08;
+    // Phase 21: multiply by global nightFactor — windows are dark during day,
+    // ramp on at twilight, full glow during night. ONE shared scalar fed from
+    // DayNightCycle/dayNightShared, applied to all registered materials.
+    const nf = dayNightShared.nightFactor;
+    const slow = (0.85 + Math.sin(t * (Math.PI * 2 / 7)) * 0.08) * nf;
     for (const m of handle.base) {
       m.emissiveIntensity = slow;
     }
-    // Fast flickers — each material gets its own pseudo-phase via index.
     for (let i = 0; i < handle.fast.length; i++) {
       const m = handle.fast[i];
       const phase = i * 1.37;
-      const f = 0.85 + Math.sin(t * (Math.PI * 2 / 3.2) + phase) * 0.18;
+      const f = (0.85 + Math.sin(t * (Math.PI * 2 / 3.2) + phase) * 0.18) * nf;
       m.emissiveIntensity = f;
     }
   });
@@ -545,8 +549,14 @@ function Clocktower({ position, rotationY = 0, handle }: { position: [number, nu
 }
 
 // Streetlamp — a tiny emissive sphere atop a thin cylinder, plus a low
-// point light. Used sparingly (~6 of them).
-function Streetlamp({ position }: { position: [number, number, number] }) {
+// point light. Phase 21: emissive intensity ramps with nightFactor (off
+// during day, on at twilight). Single shared driver below updates all lamp
+// materials + point lights at once.
+function Streetlamp({ position, registerBulb, registerLight }: {
+  position: [number, number, number];
+  registerBulb: (m: THREE.MeshStandardMaterial | null) => void;
+  registerLight: (l: THREE.PointLight | null) => void;
+}) {
   const [px, , pz] = position;
   return (
     <group position={[px, 0, pz]}>
@@ -557,19 +567,37 @@ function Streetlamp({ position }: { position: [number, number, number] }) {
       <mesh position={[0, 0.40, 0]}>
         <sphereGeometry args={[0.045, 10, 8]} />
         <meshStandardMaterial
+          ref={registerBulb}
           color="#fff2c8"
           emissive="#ffd070"
-          emissiveIntensity={1.5}
+          emissiveIntensity={0}
         />
       </mesh>
       <pointLight
+        ref={registerLight}
         position={[0, 0.42, 0]}
-        intensity={0.18}
+        intensity={0}
         distance={1.5}
         color="#ffaa55"
       />
     </group>
   );
+}
+
+// Phase 21: drives all streetlamp emissives + point lights from one shared
+// scalar (dayNightShared.nightFactor).
+function StreetlampDriver({ bulbs, lights }: {
+  bulbs: React.MutableRefObject<(THREE.MeshStandardMaterial | null)[]>;
+  lights: React.MutableRefObject<(THREE.PointLight | null)[]>;
+}) {
+  useFrame(() => {
+    const nf = dayNightShared.nightFactor;
+    const bulbI = 1.5 * nf;
+    const lightI = 0.18 * nf;
+    for (const m of bulbs.current) if (m) m.emissiveIntensity = bulbI;
+    for (const l of lights.current) if (l) l.intensity = lightI;
+  });
+  return null;
 }
 
 // Thin road strip — used to suggest streets between clusters.
@@ -592,11 +620,32 @@ function RoadStrip({
 // CityCenter — places everything.
 // ---------------------------------------------------------------------------
 
+
+// Phase 21: ramps the city-cluster warm point lights with nightFactor so the
+// streets darken at midday and warm up at dusk. Same shared scalar pattern.
+function WarmthDriver({ lights }: { lights: React.MutableRefObject<(THREE.PointLight | null)[]> }) {
+  // Per-light max intensities (matches the original static values).
+  const maxI = [0.40, 0.35, 0.25, 0.25, 0.25, 0.25];
+  useFrame(() => {
+    const nf = dayNightShared.nightFactor;
+    for (let i = 0; i < lights.current.length; i++) {
+      const l = lights.current[i];
+      if (l) l.intensity = (maxI[i] ?? 0.25) * nf;
+    }
+  });
+  return null;
+}
+
 export function CityCenter() {
   // Stable refs to material lists for the twinkle driver.
   const handleRef = useRef<TwinkleHandle>({ base: [], fast: [] });
   // Reset between renders so we don't double-register on hot reload.
   handleRef.current = { base: [], fast: [] };
+
+  // Phase 21: shared refs for streetlamp + warmth drivers.
+  const lampBulbs = useRef<(THREE.MeshStandardMaterial | null)[]>([]);
+  const lampLights = useRef<(THREE.PointLight | null)[]>([]);
+  const warmth = useRef<(THREE.PointLight | null)[]>([]);
 
   return (
     <group>
@@ -710,23 +759,27 @@ export function CityCenter() {
       <RoadStrip position={[0, 0, 3.55]} size={[5.4, 0.18]} rotationY={0} />
       <RoadStrip position={[0, 0, -3.55]} size={[5.4, 0.18]} rotationY={0} />
 
-      {/* STREETLAMPS — six positioned at cluster gaps. */}
-      <Streetlamp position={[3.55, 0, 1.0]} />
-      <Streetlamp position={[3.55, 0, -1.0]} />
-      <Streetlamp position={[-3.55, 0, 1.0]} />
-      <Streetlamp position={[-3.55, 0, -1.0]} />
-      <Streetlamp position={[1.0, 0, 3.55]} />
-      <Streetlamp position={[-1.0, 0, -3.55]} />
+      {/* STREETLAMPS — six positioned at cluster gaps. Phase 21: a single
+          driver scales all bulbs + their point lights with nightFactor. */}
+      <Streetlamp position={[3.55, 0, 1.0]} registerBulb={(m) => { lampBulbs.current[0] = m; }} registerLight={(l) => { lampLights.current[0] = l; }} />
+      <Streetlamp position={[3.55, 0, -1.0]} registerBulb={(m) => { lampBulbs.current[1] = m; }} registerLight={(l) => { lampLights.current[1] = l; }} />
+      <Streetlamp position={[-3.55, 0, 1.0]} registerBulb={(m) => { lampBulbs.current[2] = m; }} registerLight={(l) => { lampLights.current[2] = l; }} />
+      <Streetlamp position={[-3.55, 0, -1.0]} registerBulb={(m) => { lampBulbs.current[3] = m; }} registerLight={(l) => { lampLights.current[3] = l; }} />
+      <Streetlamp position={[1.0, 0, 3.55]} registerBulb={(m) => { lampBulbs.current[4] = m; }} registerLight={(l) => { lampLights.current[4] = l; }} />
+      <Streetlamp position={[-1.0, 0, -3.55]} registerBulb={(m) => { lampBulbs.current[5] = m; }} registerLight={(l) => { lampLights.current[5] = l; }} />
+      <StreetlampDriver bulbs={lampBulbs} lights={lampLights} />
 
       {/* AMBIENT WARMTH — a few low-intensity warm point lights inside the
           city clusters. Kept small (distance ~3) so they don't bleed onto
-          the player tokens. */}
-      <pointLight position={[1.85, 1.4, -1.85]} intensity={0.40} distance={3.2} color="#ffaa55" />
-      <pointLight position={[-1.85, 1.2, 1.85]} intensity={0.35} distance={2.8} color="#ffaa55" />
-      <pointLight position={[3.0, 0.9, 0.0]} intensity={0.25} distance={2.2} color="#ffbb66" />
-      <pointLight position={[-3.0, 0.9, 0.0]} intensity={0.25} distance={2.2} color="#ffbb66" />
-      <pointLight position={[0.0, 0.9, 3.0]} intensity={0.25} distance={2.2} color="#ffbb66" />
-      <pointLight position={[0.0, 0.9, -3.0]} intensity={0.25} distance={2.2} color="#ffbb66" />
+          the player tokens. Phase 21: registered with the warmth driver so
+          they ramp on/off with nightFactor. */}
+      <pointLight ref={(l) => { warmth.current[0] = l; }} position={[1.85, 1.4, -1.85]} intensity={0} distance={3.2} color="#ffaa55" />
+      <pointLight ref={(l) => { warmth.current[1] = l; }} position={[-1.85, 1.2, 1.85]} intensity={0} distance={2.8} color="#ffaa55" />
+      <pointLight ref={(l) => { warmth.current[2] = l; }} position={[3.0, 0.9, 0.0]} intensity={0} distance={2.2} color="#ffbb66" />
+      <pointLight ref={(l) => { warmth.current[3] = l; }} position={[-3.0, 0.9, 0.0]} intensity={0} distance={2.2} color="#ffbb66" />
+      <pointLight ref={(l) => { warmth.current[4] = l; }} position={[0.0, 0.9, 3.0]} intensity={0} distance={2.2} color="#ffbb66" />
+      <pointLight ref={(l) => { warmth.current[5] = l; }} position={[0.0, 0.9, -3.0]} intensity={0} distance={2.2} color="#ffbb66" />
+      <WarmthDriver lights={warmth} />
     </group>
   );
 }
