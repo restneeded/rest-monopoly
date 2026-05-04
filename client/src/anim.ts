@@ -1,3 +1,8 @@
+// Phase 27: shared animation constants. HOP_MS moved here from Tokens.tsx
+// so App.tsx can import it without dragging Tokens (and its useGLTF.preload
+// calls) into the main bundle.
+export const HOP_MS = 220;
+
 // Phase 9: shared easing helpers + tiny animation primitives. Pure math, no
 // React, no Three. Imported by Tokens / DiceArena / Scene / Board / HUD.
 //

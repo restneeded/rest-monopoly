@@ -22,7 +22,7 @@ import { getSocket } from "./socket";
 import { Landing } from "./Landing";
 import { Lobby } from "./Lobby";
 import { DICE_PHASE_MS } from "./DiceArena";
-import { HOP_MS } from "./Tokens";
+import { HOP_MS } from "./anim";
 import {
   BuyModal, CardModal, DicePanel, EventLog, PlayerStrip,
   MyPropertiesPanel,

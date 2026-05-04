@@ -21,7 +21,10 @@ import { DICE_PHASE_MS } from "./DiceArena";
 import { easeInOutCubic, easeOutCubic, tokenHopEase, clamp01 } from "./anim";
 import type { GamePlayer, LastMove } from "./types";
 
-export const HOP_MS = 220;
+// Phase 27: HOP_MS moved to anim.ts; import locally and re-export so existing
+// imports of HOP_MS from "./Tokens" keep working.
+import { HOP_MS } from "./anim";
+export { HOP_MS };
 const HOP_HEIGHT = 0.70;
 const HOP_TILT_RAD = 0.32;
 const SQUASH_MS = 140;
