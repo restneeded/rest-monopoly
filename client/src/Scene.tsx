@@ -1,13 +1,12 @@
 // Single persistent <Canvas> that swaps content based on the current view.
 //
-// Phase 9 polish layered on top:
-//   - Camera auto-focus on the active player's token: ease FOV 50→45 and pan
-//     the camera target slightly toward the active token over ~1s.
-//   - User-interaction suppression: dragging the OrbitControls suppresses
-//     auto-focus for 3s.
-//   - Win celebration flyover: when gameState.phase === "finished", camera
-//     pulls back wide and slowly orbits over 4s.
-//   - Subtle ambient board-base sparkles (drei <Sparkles>).
+// Phase 11:
+//   - Default camera moved up + back ([0, 13, 14]) + FOV 45 so the board fills
+//     more of the viewport and tile labels are readable from the default view.
+//   - Warm ambient + key light + cool fill + rim — proper 3-point lighting.
+//   - Background gradient deepened to a richer navy.
+//   - OrbitControls polar limits tightened so users can't stare at the board
+//     edge-on and lose readability.
 
 import { Canvas, useThree, useFrame } from "@react-three/fiber";
 import { OrbitControls, Sparkles } from "@react-three/drei";
@@ -47,10 +46,10 @@ function LobbyContent() {
   );
 }
 
-const DEFAULT_CAMERA_POS: [number, number, number] = [0, 14, 11];
-const DEFAULT_FOV = 50;
-const FOCUSED_FOV = 45;
-const FOCUS_LERP = 0.05;          // per-frame interpolation
+const DEFAULT_CAMERA_POS: [number, number, number] = [0, 13, 14];
+const DEFAULT_FOV = 45;
+const FOCUSED_FOV = 42;
+const FOCUS_LERP = 0.05;
 const SUPPRESS_AFTER_DRAG_MS = 3000;
 
 interface CameraFocusProps {
@@ -66,12 +65,10 @@ function CameraFocus({ activeTokenWorldPos, finished, controlsRef }: CameraFocus
   useFrame(() => {
     const cam = camera as PerspectiveCamera;
 
-    // ---- Win celebration flyover: takes precedence over normal focus. ----
     if (finished) {
       if (flyoverStartRef.current == null) flyoverStartRef.current = performance.now();
       const elapsed = performance.now() - flyoverStartRef.current;
       const tRaw = clamp01(elapsed / 4000);
-      // Pull camera back wide and orbit slowly.
       const startR = 17;
       const endR = 24;
       const r = lerp(startR, endR, tRaw);
@@ -91,28 +88,18 @@ function CameraFocus({ activeTokenWorldPos, finished, controlsRef }: CameraFocus
       flyoverStartRef.current = null;
     }
 
-    // ---- Suppression after user drag. ----
     const sinceDrag = performance.now() - controlsRef.current.lastDragAt;
     const suppressed = sinceDrag < SUPPRESS_AFTER_DRAG_MS;
     if (suppressed) return;
 
-    // ---- Default: ease FOV + pan toward active token's XZ pos. ----
     const targetFov = activeTokenWorldPos ? FOCUSED_FOV : DEFAULT_FOV;
     cam.fov = lerp(cam.fov, targetFov, FOCUS_LERP);
 
-    // Pan: blend the OrbitControls target between the board center (0,0,0)
-    // and a point 30% of the way toward the active token (XZ only).
     if (activeTokenWorldPos) {
       const tx = activeTokenWorldPos[0] * 0.3;
       const tz = activeTokenWorldPos[2] * 0.3;
-      // Adjust look-at by reading current target from controls (target is set
-      // in OrbitControls — for simplicity we just keep camera roughly looking
-      // at slightly-offset center via direct lookAt).
-      // Note: we don't actually move OrbitControls.target since that fights
-      // with user drag; instead we slightly tilt the camera position toward
-      // the active player's side over time.
-      const desiredX = DEFAULT_CAMERA_POS[0] + tx * 0.35;
-      const desiredZ = DEFAULT_CAMERA_POS[2] + tz * 0.35;
+      const desiredX = DEFAULT_CAMERA_POS[0] + tx * 0.25;
+      const desiredZ = DEFAULT_CAMERA_POS[2] + tz * 0.25;
       cam.position.x = lerp(cam.position.x, desiredX, FOCUS_LERP);
       cam.position.z = lerp(cam.position.z, desiredZ, FOCUS_LERP);
     }
@@ -120,7 +107,6 @@ function CameraFocus({ activeTokenWorldPos, finished, controlsRef }: CameraFocus
     cam.updateProjectionMatrix();
   });
 
-  // eased — referenced to keep import in scope
   void easeInOutCubic;
   return null;
 }
@@ -142,13 +128,11 @@ interface InGameProps {
 }
 
 function InGameContent({ gameState, onMoveComplete }: InGameProps) {
-  // Track OrbitControls drag state — used to suppress auto-focus.
   const controlsRef = useRef<{ isDragging: boolean; lastDragAt: number }>({
     isDragging: false,
     lastDragAt: 0,
   });
 
-  // Compute the world-XZ position of the active player's token (if any).
   const activeTokenWorldPos = useMemo<[number, number, number] | null>(() => {
     const active = gameState.players[gameState.currentTurnIdx];
     if (!active || active.bankrupt || active.disconnected) return null;
@@ -168,10 +152,12 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
         controlsRef={controlsRef}
       />
 
-      <ambientLight intensity={0.55} />
+      {/* Phase 11 lighting: warm ambient + key + cool fill + warm rim. */}
+      <ambientLight intensity={0.55} color="#fff5e8" />
       <directionalLight
-        position={[10, 15, 5]}
-        intensity={1.6}
+        position={[8, 15, 6]}
+        intensity={1.2}
+        color="#ffffff"
         castShadow
         shadow-mapSize-width={2048}
         shadow-mapSize-height={2048}
@@ -183,9 +169,10 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
         shadow-camera-top={BOARD_SIZE / 2 + 2}
         shadow-camera-bottom={-(BOARD_SIZE / 2 + 2)}
       />
-      <directionalLight position={[-8, 6, -6]} intensity={0.5} color="#cfd8ff" />
+      <directionalLight position={[-8, 6, -6]} intensity={0.35} color="#cfd8ff" />
+      {/* Rim light from above-behind for that classic board-game depth. */}
+      <directionalLight position={[0, 12, -10]} intensity={0.3} color="#ffe3b5" />
 
-      {/* Phase 9: ambient board-base sparkles (very low density, wide). */}
       <Sparkles
         count={20}
         scale={[BOARD_SIZE * 1.15, 0.6, BOARD_SIZE * 1.15]}
@@ -210,10 +197,10 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
 
       <OrbitControls
         enablePan={false}
-        minDistance={6}
+        minDistance={8}
         maxDistance={32}
-        minPolarAngle={0.2}
-        maxPolarAngle={Math.PI / 2 - 0.05}
+        minPolarAngle={0.4}
+        maxPolarAngle={Math.PI * 0.45}
         target={[0, 0, 0]}
         enabled={!finished}
         onStart={() => {
@@ -246,11 +233,11 @@ export function GameCanvas({
   return (
     <Canvas
       style={{ position: "fixed", inset: 0, zIndex: 0 }}
-      camera={{ position: [0, 3, 8], fov: 50 }}
+      camera={{ position: [0, 3, 8], fov: 45 }}
       dpr={[1, 2]}
       shadows
     >
-      <color attach="background" args={["#0a1628"]} />
+      <color attach="background" args={["#0a1422"]} />
       {view === "in-game" && gameState ? (
         <InGameContent gameState={gameState} onMoveComplete={onMoveComplete} />
       ) : (
@@ -260,5 +247,4 @@ export function GameCanvas({
   );
 }
 
-// keep referenced
 void THREE;

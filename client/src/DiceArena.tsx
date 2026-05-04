@@ -1,23 +1,19 @@
-// Phase 4: physics-based 3D dice. Replaces the HTML dice numbers in the HUD.
+// Phase 4: physics-based 3D dice. Replaces HUD numbers.
+//
+// Phase 11 fix: the floor RigidBody used to live here as an INVISIBLE mesh,
+// which silently failed to register a cuboid collider in newer @react-three/
+// rapier versions — dice fell through. The fixed felt base in <Board /> now
+// IS the floor, so this module no longer needs its own floor.
 //
 // Roll lifecycle (per `lastMove.seq`):
-//   1. Spawn two dynamic RigidBodies at ~3.5u above the board, apply random
+//   1. Spawn two dynamic RigidBodies at SPAWN_Y above the board, apply random
 //      impulse + torque. Physics runs for ROLL_MS.
 //   2. SNAP: read each die's current orientation, compute the smallest
 //      rotation that brings the SERVER-rolled face up, slerp over SNAP_MS.
 //   3. HOLD: keep the dice frozen on the snapped value for HOLD_MS.
 //   4. DESPAWN: unmount.
 //
-// Phase 9 polish:
-//   - On snap completion, the up-face material's emissive ramps to a warm
-//     yellow then fades over GLOW_MS (400ms).
-//   - drei <Sparkles> burst above each die for SPARKLE_MS (~600ms) starting at
-//     snap.
-//   - During the final fade-out window, materials fade to opacity 0 instead of
-//     popping out.
-//
-// DICE_PHASE_MS is exported so Tokens.tsx and App.tsx can wait for it before
-// kicking off the per-tile hop and the end-turn timer.
+// Phase 9 polish (glow + sparkle + fade) preserved.
 
 import { RigidBody, type RapierRigidBody } from "@react-three/rapier";
 import { useFrame } from "@react-three/fiber";
@@ -28,22 +24,16 @@ import type { GameState } from "./types";
 import { clamp01 } from "./anim";
 
 const DICE_SIZE = 0.42;
-const SPAWN_Y = 3.5;
+const SPAWN_Y = 4.0;
 const ROLL_MS = 1200;
 const SNAP_MS = 150;
 const HOLD_MS = 700;
-const GLOW_MS = 400;       // emissive yellow pulse on up-face after snap
-const SPARKLE_MS = 600;    // sparkle burst on settle
-const FADE_MS = 220;       // material fade-out at end of HOLD
-export const DICE_PHASE_MS = ROLL_MS + SNAP_MS + HOLD_MS; // ~2050ms
+const GLOW_MS = 400;
+const SPARKLE_MS = 600;
+const FADE_MS = 220;
+export const DICE_PHASE_MS = ROLL_MS + SNAP_MS + HOLD_MS;
 
-// boxGeometry materials index: [+X, -X, +Y, -Y, +Z, -Z]
 const FACE_VALUES = [1, 6, 2, 5, 3, 4] as const;
-// up-face = +Y is index 2 in the material array (FACE_VALUES[2] = 2). But the
-// up-face VALUE is whatever the server rolled, not always 2. After we slerp
-// the world-space face direction to +Y, the material that ends up facing +Y
-// is the one whose local axis is FACE_DIR_FOR_VALUE[value]. So we need to
-// look up the material index for a given value.
 const FACE_DIR_FOR_VALUE: Record<number, THREE.Vector3> = {
   1: new THREE.Vector3(1, 0, 0),
   6: new THREE.Vector3(-1, 0, 0),
@@ -53,12 +43,7 @@ const FACE_DIR_FOR_VALUE: Record<number, THREE.Vector3> = {
   4: new THREE.Vector3(0, 0, -1),
 };
 const MATERIAL_INDEX_FOR_VALUE: Record<number, number> = {
-  1: 0, // +X
-  6: 1, // -X
-  2: 2, // +Y
-  5: 3, // -Y
-  3: 4, // +Z
-  4: 5, // -Z
+  1: 0, 6: 1, 2: 2, 5: 3, 3: 4, 4: 5,
 };
 
 function buildPipTextures(): THREE.CanvasTexture[] {
@@ -96,7 +81,7 @@ function buildPipTextures(): THREE.CanvasTexture[] {
 }
 
 interface DieProps {
-  value: number;     // server-rolled target value (1-6)
+  value: number;
   spawnX: number;
   spawnZ: number;
   rollKey: number;
@@ -108,8 +93,6 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
   const bodyRef = useRef<RapierRigidBody>(null);
   const sparkleRef = useRef<THREE.Group>(null);
 
-  // Per-die materials: cloned per-instance so the up-face emissive can be
-  // animated without leaking to the other die.
   const materials = useMemo(() => {
     const tex = buildPipTextures();
     return tex.map(
@@ -142,7 +125,6 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
     snapDoneT: 0,
   });
 
-  // Re-arm on each new rollKey.
   useEffect(() => {
     const body = bodyRef.current;
     if (!body) return;
@@ -178,8 +160,6 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
       true,
     );
 
-    // Reset all materials to baseline (in case a previous roll left them faded
-    // out or glowing).
     for (const m of materials) {
       m.emissive.setRGB(0, 0, 0);
       m.emissiveIntensity = 0;
@@ -205,10 +185,7 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
     const now = performance.now();
     const elapsed = now - ph.spawnedAt;
 
-    if (elapsed < ROLL_MS) {
-      // Free physics roll.
-      return;
-    }
+    if (elapsed < ROLL_MS) return;
 
     if (!ph.snapStarted) {
       ph.snapStarted = true;
@@ -240,15 +217,12 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
       if (t >= 1 && ph.snapDoneT === 0) ph.snapDoneT = now;
     }
 
-    // Phase 9: emissive glow + fade material logic — runs every frame after snap.
     if (ph.snapDoneT > 0) {
       const sinceSnapDone = now - ph.snapDoneT;
       const upFaceMatIdx = MATERIAL_INDEX_FOR_VALUE[value];
 
-      // Glow envelope: fast attack, decay over GLOW_MS.
       if (sinceSnapDone <= GLOW_MS) {
         const g = sinceSnapDone / GLOW_MS;
-        // Pulse: peak at ~0.18 of window, decay after.
         const env = g < 0.18 ? g / 0.18 : Math.max(0, 1 - (g - 0.18) / (1 - 0.18));
         const mat = materials[upFaceMatIdx];
         mat.emissive.copy(GLOW_COLOR);
@@ -258,7 +232,6 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
         mat.emissiveIntensity = 0;
       }
 
-      // Fade-out: last FADE_MS of HOLD.
       const sinceSnapStart = now - ph.snapStartT;
       const holdEnd = SNAP_MS + HOLD_MS;
       const fadeStart = holdEnd - FADE_MS;
@@ -271,12 +244,9 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
     }
   });
 
-  // Sparkles: floating above the die for SPARKLE_MS after spawn (we let drei
-  // animate them; we just toggle visibility).
   const [showSparkles, setShowSparkles] = useState(false);
   useEffect(() => {
     setShowSparkles(false);
-    // Sparkles begin at the moment of snap (ROLL_MS + SNAP_MS).
     const t1 = window.setTimeout(() => setShowSparkles(true), ROLL_MS + SNAP_MS);
     const t2 = window.setTimeout(() => setShowSparkles(false), ROLL_MS + SNAP_MS + SPARKLE_MS);
     return () => {
@@ -292,10 +262,10 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
         type="dynamic"
         colliders="cuboid"
         position={[spawnX, SPAWN_Y, spawnZ]}
-        restitution={0.35}
+        restitution={0.4}
         friction={0.85}
-        linearDamping={0.25}
-        angularDamping={0.55}
+        linearDamping={0.20}
+        angularDamping={0.50}
         mass={1}
       >
         <mesh castShadow receiveShadow>
@@ -327,8 +297,9 @@ interface DiceArenaProps {
 }
 
 /**
- * Renders the active pair of dice (when a roll is in flight) plus a hidden
- * floor RigidBody. Must be a child of <Physics>.
+ * Renders the active pair of dice (when a roll is in flight). The static
+ * floor lives in <Board /> as a fixed RigidBody — no separate floor here.
+ * Must be a child of <Physics>.
  */
 export function DiceArena({ gameState }: DiceArenaProps) {
   const seq = gameState.lastMove?.seq ?? null;
@@ -343,22 +314,11 @@ export function DiceArena({ gameState }: DiceArenaProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seq]);
 
+  if (!active) return null;
   return (
     <>
-      {/* Hidden floor — catches the dice. */}
-      <RigidBody type="fixed" colliders="cuboid" friction={0.9} restitution={0.25}>
-        <mesh position={[0, 0, 0]} visible={false}>
-          <boxGeometry args={[20, 0.1, 20]} />
-          <meshBasicMaterial />
-        </mesh>
-      </RigidBody>
-
-      {active && (
-        <>
-          <Die value={active.d1} spawnX={-1.0} spawnZ={0} rollKey={active.key * 2} />
-          <Die value={active.d2} spawnX={1.0} spawnZ={0} rollKey={active.key * 2 + 1} />
-        </>
-      )}
+      <Die value={active.d1} spawnX={-1.0} spawnZ={0} rollKey={active.key * 2} />
+      <Die value={active.d2} spawnX={1.0} spawnZ={0} rollKey={active.key * 2 + 1} />
     </>
   );
 }
