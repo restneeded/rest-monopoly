@@ -293,3 +293,23 @@
   .winx-table thead th { font-size: 9px; padding: 5px 4px; }
   .winx-table tbody td { padding: 6px 4px; }
 }
+
+
+/* ---- Phase 26: dim background HUD layers while the celebration is active.
+       Faded out (not display:none) so the underlying 3D scene + camera flyover
+       remain visible and feel like the focal point. */
+body.winx-active .player-strip,
+body.winx-active .event-log,
+body.winx-active .chat-panel,
+body.winx-active .stats-rail,
+body.winx-active .myprops-panel,
+body.winx-active .dice-panel,
+body.winx-active .achievement-toasts,
+body.winx-active .status-pill,
+body.winx-active .moneyflow-container,
+body.winx-active .hud-tint,
+body.winx-active .gameover-backdrop {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 700ms ease-out;
+}

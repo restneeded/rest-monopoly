@@ -91,6 +91,12 @@ export function WinCelebration({
     if (act === 4) Sfx.play("achievement");
   }, [act]);
 
+  // Phase 26: dim/hide playing HUD layers while the celebration is active.
+  useEffect(() => {
+    document.body.classList.add("winx-active");
+    return () => { document.body.classList.remove("winx-active"); };
+  }, []);
+
   const winnerColor = winner?.color ?? "#d4af37";
   const winnerAch = winner ? (achievementsByPlayer[winner.socketId] ?? []) : [];
 
