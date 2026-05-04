@@ -3,6 +3,12 @@
 //
 // Phase 4: tweaked shadows — the board only RECEIVES shadows (so tokens and
 // dice cast crisp shadows onto it). Tiles themselves don't cast.
+//
+// Phase 5: optional ownership markers — a small flat colored disc on each
+// owned tile, in the owner's player color, sitting on the inner edge of the
+// tile (inside the band). Distinguishable from player tokens because:
+//   - it's flat (a thin cylinder), not a 3D figurine,
+//   - it's centered on the inner edge, not stacked at the tile center.
 
 import { Text } from "@react-three/drei";
 import {
@@ -16,6 +22,7 @@ import {
   tileBandColor,
   tileTransform,
 } from "./board";
+import type { GamePlayer } from "./types";
 
 const TILE_BG = "#f5e8d0";
 const FELT = "#0d3a1f";
@@ -25,18 +32,23 @@ const LABEL = "#222222";
 // y ∈ [-BOARD_THICKNESS, 0]; tiles sit just above 0.
 const TILE_Y = TILE_THICKNESS / 2;
 
+const MARKER_RADIUS = 0.13;
+const MARKER_HEIGHT = 0.04;
+const MARKER_Y = TILE_THICKNESS + MARKER_HEIGHT / 2 + 0.001;
+
 interface BoardTileProps {
   tile: Tile;
+  ownerColor?: string;
 }
 
-function BoardTile({ tile }: BoardTileProps) {
+function BoardTile({ tile, ownerColor }: BoardTileProps) {
   const { x, z, side, width, depth } = tileTransform(tile.index);
   const band = tileBandColor(tile);
 
   // The color band lives along the OUTER edge of the tile and is a thin
   // colored sliver, ~25% of the tile's depth.
   const bandPortion = 0.28;
-  const bandH = TILE_THICKNESS + 0.005; // sit just above the tile to avoid z-fight
+  const bandH = TILE_THICKNESS + 0.005;
 
   let bandWidth = width;
   let bandDepth = depth * bandPortion;
@@ -45,14 +57,13 @@ function BoardTile({ tile }: BoardTileProps) {
   switch (side) {
     case "bottom":
       bandX = x;
-      bandZ = z + depth / 2 - bandDepth / 2; // outer = +Z
+      bandZ = z + depth / 2 - bandDepth / 2;
       break;
     case "top":
       bandX = x;
-      bandZ = z - depth / 2 + bandDepth / 2; // outer = -Z
+      bandZ = z - depth / 2 + bandDepth / 2;
       break;
     case "left":
-      // For left tiles the long axis is along Z; band is on the -X side.
       bandWidth = width * bandPortion;
       bandDepth = depth;
       bandX = x - width / 2 + bandWidth / 2;
@@ -65,30 +76,29 @@ function BoardTile({ tile }: BoardTileProps) {
       bandZ = z;
       break;
     case "corner":
-      // Corner tiles get no band.
       break;
   }
 
-  // Text rotation: lay the text flat (-π/2 around X), then rotate around Y
-  // so it reads from the side it's on. Convention: text is upright when
-  // looking at the board from THAT side (matches a real tabletop board).
   const textRotY = textRotForSide(side);
-  // Slight offset toward the inner edge so the property name doesn't overlap the band.
   const textInner = innerOffset(side, width, depth, bandPortion);
 
-  // For corner tiles we just lay text flat with a generic orientation.
+  // Marker position: inner edge of the tile (toward board center).
+  const markerOff = innerOffset(side, width, depth, 0.55);
+  const markerX = x + markerOff.x;
+  const markerZ = z + markerOff.z;
+
   const labelText = tile.name;
   const labelSize = labelFontSize(side, tile);
 
   return (
     <group>
-      {/* Tile body — receives shadows from tokens/dice but doesn't cast its own. */}
+      {/* Tile body */}
       <mesh position={[x, TILE_Y, z]} receiveShadow castShadow={false}>
         <boxGeometry args={[width, TILE_THICKNESS, depth]} />
         <meshStandardMaterial color={TILE_BG} roughness={0.85} />
       </mesh>
 
-      {/* Color band (property/railroad) */}
+      {/* Color band */}
       {band && (
         <mesh position={[bandX, bandH / 2 + TILE_Y - 0.01, bandZ]} receiveShadow>
           <boxGeometry args={[bandWidth, 0.012, bandDepth]} />
@@ -109,31 +119,42 @@ function BoardTile({ tile }: BoardTileProps) {
       >
         {labelText}
       </Text>
+
+      {/* Phase 5: ownership marker — a flat colored disc on the inner edge */}
+      {ownerColor && (
+        <group>
+          <mesh position={[markerX, MARKER_Y, markerZ]} castShadow receiveShadow>
+            <cylinderGeometry args={[MARKER_RADIUS, MARKER_RADIUS, MARKER_HEIGHT, 24]} />
+            <meshStandardMaterial color={ownerColor} roughness={0.45} metalness={0.15} />
+          </mesh>
+          {/* Subtle dark inner ring for contrast */}
+          <mesh position={[markerX, MARKER_Y + MARKER_HEIGHT / 2 + 0.001, markerZ]} rotation={[-Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[MARKER_RADIUS * 0.55, MARKER_RADIUS * 0.7, 24]} />
+            <meshBasicMaterial color="#000" opacity={0.45} transparent />
+          </mesh>
+        </group>
+      )}
     </group>
   );
 }
 
 function textRotForSide(side: SideKind): number {
-  // After rotation.x = -π/2, the text "up" is along world -Z and reading
-  // direction is world +X. Rotating around Y aligns it for each side.
   switch (side) {
     case "bottom":
-      return Math.PI; // reads from south
+      return Math.PI;
     case "top":
-      return 0; // reads from north
+      return 0;
     case "left":
-      return -Math.PI / 2; // reads from west
+      return -Math.PI / 2;
     case "right":
-      return Math.PI / 2; // reads from east
+      return Math.PI / 2;
     case "corner":
-      return Math.PI / 4; // diagonal-ish; cosmetic
+      return Math.PI / 4;
   }
 }
 
-function innerOffset(side: SideKind, width: number, depth: number, bandPortion: number) {
-  // Push text from center toward the inner edge by a fraction of the depth
-  // so it doesn't overlap the band (which is on the outer edge).
-  const shift = (Math.min(width, depth) * bandPortion) / 2;
+function innerOffset(side: SideKind, width: number, depth: number, factor: number) {
+  const shift = (Math.min(width, depth) * factor) / 2;
   switch (side) {
     case "bottom":
       return { x: 0, z: -shift };
@@ -150,29 +171,39 @@ function innerOffset(side: SideKind, width: number, depth: number, bandPortion: 
 
 function labelFontSize(side: SideKind, tile: Tile): number {
   if (side === "corner") return 0.18;
-  // Long names get smaller text. We could measure, but a simple length cap is fine.
   if (tile.name.length > 14) return 0.1;
   return 0.115;
 }
 
-export function Board() {
+interface BoardProps {
+  ownership?: Record<number, string>;
+  players?: GamePlayer[];
+}
+
+export function Board({ ownership, players }: BoardProps = {}) {
+  // Build a quick socketId -> color map so each tile lookup is O(1).
+  const colorBySocketId: Record<string, string> = {};
+  if (players) for (const p of players) colorBySocketId[p.socketId] = p.color;
+
   return (
     <group>
-      {/* Felt base — receives shadows from tokens/dice, doesn't cast its own. */}
+      {/* Felt base */}
       <mesh position={[0, -BOARD_THICKNESS / 2, 0]} receiveShadow castShadow={false}>
         <boxGeometry args={[BOARD_SIZE + 0.4, BOARD_THICKNESS, BOARD_SIZE + 0.4]} />
         <meshStandardMaterial color={FELT} roughness={0.95} />
       </mesh>
 
-      {/* Optional inner "floor" inside the tile ring — slightly recessed felt. */}
+      {/* Inner felt floor */}
       <mesh position={[0, 0.001, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
         <planeGeometry args={[BOARD_SIZE - CORNER_SIZE * 2, BOARD_SIZE - CORNER_SIZE * 2]} />
         <meshStandardMaterial color={FELT} roughness={0.95} />
       </mesh>
 
-      {TILES.map((t) => (
-        <BoardTile key={t.index} tile={t} />
-      ))}
+      {TILES.map((t) => {
+        const ownerSocketId = ownership?.[t.index];
+        const ownerColor = ownerSocketId ? colorBySocketId[ownerSocketId] : undefined;
+        return <BoardTile key={t.index} tile={t} ownerColor={ownerColor} />;
+      })}
     </group>
   );
 }

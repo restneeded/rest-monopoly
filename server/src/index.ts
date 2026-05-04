@@ -1,7 +1,8 @@
 // Multiplayer 3D Monopoly — server entrypoint.
-// Phase 3: lobby + game-room logic + turn engine + dice.
-// In-memory rooms, full-state broadcast on changes.
-// Listens on 127.0.0.1 only — nginx is the public face.
+// Phase 5: property buying decisions, rent collection, tax tiles.
+// Builds on phase 3 lobby/turn engine + phase 4 dice. In-memory rooms,
+// full-state broadcast on changes. Listens on 127.0.0.1 only — nginx is the
+// public face.
 //
 // NOTE: Player/Room/GameState types here are duplicated on the client
 // (client/src/types.ts). Keep them in sync manually.
@@ -9,7 +10,8 @@
 import express from "express";
 import { createServer } from "http";
 import { Server as SocketIOServer, Socket } from "socket.io";
-import { NUM_TILES, TILES, forwardPath } from "./board";
+import { NUM_TILES, TILES, forwardPath, isBuyable } from "./board";
+import { computeRent } from "./rent";
 
 const PORT = Number(process.env.PORT ?? 4101);
 const HOST = "127.0.0.1";
@@ -39,7 +41,11 @@ interface GamePlayer {
   disconnected: boolean;
 }
 
-type TurnPhase = "awaiting-roll" | "animating-move" | "awaiting-end-turn";
+type TurnPhase =
+  | "awaiting-roll"
+  | "animating-move"
+  | "awaiting-buy-decision"
+  | "awaiting-end-turn";
 
 interface LastMove {
   /** Monotonic per-game; lets the client detect a fresh move. */
@@ -57,12 +63,21 @@ interface LastMove {
   events: string[];
 }
 
+interface PendingPurchase {
+  tileIdx: number;
+  price: number;
+}
+
 interface GameState {
   players: GamePlayer[];
   currentTurnIdx: number;
   turnPhase: TurnPhase;
   lastRoll: [number, number] | null;
   lastMove: LastMove | null;
+  /** tileIdx -> ownerSocketId. Phase 5. */
+  propertyOwnership: Record<number, string>;
+  /** Outstanding buy decision, if turnPhase === 'awaiting-buy-decision'. */
+  pendingPurchase: PendingPurchase | null;
   startedAt: number;
 }
 
@@ -97,6 +112,8 @@ const JAIL_FINE = 50;
 const JAIL_TILE = 10;
 const GO_TO_JAIL_TILE = 30;
 const MAX_JAIL_TURNS = 3;
+const INCOME_TAX = 200;
+const LUXURY_TAX = 100;
 
 // ---- State ----
 
@@ -171,6 +188,8 @@ function initGameState(players: Player[]): GameState {
     turnPhase: "awaiting-roll",
     lastRoll: null,
     lastMove: null,
+    propertyOwnership: {},
+    pendingPurchase: null,
     startedAt: Date.now(),
   };
 }
@@ -179,7 +198,9 @@ let moveSeqCounter = 0;
 
 /**
  * Resolve a dice roll for the current player. Mutates `gs` in place and
- * returns the LastMove animation hint for the client.
+ * returns the LastMove animation hint for the client. Phase 5: this no
+ * longer decides the post-animation phase — that happens after the move
+ * is reported done (handled in the end-turn endpoint).
  */
 function resolveRoll(gs: GameState): LastMove {
   const player = gs.players[gs.currentTurnIdx];
@@ -308,6 +329,75 @@ function makeMove(
   };
 }
 
+/**
+ * After a move animation completes, decide what happens on the landed tile.
+ * Mutates `gs` (sets turnPhase, pendingPurchase, transfers money) and
+ * appends to the LastMove's events array so clients see new log lines.
+ *
+ * Returns true if the turn is fully resolved (caller should advance turn);
+ * returns false if we're now waiting on a buy decision (turnPhase=='awaiting-buy-decision').
+ */
+function resolveLanding(gs: GameState): boolean {
+  const player = gs.players[gs.currentTurnIdx];
+  const tileIdx = player.position;
+  const tile = TILES[tileIdx];
+  const move = gs.lastMove;
+  const events = move?.events ?? [];
+
+  // If the player ended up in jail (Go-to-Jail tile, or 3-doubles), the
+  // landing is fully handled by resolveRoll. Just close the turn.
+  if (player.inJail) {
+    return true;
+  }
+
+  // Buyable tiles
+  if (isBuyable(tile)) {
+    const owner = gs.propertyOwnership[tileIdx];
+    if (!owner) {
+      const price = tile.price ?? 0;
+      gs.pendingPurchase = { tileIdx, price };
+      gs.turnPhase = "awaiting-buy-decision";
+      events.push(`${player.name} can buy ${tile.name} for $${price}`);
+      return false;
+    }
+    if (owner === player.socketId) {
+      events.push(`${player.name} owns ${tile.name}`);
+      return true;
+    }
+    // Owned by another — collect rent.
+    const ownerP = gs.players.find((p) => p.socketId === owner);
+    const lastSum = (gs.lastRoll?.[0] ?? 0) + (gs.lastRoll?.[1] ?? 0);
+    const rent = computeRent(tileIdx, owner, gs.propertyOwnership, lastSum);
+    if (ownerP && rent > 0) {
+      player.money -= rent;
+      ownerP.money += rent;
+      events.push(`${player.name} paid $${rent} rent to ${ownerP.name}`);
+    }
+    return true;
+  }
+
+  // Tax tiles
+  if (tile.kind === "tax") {
+    if (tileIdx === 4) {
+      player.money -= INCOME_TAX;
+      events.push(`${player.name} paid $${INCOME_TAX} Income Tax`);
+    } else if (tileIdx === 38) {
+      player.money -= LUXURY_TAX;
+      events.push(`${player.name} paid $${LUXURY_TAX} Luxury Tax`);
+    }
+    return true;
+  }
+
+  // Chance / Community Chest — placeholder for phase 6.
+  if (tile.kind === "chance" || tile.kind === "community-chest") {
+    events.push(`${player.name} drew a card (cards coming in phase 6)`);
+    return true;
+  }
+
+  // GO, Jail/Just Visiting, Free Parking, Go-to-Jail (already handled): no-op.
+  return true;
+}
+
 function removePlayerFromRoom(io: SocketIOServer, socketId: string) {
   const code = playerSockets.get(socketId);
   if (!code) return;
@@ -332,6 +422,7 @@ function removePlayerFromRoom(io: SocketIOServer, socketId: string) {
       if (nextIdx !== currentIdx) {
         room.gameState.currentTurnIdx = nextIdx;
         room.gameState.turnPhase = "awaiting-roll";
+        room.gameState.pendingPurchase = null;
         room.gameState.players[nextIdx].doublesInARow = 0;
       }
     }
@@ -366,6 +457,32 @@ function removePlayerFromRoom(io: SocketIOServer, socketId: string) {
   }
 
   broadcastRoomState(io, code);
+}
+
+// Advance to next player & reset their per-turn flags. Mirrors the previous
+// inline logic in handleEndTurn but is now a helper since buy/skip-buy also
+// finalize turns.
+function finalizeTurn(gs: GameState) {
+  const player = gs.players[gs.currentTurnIdx];
+  const wasDoubles = !!gs.lastMove?.isDoubles;
+  const stillHasTurn =
+    wasDoubles &&
+    !player.inJail &&
+    player.doublesInARow >= 1 &&
+    player.doublesInARow < 3;
+
+  gs.pendingPurchase = null;
+  gs.lastMove = null;
+
+  if (stillHasTurn) {
+    gs.turnPhase = "awaiting-roll";
+  } else {
+    const nextIdx = nextActivePlayerIdx(gs, gs.currentTurnIdx);
+    gs.currentTurnIdx = nextIdx;
+    gs.turnPhase = "awaiting-roll";
+    // Reset the new active player's doubles counter so they start fresh.
+    gs.players[nextIdx].doublesInARow = 0;
+  }
 }
 
 // ---- HTTP + Socket.IO ----
@@ -519,6 +636,12 @@ io.on("connection", (socket: Socket) => {
   });
 
   // -------- game:end-turn (alias: game:animation-done) --------
+  // Phase 5: this is now the animation-completion signal. After the move
+  // animation finishes, the server resolves the landing tile (rent / tax /
+  // buy decision) and either:
+  //   - closes the turn (no-op landing, owned-by-self, rent paid, tax paid,
+  //     card placeholder), or
+  //   - parks turnPhase at 'awaiting-buy-decision' for an unowned buyable.
   const handleEndTurn = (_payload: unknown, ack?: unknown) => {
     const cb = typeof ack === "function" ? ack : () => {};
     const code = playerSockets.get(socket.id);
@@ -531,24 +654,11 @@ io.on("connection", (socket: Socket) => {
     if (activeId !== socket.id) return cb({ ok: false, error: "Not your turn" });
     if (gs.turnPhase !== "animating-move") return cb({ ok: false, error: "Not awaiting end-turn" });
 
-    const player = gs.players[gs.currentTurnIdx];
-    const wasDoubles = !!gs.lastMove?.isDoubles;
-    const stillHasTurn =
-      wasDoubles &&
-      !player.inJail &&
-      player.doublesInARow >= 1 &&
-      player.doublesInARow < 3;
-
-    if (stillHasTurn) {
-      gs.turnPhase = "awaiting-roll";
-    } else {
-      const nextIdx = nextActivePlayerIdx(gs, gs.currentTurnIdx);
-      gs.currentTurnIdx = nextIdx;
-      gs.turnPhase = "awaiting-roll";
-      // Reset the new active player's doubles counter so they start fresh.
-      gs.players[nextIdx].doublesInARow = 0;
+    const turnDone = resolveLanding(gs);
+    if (turnDone) {
+      finalizeTurn(gs);
     }
-    gs.lastMove = null;
+    // Else: turnPhase is now 'awaiting-buy-decision', wait for game:buy / game:skip-buy.
 
     cb({ ok: true });
     broadcastRoomState(io, code);
@@ -557,6 +667,70 @@ io.on("connection", (socket: Socket) => {
   socket.on("game:end-turn", handleEndTurn);
   socket.on("game:animation-done", handleEndTurn);
 
+  // -------- game:buy --------
+  socket.on("game:buy", (_payload, ack) => {
+    const cb = typeof ack === "function" ? ack : () => {};
+    const code = playerSockets.get(socket.id);
+    if (!code) return cb({ ok: false, error: "Not in a room" });
+    const room = rooms.get(code);
+    if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+
+    const gs = room.gameState;
+    if (findActivePlayerSocketId(gs) !== socket.id) return cb({ ok: false, error: "Not your turn" });
+    if (gs.turnPhase !== "awaiting-buy-decision" || !gs.pendingPurchase) {
+      return cb({ ok: false, error: "Nothing to buy" });
+    }
+
+    const { tileIdx, price } = gs.pendingPurchase;
+    const player = gs.players[gs.currentTurnIdx];
+    if (player.money < price) return cb({ ok: false, error: "Not enough money" });
+    if (gs.propertyOwnership[tileIdx]) return cb({ ok: false, error: "Already owned" });
+
+    player.money -= price;
+    gs.propertyOwnership[tileIdx] = player.socketId;
+
+    if (gs.lastMove) {
+      gs.lastMove.events = [
+        ...gs.lastMove.events,
+        `${player.name} bought ${TILES[tileIdx].name} for $${price}`,
+      ];
+    }
+
+    finalizeTurn(gs);
+
+    cb({ ok: true });
+    broadcastRoomState(io, code);
+  });
+
+  // -------- game:skip-buy --------
+  socket.on("game:skip-buy", (_payload, ack) => {
+    const cb = typeof ack === "function" ? ack : () => {};
+    const code = playerSockets.get(socket.id);
+    if (!code) return cb({ ok: false, error: "Not in a room" });
+    const room = rooms.get(code);
+    if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+
+    const gs = room.gameState;
+    if (findActivePlayerSocketId(gs) !== socket.id) return cb({ ok: false, error: "Not your turn" });
+    if (gs.turnPhase !== "awaiting-buy-decision" || !gs.pendingPurchase) {
+      return cb({ ok: false, error: "Nothing to skip" });
+    }
+
+    const player = gs.players[gs.currentTurnIdx];
+    const { tileIdx } = gs.pendingPurchase;
+    if (gs.lastMove) {
+      gs.lastMove.events = [
+        ...gs.lastMove.events,
+        `${player.name} skipped ${TILES[tileIdx].name}`,
+      ];
+    }
+
+    finalizeTurn(gs);
+
+    cb({ ok: true });
+    broadcastRoomState(io, code);
+  });
+
   socket.on("disconnect", (reason) => {
     console.log(`[socket] disconnected id=${socket.id} reason=${reason}`);
     removePlayerFromRoom(io, socket.id);
@@ -564,5 +738,5 @@ io.on("connection", (socket: Socket) => {
 });
 
 httpServer.listen(PORT, HOST, () => {
-  console.log(`[monopoly-server] phase 3 listening on http://${HOST}:${PORT}`);
+  console.log(`[monopoly-server] phase 5 listening on http://${HOST}:${PORT}`);
 });

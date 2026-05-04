@@ -1,11 +1,14 @@
-// Phase 3 root component. View states: landing -> lobby -> in-game.
-// In-game wires dice + token movement + turn engine; the HUD overlays
-// the persistent <Canvas>.
+// Phase 5 root component. View states: landing -> lobby -> in-game.
+// In-game wires dice + token movement + turn engine + property buying & rent.
 //
-// Phase 4: end-turn timer accounts for the new physics-dice phase before the
-// per-tile token hop begins. DICE_PHASE_MS comes from DiceArena so the three
-// places that key off the same delay (App, Tokens, dice arena itself) stay
-// in lockstep.
+// Phase 5 changes vs phase 4:
+//   - The client still auto-emits `game:end-turn` after the dice+hop animation
+//     completes. The server treats that as the animation-done signal. If the
+//     landed tile is unowned-buyable, server parks turnPhase at
+//     'awaiting-buy-decision' and returns a pendingPurchase. The active player
+//     sees a Buy modal; non-active players see "X is deciding…" in the HUD.
+//   - Money/ownership flash animations are derived from gameState diffs between
+//     broadcasts.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getSocket } from "./socket";
@@ -13,8 +16,9 @@ import { Landing } from "./Landing";
 import { Lobby } from "./Lobby";
 import { GameCanvas } from "./Scene";
 import { DICE_PHASE_MS } from "./DiceArena";
-import { DicePanel, EventLog, PlayerStrip } from "./HUD";
-import type { Ack, Room } from "./types";
+import { BuyModal, DicePanel, EventLog, PlayerStrip } from "./HUD";
+import type { Ack, GamePlayer, Room } from "./types";
+import { TILES } from "./board";
 import { TOKEN_COLORS } from "./types";
 
 type View = "landing" | "lobby" | "in-game";
@@ -37,6 +41,24 @@ function loadInitialColor(): string {
   return TOKEN_COLORS[0];
 }
 
+function tileNameForIdx(i: number): string {
+  return TILES[i]?.name ?? `Tile ${i}`;
+}
+
+function labelForDelta(p: GamePlayer, delta: number, events: string[]): string {
+  const myLines = events.filter((e) => e.includes(p.name));
+  if (delta > 0) return `+$${delta}`;
+  const neg = -delta;
+  const taxLine = myLines.find((e) => e.includes("Tax"));
+  if (taxLine) {
+    if (taxLine.includes("Income")) return `-$${neg} Income Tax`;
+    if (taxLine.includes("Luxury")) return `-$${neg} Luxury Tax`;
+  }
+  if (myLines.find((e) => e.includes("rent"))) return `-$${neg} rent`;
+  if (myLines.find((e) => e.includes("bought"))) return `-$${neg}`;
+  return `-$${neg}`;
+}
+
 export default function App() {
   const [view, setView] = useState<View>("landing");
   const [room, setRoom] = useState<Room | null>(null);
@@ -47,19 +69,42 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [rolling, setRolling] = useState(false);
 
+  // Pulse state per socketId — incrementing "key" forces a re-trigger.
+  const [moneyPulses, setMoneyPulses] = useState<Record<string, { delta: number; key: number; label: string }>>({});
+
   const initialName = loadInitialName();
   const initialColor = loadInitialColor();
 
-  // Track the seq number of the most recent move we've already
-  // signaled "animation done" for, so we don't double-emit.
   const ackedSeqRef = useRef<number | null>(null);
+  const prevMoneyRef = useRef<Record<string, number>>({});
 
-  // Active-player timer: drive `game:end-turn` from a setTimeout matching the
-  // animation duration, decoupled from R3F's useFrame so the turn engine
-  // progresses even if the tab is hidden / WebGL is paused.
-  //
-  // Phase 4: the visual sequence is DICE_PHASE_MS (dice physics + snap + hold)
-  // followed by path.length * HOP_MS (per-tile hops). End-turn fires after both.
+  // Money diff detection across broadcasts for flash animations.
+  useEffect(() => {
+    const gs = room?.gameState;
+    if (!gs) {
+      prevMoneyRef.current = {};
+      return;
+    }
+    const prev = prevMoneyRef.current;
+    const updates: Record<string, { delta: number; key: number; label: string }> = {};
+    let any = false;
+    const events = gs.lastMove?.events ?? [];
+    for (const p of gs.players) {
+      const before = prev[p.socketId];
+      if (before !== undefined && before !== p.money) {
+        const delta = p.money - before;
+        updates[p.socketId] = {
+          delta,
+          key: Date.now() + Math.random(),
+          label: labelForDelta(p, delta, events),
+        };
+        any = true;
+      }
+      prev[p.socketId] = p.money;
+    }
+    if (any) setMoneyPulses((m) => ({ ...m, ...updates }));
+  }, [room?.gameState]);
+
   const lastMoveSeq = room?.gameState?.lastMove?.seq ?? null;
   useEffect(() => {
     const gs = room?.gameState;
@@ -124,7 +169,6 @@ export default function App() {
     };
   }, []);
 
-  // When a brand-new lastMove arrives we reset rolling so the button stops spinning.
   useEffect(() => {
     if (room?.gameState?.lastMove) setRolling(false);
   }, [room?.gameState?.lastMove?.seq]);
@@ -201,18 +245,41 @@ export default function App() {
         setRolling(false);
         setError(ack?.error ?? "Could not roll");
       }
-      // success: rolling stays true until the next state arrives with lastMove
     });
   };
 
-  // The R3F Tokens component still fires onMoveComplete from its useFrame
-  // visual hop, but the authoritative end-turn timer lives above (in pure
-  // React) so it works regardless of whether the canvas is rendering.
-  const onMoveComplete = (_seq: number) => {
-    // No-op (kept so the Tokens component prop interface stays clean).
+  const onBuy = () => {
+    setError(null);
+    getSocket().emit("game:buy", {}, (ack: Ack) => {
+      if (!ack?.ok) setError(ack?.error ?? "Could not buy");
+    });
   };
 
-  const inGameLog = useMemo(() => room?.gameState?.lastMove?.events ?? [], [room?.gameState?.lastMove?.seq]);
+  const onSkipBuy = () => {
+    setError(null);
+    getSocket().emit("game:skip-buy", {}, (ack: Ack) => {
+      if (!ack?.ok) setError(ack?.error ?? "Could not skip");
+    });
+  };
+
+  const onMoveComplete = (_seq: number) => {};
+
+  const inGameLog = useMemo(() => room?.gameState?.lastMove?.events ?? [], [room?.gameState?.lastMove?.seq, room?.gameState?.lastMove?.events?.length]);
+
+  const gs = room?.gameState ?? null;
+  const isMyDecision =
+    gs &&
+    gs.turnPhase === "awaiting-buy-decision" &&
+    gs.pendingPurchase != null &&
+    gs.players[gs.currentTurnIdx]?.socketId === selfId;
+
+  const otherDeciding =
+    gs &&
+    gs.turnPhase === "awaiting-buy-decision" &&
+    gs.pendingPurchase != null &&
+    gs.players[gs.currentTurnIdx]?.socketId !== selfId
+      ? gs.players[gs.currentTurnIdx]
+      : null;
 
   return (
     <>
@@ -267,6 +334,8 @@ export default function App() {
             lobbyPlayers={room.players}
             currentTurnIdx={room.gameState.currentTurnIdx}
             selfId={selfId}
+            ownership={room.gameState.propertyOwnership}
+            moneyPulses={moneyPulses}
           />
 
           <DicePanel
@@ -277,6 +346,24 @@ export default function App() {
           />
 
           <EventLog events={inGameLog} />
+
+          {isMyDecision && gs?.pendingPurchase && (
+            <BuyModal
+              tileIdx={gs.pendingPurchase.tileIdx}
+              price={gs.pendingPurchase.price}
+              myMoney={gs.players[gs.currentTurnIdx].money}
+              onBuy={onBuy}
+              onSkip={onSkipBuy}
+            />
+          )}
+
+          {otherDeciding && gs?.pendingPurchase && (
+            <div className="other-deciding">
+              <span className="dot" style={{ background: otherDeciding.color }} />
+              {otherDeciding.name} is deciding whether to buy{" "}
+              <strong>{tileNameForIdx(gs.pendingPurchase.tileIdx)}</strong>…
+            </div>
+          )}
 
           {error && (
             <div className="game-error">{error}</div>

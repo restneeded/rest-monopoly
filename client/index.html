@@ -357,6 +357,156 @@
         border-radius: 6px;
         font-size: 13px;
       }
+      /* ---- Phase 5 additions ---- */
+      .pcard {
+        position: relative;
+        overflow: visible;
+      }
+      .pcard-flash-pos {
+        animation: card-flash-pos 0.9s ease-out 1;
+      }
+      .pcard-flash-neg {
+        animation: card-flash-neg 0.9s ease-out 1;
+      }
+      @keyframes card-flash-pos {
+        0%   { box-shadow: 0 0 0 0 rgba(46,204,113,0); }
+        20%  { box-shadow: 0 0 0 4px rgba(46,204,113,0.65), 0 0 18px rgba(46,204,113,0.6); background: rgba(46,204,113,0.18); }
+        100% { box-shadow: 0 0 0 0 rgba(46,204,113,0); }
+      }
+      @keyframes card-flash-neg {
+        0%   { box-shadow: 0 0 0 0 rgba(231,76,60,0); }
+        20%  { box-shadow: 0 0 0 4px rgba(231,76,60,0.65), 0 0 18px rgba(231,76,60,0.6); background: rgba(231,76,60,0.18); }
+        100% { box-shadow: 0 0 0 0 rgba(231,76,60,0); }
+      }
+      .pcard-pulse {
+        position: absolute;
+        right: 6px;
+        top: -22px;
+        font-family: "JetBrains Mono", ui-monospace, monospace;
+        font-weight: 800;
+        font-size: 16px;
+        padding: 3px 8px;
+        border-radius: 6px;
+        pointer-events: none;
+        animation: pulse-float 1.4s ease-out 1 forwards;
+        z-index: 16;
+        white-space: nowrap;
+      }
+      .pulse-pos { color: #c8ffd8; background: rgba(46,204,113,0.85); }
+      .pulse-neg { color: #ffd6d2; background: rgba(231,76,60,0.85); }
+      @keyframes pulse-float {
+        0%   { opacity: 0; transform: translateY(8px) scale(0.9); }
+        15%  { opacity: 1; transform: translateY(0) scale(1.1); }
+        100% { opacity: 0; transform: translateY(-26px) scale(1); }
+      }
+
+      .pcard-props {
+        margin-top: 6px;
+        width: 100%;
+        background: rgba(255,255,255,0.06);
+        border: 1px solid rgba(255,255,255,0.08);
+        color: var(--text);
+        font-family: inherit;
+        font-size: 11px;
+        padding: 4px 8px;
+        border-radius: 6px;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .pcard-props:hover { background: rgba(255,255,255,0.12); }
+      .pcard-props .caret { color: var(--muted); margin-left: 6px; }
+      .pcard-prop-list {
+        margin-top: 6px;
+        max-height: 180px;
+        overflow-y: auto;
+        background: rgba(0,0,0,0.4);
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 6px;
+        padding: 6px 8px;
+      }
+      .pcard-prop-empty { color: var(--muted); font-style: italic; font-size: 12px; }
+      .pcard-prop-row { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 2px 0; }
+      .prop-dot { width: 9px; height: 9px; border-radius: 2px; flex-shrink: 0; }
+      .prop-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+      /* ---- Buy modal ---- */
+      .buy-modal-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 30;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(5, 12, 24, 0.55);
+        backdrop-filter: blur(2px);
+      }
+      .buy-modal {
+        width: min(420px, 92vw);
+        background: var(--card);
+        border: 1px solid var(--card-border);
+        border-radius: 14px;
+        overflow: hidden;
+        box-shadow: 0 20px 60px rgba(0,0,0,0.55);
+        animation: modal-pop 0.18s ease-out 1;
+      }
+      @keyframes modal-pop {
+        0%   { opacity: 0; transform: scale(0.92); }
+        100% { opacity: 1; transform: scale(1); }
+      }
+      .buy-modal-band {
+        padding: 14px 18px;
+        font-weight: 800;
+        font-size: 18px;
+        color: white;
+        letter-spacing: 0.02em;
+        text-shadow: 0 1px 2px rgba(0,0,0,0.55);
+        border-bottom: 1px solid rgba(0,0,0,0.25);
+      }
+      .buy-modal-body {
+        padding: 18px 20px 20px;
+      }
+      .buy-modal-info {
+        margin: 0 0 10px 0;
+        color: var(--text);
+        font-size: 14px;
+      }
+      .buy-modal-cash {
+        color: var(--muted);
+        font-size: 13px;
+        margin-bottom: 14px;
+      }
+      .buy-modal-warn {
+        color: #ffb4ac;
+        background: rgba(231,76,60,0.12);
+        border: 1px solid rgba(231,76,60,0.4);
+        padding: 8px 10px;
+        border-radius: 6px;
+        font-size: 12px;
+        margin-bottom: 12px;
+      }
+      .buy-modal-buttons {
+        display: flex;
+        gap: 10px;
+      }
+
+      .other-deciding {
+        position: fixed;
+        left: 50%;
+        bottom: 96px;
+        transform: translateX(-50%);
+        z-index: 18;
+        background: rgba(18, 32, 54, 0.92);
+        border: 1px solid var(--card-border);
+        padding: 8px 14px;
+        border-radius: 8px;
+        font-size: 13px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        backdrop-filter: blur(8px);
+      }
     </style>
   </head>
   <body>

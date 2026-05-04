@@ -85,7 +85,7 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
       <directionalLight position={[-8, 6, -6]} intensity={0.5} color="#cfd8ff" />
 
       <Physics gravity={[0, -9.81, 0]}>
-        <Board />
+        <Board ownership={gameState.propertyOwnership} players={gameState.players} />
         <Tokens
           players={gameState.players}
           lastMove={gameState.lastMove}

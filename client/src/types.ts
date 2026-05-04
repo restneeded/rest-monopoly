@@ -23,7 +23,11 @@ export interface GamePlayer {
   disconnected: boolean;
 }
 
-export type TurnPhase = "awaiting-roll" | "animating-move" | "awaiting-end-turn";
+export type TurnPhase =
+  | "awaiting-roll"
+  | "animating-move"
+  | "awaiting-buy-decision"
+  | "awaiting-end-turn";
 
 export interface LastMove {
   seq: number;
@@ -37,12 +41,20 @@ export interface LastMove {
   events: string[];
 }
 
+export interface PendingPurchase {
+  tileIdx: number;
+  price: number;
+}
+
 export interface GameState {
   players: GamePlayer[];
   currentTurnIdx: number;
   turnPhase: TurnPhase;
   lastRoll: [number, number] | null;
   lastMove: LastMove | null;
+  /** tileIdx -> ownerSocketId. Phase 5+. */
+  propertyOwnership: Record<number, string>;
+  pendingPurchase: PendingPurchase | null;
   startedAt: number;
 }
 
