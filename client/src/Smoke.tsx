@@ -67,16 +67,28 @@ function SmokePool({
   poolPerSource = 4,
 }: PoolProps) {
   const total = sources.length * poolPerSource;
+  // Phase 25 fix: useRef(useMemo(...)) is a known-bad pattern — useRef only
+  // captures its initial value at mount. When `sources` grew (e.g., a new
+  // chimney was added by a hotel coming online), the memo recomputed but the
+  // ref kept the OLD smaller array, so the emit loop indexed past the end of
+  // puffs / nextEmitAt and threw "reading 'alive' of undefined". Replace with
+  // useMemo + a sync resize step at the top of useFrame so the buffers always
+  // match `total`/`sources.length`.
+  const puffs = useMemo(() => Array.from({ length: total }, newPuff), [total]);
+  const nextEmitAt = useMemo(
+    () => sources.map((_, i) => 0.3 + (i * 0.4)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sources.length],
+  );
   const meshRefs = useRef<(THREE.Mesh | null)[]>([]);
-  const puffs = useRef<Puff[]>(useMemo(() => Array.from({ length: total }, newPuff), [total]));
-  const nextEmitAt = useRef<number[]>(useMemo(() => sources.map((_, i) => 0.3 + (i * 0.4)), [sources]));
   const matRef = useRef<THREE.MeshStandardMaterial>(null!);
 
   useFrame((_, delta) => {
     // Tick existing puffs
-    for (let i = 0; i < puffs.current.length; i++) {
-      const p = puffs.current[i];
+    for (let i = 0; i < puffs.length; i++) {
+      const p = puffs[i];
       const m = meshRefs.current[i];
+      if (!p) continue;
       if (!p.alive) {
         if (m) m.visible = false;
         continue;
@@ -108,17 +120,19 @@ function SmokePool({
     }
     // Emit new puffs
     for (let si = 0; si < sources.length; si++) {
-      nextEmitAt.current[si] -= delta;
-      if (nextEmitAt.current[si] > 0) continue;
+      if (nextEmitAt[si] === undefined) continue;
+      nextEmitAt[si] -= delta;
+      if (nextEmitAt[si] > 0) continue;
       // Find a free puff slot in this source's pool
       const start = si * poolPerSource;
       let allocated = -1;
       for (let k = 0; k < poolPerSource; k++) {
-        const p = puffs.current[start + k];
+        const p = puffs[start + k];
+        if (!p) break;
         if (!p.alive) { allocated = start + k; break; }
       }
       if (allocated >= 0) {
-        const p = puffs.current[allocated];
+        const p = puffs[allocated];
         const src = sources[si];
         p.alive = true;
         p.age = 0;
@@ -134,7 +148,7 @@ function SmokePool({
       }
       // Schedule next emission
       const interval = sources[si].emitInterval ?? (emitMin + Math.random() * (emitMax - emitMin));
-      nextEmitAt.current[si] = interval;
+      nextEmitAt[si] = interval;
     }
   });
 
