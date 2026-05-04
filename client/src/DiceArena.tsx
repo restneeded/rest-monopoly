@@ -1,28 +1,38 @@
-// Phase 4: physics-based 3D dice. Replaces HUD numbers.
+// Phase 18 dice physics overhaul.
 //
-// Phase 11 fix: the floor RigidBody used to live here as an INVISIBLE mesh,
-// which silently failed to register a cuboid collider in newer @react-three/
-// rapier versions — dice fell through. The fixed felt base in <Board /> now
-// IS the floor, so this module no longer needs its own floor.
+// Goals: WEIGHTY roll. 4-6 visible bounces, 2-3s total settle. Dice never
+// dies on first impact, and never wedges in a tile crack — invisible walls
+// at the inner edge keep them in the 8x8 play area.
+//
+// Key tuning (vs phase 12):
+//   density        1.0  -> 0.6   (game-dice feel, not rocks)
+//   restitution    0.45 -> 0.55  (real bounce off felt)
+//   friction       0.85 -> 0.40  (some slide after landing)
+//   linearDamping  0.18 -> 0.05  (don't artificially die out)
+//   angularDamping 0.40 -> 0.05  (let them spin in air)
+//   spawn Y        4.6  -> 5.6   (more drop = more energy)
+//   impulse XZ     ±1.1 -> ±3.5  (3.2x — visible cross-felt tumble)
+//   torque XYZ     ±0.3 -> ±1.0  (3.3x — proper aerial spin)
+//   ROLL_MS        1300 -> 2400  (room for 4-5 bounces to play out)
+//   SNAP_MS        300  -> 500   (visible but not jarring correction)
+//
+// Visual changes:
+//   - Pip dots ~13% larger (R 22 -> 25) and indented (dark ring shadow).
+//   - Ivory face tint #f8f0e0 instead of pure white.
+//   - Subtle inner bevel via two soft edge strokes on the canvas.
+//   - Cuboid is 2% smaller than the visual mesh so the corners of the
+//     mesh slightly overhang — looks bevelled in motion.
+//   - Contact shadow ring under each die that scales/fades with height.
 //
 // Roll lifecycle (per `lastMove.seq`):
 //   1. Spawn two dynamic RigidBodies at SPAWN_Y above the board, apply random
-//      impulse + torque. Physics runs for ROLL_MS.
+//      impulse + torque. Physics runs for ROLL_MS (multiple bounces).
 //   2. SNAP: read each die's current orientation, compute the smallest
 //      rotation that brings the SERVER-rolled face up, slerp over SNAP_MS.
 //   3. HOLD: keep the dice frozen on the snapped value for HOLD_MS.
 //   4. DESPAWN: unmount.
-//
-// Phase 12 dramatic-roll pass:
-//   - Bigger initial impulse + spin so the dice tumble visibly across the
-//     felt instead of plopping down.
-//   - SNAP_MS doubled (150 → 300) so the server-correction is visible.
-//   - Settled-dice glow holds at a higher emissive level for the entire
-//     HOLD window (was a brief 400ms flash) so the user can see the value.
-//   - On dice-spawn, schedule a camera-shake trigger ~330ms later (when
-//     they'd impact the felt). CameraFocus consumes this via the shake module.
 
-import { RigidBody, type RapierRigidBody } from "@react-three/rapier";
+import { RigidBody, CuboidCollider, type RapierRigidBody } from "@react-three/rapier";
 import { useFrame } from "@react-three/fiber";
 import { Sparkles } from "@react-three/drei";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -31,20 +41,18 @@ import type { GameState } from "./types";
 import { clamp01 } from "./anim";
 import { triggerShake } from "./shake";
 
-const DICE_SIZE = 0.42;
-const SPAWN_Y = 4.6;
-const ROLL_MS = 1300;
-const SNAP_MS = 300;
-const HOLD_MS = 800;
-const SPARKLE_MS = 750;
-const FADE_MS = 240;
+const DICE_SIZE = 0.46;
+const SPAWN_Y = 5.6;
+const ROLL_MS = 2400;
+const SNAP_MS = 500;
+const HOLD_MS = 900;
+const SPARKLE_MS = 850;
+const FADE_MS = 280;
 export const DICE_PHASE_MS = ROLL_MS + SNAP_MS + HOLD_MS;
 
-// When (after spawn) the dice are expected to first impact the felt — used to
-// schedule a camera shake. Empirically dice fall ~SPAWN_Y in ~330ms with
-// gravity 9.81 (sqrt(2*4.6/9.81) ≈ 0.97s; but with our initial impulses they
-// touch sooner). A bit of fudge is fine — the shake is a feel-good thing.
-const FIRST_IMPACT_MS = 380;
+// First impact ~430ms after spawn (sqrt(2*5.6/9.81) ≈ 1.07s without impulse,
+// but the downward 0.3 impulse + larger drop nets ~430ms in practice).
+const FIRST_IMPACT_MS = 430;
 const SETTLED_GLOW_INTENSITY = 0.55;
 
 const FACE_VALUES = [1, 6, 2, 5, 3, 4] as const;
@@ -62,7 +70,8 @@ const MATERIAL_INDEX_FOR_VALUE: Record<number, number> = {
 
 function buildPipTextures(): THREE.CanvasTexture[] {
   const SIZE = 256;
-  const PIP_R = 22;
+  // Phase 18: ~13% larger pips with a darker shadow ring to read as indented.
+  const PIP_R = 25;
   const positions: Record<number, [number, number][]> = {
     1: [[0.5, 0.5]],
     2: [[0.28, 0.28], [0.72, 0.72]],
@@ -75,15 +84,34 @@ function buildPipTextures(): THREE.CanvasTexture[] {
     const c = document.createElement("canvas");
     c.width = c.height = SIZE;
     const ctx = c.getContext("2d")!;
-    ctx.fillStyle = "#fafafa";
+    // Phase 18: ivory tint instead of pure white — looks like real bone dice.
+    ctx.fillStyle = "#f8f0e0";
     ctx.fillRect(0, 0, SIZE, SIZE);
-    ctx.strokeStyle = "#cfcfcf";
-    ctx.lineWidth = 8;
-    ctx.strokeRect(8, 8, SIZE - 16, SIZE - 16);
-    ctx.fillStyle = "#1a1a1a";
+    // Subtle two-stroke bevel: dark inset just inside the rim, then a faint
+    // light highlight a few pixels in. Reads as a chamfered edge from above.
+    ctx.strokeStyle = "rgba(120, 100, 70, 0.35)";
+    ctx.lineWidth = 6;
+    ctx.strokeRect(7, 7, SIZE - 14, SIZE - 14);
+    ctx.strokeStyle = "rgba(255, 245, 215, 0.6)";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(13, 13, SIZE - 26, SIZE - 26);
+    // Pips: outer dark halo for the indented look, then black pip on top.
     for (const [u, w] of positions[v]) {
+      const cx = u * SIZE, cy = w * SIZE;
+      // Halo (looks like the inside of an indentation)
       ctx.beginPath();
-      ctx.arc(u * SIZE, w * SIZE, PIP_R, 0, Math.PI * 2);
+      ctx.arc(cx, cy, PIP_R + 3, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(60, 45, 25, 0.45)";
+      ctx.fill();
+      // Pip
+      ctx.beginPath();
+      ctx.arc(cx, cy, PIP_R, 0, Math.PI * 2);
+      ctx.fillStyle = "#0d0d0d";
+      ctx.fill();
+      // Tiny specular highlight on the pip — sells the indent.
+      ctx.beginPath();
+      ctx.arc(cx - PIP_R * 0.32, cy - PIP_R * 0.32, PIP_R * 0.20, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
       ctx.fill();
     }
     const t = new THREE.CanvasTexture(c);
@@ -106,6 +134,7 @@ const GLOW_COLOR = new THREE.Color("#ffd23a");
 function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
   const bodyRef = useRef<RapierRigidBody>(null);
   const sparkleRef = useRef<THREE.Group>(null);
+  const shadowRef = useRef<THREE.Mesh>(null);
 
   const materials = useMemo(() => {
     const tex = buildPipTextures();
@@ -113,8 +142,8 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
       (t) =>
         new THREE.MeshStandardMaterial({
           map: t,
-          roughness: 0.45,
-          metalness: 0.05,
+          roughness: 0.55,
+          metalness: 0.04,
           transparent: true,
           opacity: 1,
           emissive: new THREE.Color(0, 0, 0),
@@ -157,20 +186,22 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
     body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     body.setAngvel({ x: 0, y: 0, z: 0 }, true);
 
-    // Phase 12: ~3× the impulse + ~5× the spin of phase 11 — visible tumble.
+    // Phase 18: ~3x impulse, ~3x torque vs phase 12. Slight downward bias on
+    // y so the first impact is decisive (not a feather drop). Walls at the
+    // inner edges keep them in the play area.
     body.applyImpulse(
       {
-        x: (Math.random() - 0.5) * 1.1,
-        y: -0.05,
-        z: (Math.random() - 0.5) * 1.1,
+        x: (Math.random() - 0.5) * 3.5,
+        y: -0.30,
+        z: (Math.random() - 0.5) * 3.5,
       },
       true,
     );
     body.applyTorqueImpulse(
       {
-        x: (Math.random() - 0.5) * 0.30,
-        y: (Math.random() - 0.5) * 0.30,
-        z: (Math.random() - 0.5) * 0.30,
+        x: (Math.random() - 0.5) * 1.0,
+        y: (Math.random() - 0.5) * 1.0,
+        z: (Math.random() - 0.5) * 1.0,
       },
       true,
     );
@@ -196,6 +227,19 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
     const body = bodyRef.current;
     const ph = phase.current;
     if (!body || ph.spawnedAt === 0) return;
+
+    // Update contact shadow each frame (regardless of phase).
+    if (shadowRef.current) {
+      const pos = body.translation();
+      shadowRef.current.position.x = pos.x;
+      shadowRef.current.position.z = pos.z;
+      // Higher die = larger, fainter shadow.
+      const h = Math.max(0, pos.y - DICE_SIZE / 2);
+      const s = 1 + Math.min(h, 4) * 0.18;
+      shadowRef.current.scale.set(s, s, 1);
+      const mat = shadowRef.current.material as THREE.MeshBasicMaterial;
+      mat.opacity = 0.45 * Math.max(0, 1 - h * 0.18);
+    }
 
     const now = performance.now();
     const elapsed = now - ph.spawnedAt;
@@ -239,8 +283,8 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
       const upFaceMatIdx = MATERIAL_INDEX_FOR_VALUE[value];
       const mat = materials[upFaceMatIdx];
 
-      // Phase 12: hold a strong sustained glow on the up face for the entire
-      // HOLD window, with a brief brighter flash at the start.
+      // Hold a strong sustained glow on the up face for the entire HOLD
+      // window, with a brief brighter flash at the start.
       if (sinceSnapDone < HOLD_MS) {
         const flashFrac = sinceSnapDone / 200;
         const flashEnv = flashFrac < 1 ? Math.sin(flashFrac * Math.PI) : 0;
@@ -273,6 +317,11 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
     };
   }, [rollKey]);
 
+  // Phase 18: collider is auto-cuboid at full DICE_SIZE; the visual mesh is
+  // 2% smaller so the rapier corners "overhang" minutely — reads as a chamfer
+  // in motion without geometry tax.
+  const visualSize = DICE_SIZE * 0.98;
+
   return (
     <>
       <RigidBody
@@ -280,19 +329,31 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
         type="dynamic"
         colliders="cuboid"
         position={[spawnX, SPAWN_Y, spawnZ]}
-        restitution={0.45}
-        friction={0.85}
-        linearDamping={0.18}
-        angularDamping={0.40}
-        mass={1}
+        density={0.6}
+        restitution={0.55}
+        friction={0.4}
+        linearDamping={0.05}
+        angularDamping={0.05}
       >
         <mesh castShadow receiveShadow>
-          <boxGeometry args={[DICE_SIZE, DICE_SIZE, DICE_SIZE]} />
+          <boxGeometry args={[visualSize, visualSize, visualSize]} />
           {materials.map((m, i) => (
             <primitive key={i} object={m} attach={`material-${i}`} />
           ))}
         </mesh>
       </RigidBody>
+
+      {/* Phase 18: contact shadow that follows the die in XZ and grows/fades
+          with altitude. Helps ground the bounce visually. */}
+      <mesh
+        ref={shadowRef}
+        position={[spawnX, 0.012, spawnZ]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        renderOrder={2}
+      >
+        <circleGeometry args={[DICE_SIZE * 0.55, 24]} />
+        <meshBasicMaterial color="#000000" transparent opacity={0.0} depthWrite={false} />
+      </mesh>
 
       {showSparkles && (
         <group ref={sparkleRef} position={[spawnX, DICE_SIZE / 2 + 0.4, spawnZ]}>
@@ -317,6 +378,9 @@ interface DiceArenaProps {
 /**
  * Renders the active pair of dice (when a roll is in flight). The static
  * floor lives in <Board /> as a fixed RigidBody — no separate floor here.
+ * Phase 18: also renders 4 invisible walls at the inner edges so dice
+ * cannot escape onto tile faces or off the felt.
+ *
  * Must be a child of <Physics>.
  */
 export function DiceArena({ gameState }: DiceArenaProps) {
@@ -327,7 +391,6 @@ export function DiceArena({ gameState }: DiceArenaProps) {
   useEffect(() => {
     if (seq == null || !lastRoll) return;
     setActive({ d1: lastRoll[0], d2: lastRoll[1], key: seq });
-    // Phase 12: schedule a camera shake at the expected first impact.
     const tShake = window.setTimeout(() => triggerShake(1.0), FIRST_IMPACT_MS);
     const t = window.setTimeout(() => setActive(null), DICE_PHASE_MS);
     return () => {
@@ -337,11 +400,37 @@ export function DiceArena({ gameState }: DiceArenaProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seq]);
 
-  if (!active) return null;
   return (
     <>
-      <Die value={active.d1} spawnX={-1.0} spawnZ={0} rollKey={active.key * 2} />
-      <Die value={active.d2} spawnX={1.0} spawnZ={0} rollKey={active.key * 2 + 1} />
+      <PlayAreaWalls />
+      {active && (
+        <>
+          <Die value={active.d1} spawnX={-1.0} spawnZ={0} rollKey={active.key * 2} />
+          <Die value={active.d2} spawnX={1.0} spawnZ={0} rollKey={active.key * 2 + 1} />
+        </>
+      )}
     </>
+  );
+}
+
+// Phase 18: invisible static walls at the inner-board edges. The play area
+// runs from x = -3.8 to +3.8 and z = -3.8 to +3.8 — just inside the tile
+// inner face but well clear of the deck stacks at (±1.8, _, ±1.8).
+const WALL_HALF = 3.8;
+const WALL_H = 2.0;
+const WALL_T = 0.1;
+
+function PlayAreaWalls() {
+  return (
+    <RigidBody type="fixed" friction={0.4} restitution={0.45}>
+      {/* +X wall */}
+      <CuboidCollider args={[WALL_T, WALL_H / 2, WALL_HALF]} position={[WALL_HALF + WALL_T, WALL_H / 2, 0]} />
+      {/* -X wall */}
+      <CuboidCollider args={[WALL_T, WALL_H / 2, WALL_HALF]} position={[-(WALL_HALF + WALL_T), WALL_H / 2, 0]} />
+      {/* +Z wall */}
+      <CuboidCollider args={[WALL_HALF, WALL_H / 2, WALL_T]} position={[0, WALL_H / 2, WALL_HALF + WALL_T]} />
+      {/* -Z wall */}
+      <CuboidCollider args={[WALL_HALF, WALL_H / 2, WALL_T]} position={[0, WALL_H / 2, -(WALL_HALF + WALL_T)]} />
+    </RigidBody>
   );
 }

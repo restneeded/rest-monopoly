@@ -561,7 +561,10 @@ export function BuyModal({ tileIdx, price, myMoney, onBuy, onSkip }: BuyModalPro
 }
 
 // ---------------------------------------------------------------------------
-// CardModal (unchanged from phase 12)
+// CardModal (Phase 18: slim text overlay — visual journey moved to 3D in
+// CardDecks.tsx). Renders as a non-modal banner near the bottom of the
+// viewport showing the deck label, drawer name, and effect text. Auto-acks
+// after a delay matched to the 3D card cycle.
 // ---------------------------------------------------------------------------
 interface CardModalProps {
   card: LastCardDrawn;
@@ -570,92 +573,110 @@ interface CardModalProps {
   autoDismissMs?: number;
 }
 
-export function CardModal({ card, isActive, onAck, autoDismissMs = 2500 }: CardModalProps) {
+export function CardModal({ card, isActive, onAck, autoDismissMs = 3200 }: CardModalProps) {
   const [acked, setAcked] = useState(false);
-  const [phase, setPhase] = useState<"rising" | "open" | "closing">("rising");
 
   useEffect(() => {
     setAcked(false);
-    setPhase("rising");
-    const tFlip = window.setTimeout(() => setPhase("open"), 250);
-    if (!isActive) return () => { window.clearTimeout(tFlip); };
+    if (!isActive) return;
     const tDismiss = window.setTimeout(() => {
       if (!acked) {
         setAcked(true);
-        setPhase("closing");
-        window.setTimeout(() => onAck(), 500);
+        onAck();
       }
     }, autoDismissMs);
-    return () => {
-      window.clearTimeout(tFlip);
-      window.clearTimeout(tDismiss);
-    };
+    return () => { window.clearTimeout(tDismiss); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [card.seq, isActive, autoDismissMs]);
 
   const isChance = card.deck === "chance";
   const deckLabel = isChance ? "CHANCE" : "COMMUNITY CHEST";
-  const deckClass = isChance ? "card-modal-chance" : "card-modal-cc";
+  const accent = isChance ? "#ec6a1f" : "#2a6dc6";
 
   const handleOk = () => {
     if (acked) return;
     setAcked(true);
-    setPhase("closing");
-    if (isActive) {
-      window.setTimeout(() => onAck(), 500);
-    }
+    if (isActive) onAck();
   };
 
-  const phaseClass =
-    phase === "rising" ? "card-phase-rising"
-    : phase === "open" ? "card-phase-open"
-    : "card-phase-closing";
-
   return (
-    <div className="card-modal-backdrop">
-      <div className={`card-modal ${deckClass} ${phaseClass}`} key={card.seq}>
-        <div className="card-modal-flipper">
-          <div className="card-modal-back">
-            <div className="card-modal-back-icon">{isChance ? "?" : "⌂"}</div>
-            <div className="card-modal-back-deck">{deckLabel}</div>
-          </div>
-          <div
-            className="card-modal-front"
-            style={{
-              backgroundImage: `url('/art/card-${isChance ? "chance" : "cc"}.png')`,
-              backgroundSize: "cover",
-              backgroundPosition: "center",
-              justifyContent: "flex-end",
-            }}
-          >
-            <div className="card-modal-deck" style={{ display: "none" }}>{deckLabel}</div>
-            <div className="card-modal-icon" style={{ display: "none" }}>{isChance ? "?" : "⌂"}</div>
-            <div
-              className="card-modal-text"
-              style={{
-                background: "linear-gradient(to top, rgba(0,0,0,0.85), rgba(0,0,0,0.55) 60%, transparent)",
-                padding: "24px 14px 16px",
-                borderRadius: 8,
-                color: "#ffffff",
-                textShadow: "0 2px 6px rgba(0,0,0,0.85)",
-                flex: "0 0 auto",
-              }}
-            >{card.text}</div>
-            <div
-              className="card-modal-foot"
-              style={{
-                color: "#ffffff",
-                borderTop: "1px solid rgba(255,255,255,0.35)",
-                background: "rgba(0,0,0,0.55)",
-                padding: "10px 14px",
-              }}
-            >
-              <span className="card-modal-drawer">{card.playerName}</span>
-              <button className="btn btn-secondary card-modal-ok" onClick={handleOk}>OK</button>
-            </div>
-          </div>
+    <div
+      className="card-text-overlay"
+      key={card.seq}
+      style={{
+        position: "fixed",
+        left: "50%",
+        bottom: "calc(var(--action-bar-h, 110px) + 24px)",
+        transform: "translateX(-50%)",
+        zIndex: 40,
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        gap: 8,
+        pointerEvents: "auto",
+        animation: "card-text-rise 360ms ease-out",
+      }}
+    >
+      <div
+        style={{
+          background: "rgba(20, 26, 40, 0.92)",
+          border: `2px solid ${accent}`,
+          borderRadius: 12,
+          padding: "12px 22px",
+          boxShadow: `0 8px 32px rgba(0,0,0,0.55), 0 0 0 1px rgba(255,255,255,0.08), 0 0 18px ${accent}55`,
+          maxWidth: "min(520px, 88vw)",
+          textAlign: "center",
+          color: "#fff",
+        }}
+      >
+        <div
+          style={{
+            fontFamily: '"Cinzel", Georgia, serif',
+            fontWeight: 700,
+            fontSize: 13,
+            letterSpacing: "0.16em",
+            color: accent,
+            textTransform: "uppercase",
+          }}
+        >
+          {deckLabel}
         </div>
+        <div
+          style={{
+            fontSize: 18,
+            fontWeight: 600,
+            lineHeight: 1.3,
+            margin: "6px 0 4px",
+            color: "#fff",
+          }}
+        >
+          {card.text}
+        </div>
+        <div
+          style={{
+            fontSize: 12,
+            color: "rgba(255,255,255,0.65)",
+            fontStyle: "italic",
+          }}
+        >
+          drawn by {card.playerName}
+        </div>
+        {isActive && (
+          <button
+            className="btn btn-secondary card-modal-ok"
+            onClick={handleOk}
+            style={{ marginTop: 10, padding: "6px 18px" }}
+          >
+            OK
+          </button>
+        )}
       </div>
+      <style>{`
+        @keyframes card-text-rise {
+          from { opacity: 0; transform: translate(-50%, 16px); }
+          to   { opacity: 1; transform: translate(-50%, 0); }
+        }
+      `}</style>
     </div>
   );
 }

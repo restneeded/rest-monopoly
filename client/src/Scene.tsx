@@ -22,6 +22,7 @@ import * as THREE from "three";
 import type { Mesh, PerspectiveCamera } from "three";
 import { Board } from "./Board";
 import { DiceArena } from "./DiceArena";
+import { CardDecks } from "./CardDecks";
 import { Tokens, TokenLandingFX } from "./Tokens";
 import type { GameState } from "./types";
 import { BOARD_SIZE, tileTransform } from "./board";
@@ -222,6 +223,12 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
         />
         <DiceArena gameState={gameState} />
       </Physics>
+
+      {/* Phase 18: 3D card decks live OUTSIDE physics — they're visual only. */}
+      <CardDecks
+        lastCardDrawn={gameState.lastCardDrawn}
+        showingCard={gameState.turnPhase === "showing-card"}
+      />
 
       <OrbitControls
         enablePan={false}
