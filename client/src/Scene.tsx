@@ -24,6 +24,9 @@ import { Board } from "./Board";
 import { DiceArena } from "./DiceArena";
 import { CardDecks } from "./CardDecks";
 import { CityCenter } from "./CityCenter";
+import { Vehicles } from "./Vehicles";
+import { Pedestrians } from "./Pedestrians";
+import { HouseSmoke, SkyscraperSteam } from "./Smoke";
 import { Tokens, TokenLandingFX } from "./Tokens";
 import type { GameState } from "./types";
 import { BOARD_SIZE, tileTransform } from "./board";
@@ -208,7 +211,7 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
       />
 
       <Physics gravity={[0, -9.81, 0]}>
-        <Board ownership={gameState.propertyOwnership} players={gameState.players} building={gameState.building} />
+        <Board ownership={gameState.propertyOwnership} players={gameState.players} building={gameState.building} lastMove={gameState.lastMove} />
         <Tokens
           players={gameState.players}
           lastMove={gameState.lastMove}
@@ -227,6 +230,13 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
 
       {/* Phase 19: stylized 3D city in the inner board area — purely visual, no physics. */}
       <CityCenter />
+
+      {/* Phase 20: tile-level life — animated cars on railroads, pedestrians on
+          select tiles, chimney smoke for houses, and steam from the centerpiece. */}
+      <Vehicles />
+      <Pedestrians />
+      <HouseSmoke building={gameState.building} />
+      <SkyscraperSteam />
 
       {/* Phase 18: 3D card decks live OUTSIDE physics — they're visual only. */}
       <CardDecks

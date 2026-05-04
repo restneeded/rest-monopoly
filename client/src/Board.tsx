@@ -41,13 +41,16 @@ import {
   colorGroupTiles,
 } from "./board";
 import { makeTileTexture } from "./tileTextures";
-import type { BuildingState, GamePlayer } from "./types";
+import type { BuildingState, GamePlayer, LastMove } from "./types";
 
 const FELT = "#1a5e2f";
 const TRIM_GOLD = "#d4af37";
 const LABEL = "#1a1a1a";
 
 const TILE_Y = TILE_THICKNESS / 2;
+
+// Phase 20: amber color used for the GO tile pulse when a player passes GO.
+const GO_PULSE_COLOR = new THREE.Color("#ffb840");
 
 const MARKER_RADIUS = 0.13;
 const MARKER_HEIGHT = 0.045;
@@ -84,7 +87,12 @@ interface TileFaceProps {
   pulseRef: React.MutableRefObject<number>;
 }
 
-function TileFace({ tile, glowColor, pulseRef }: TileFaceProps) {
+interface TileFacePropsExt extends TileFaceProps {
+  /** Ref to a goPulse 0..1 value, applied iff tile.index === 0. */
+  goPulseRef?: React.MutableRefObject<number>;
+}
+
+function TileFace({ tile, glowColor, pulseRef, goPulseRef }: TileFacePropsExt) {
   const { x, z, side } = tileTransform(tile.index);
   const matRef = useRef<THREE.MeshStandardMaterial>(null!);
 
@@ -101,9 +109,16 @@ function TileFace({ tile, glowColor, pulseRef }: TileFaceProps) {
   // Pulse the emissive intensity each frame for tiles that are part of a
   // completed monopoly. Only updates when glowColor is non-null — otherwise
   // the material stays at emissiveIntensity = 0.
+  // Phase 20: also drive a separate amber pulse on tile.index === 0 (GO)
+  // when goPulseRef > 0. The GO pulse takes priority over the group glow.
   useFrame(() => {
     if (!matRef.current) return;
-    if (glowColor) {
+    const goPulse = (tile.index === 0 && goPulseRef) ? goPulseRef.current : 0;
+    if (goPulse > 0) {
+      // Amber emissive pulse for GO arrow.
+      matRef.current.emissive = GO_PULSE_COLOR;
+      matRef.current.emissiveIntensity = 0.20 + goPulse * 0.95;
+    } else if (glowColor) {
       const pulse = 0.10 + 0.10 * pulseRef.current;
       if (matRef.current.emissiveIntensity !== pulse) {
         matRef.current.emissiveIntensity = pulse;
@@ -117,8 +132,8 @@ function TileFace({ tile, glowColor, pulseRef }: TileFaceProps) {
   useEffect(() => {
     if (!matRef.current) return;
     if (glowColor) matRef.current.emissive = new THREE.Color(glowColor);
-    else matRef.current.emissive = new THREE.Color("#000000");
-  }, [glowColor]);
+    else if (tile.index !== 0) matRef.current.emissive = new THREE.Color("#000000");
+  }, [glowColor, tile.index]);
 
   return (
     <mesh
@@ -326,12 +341,14 @@ interface BoardProps {
   ownership?: Record<number, string>;
   players?: GamePlayer[];
   building?: Record<number, BuildingState>;
+  /** Phase 20: latest move; we trigger a GO pulse on lastMove.passedGo. */
+  lastMove?: LastMove | null;
 }
 
 const BASE_THICKNESS = 0.30;
 const BASE_OUTER = BOARD_SIZE + 0.4;
 
-export function Board({ ownership, players, building }: BoardProps = {}) {
+export function Board({ ownership, players, building, lastMove }: BoardProps = {}) {
   const colorBySocketId: Record<string, string> = {};
   if (players) for (const p of players) colorBySocketId[p.socketId] = p.color;
 
@@ -340,10 +357,27 @@ export function Board({ ownership, players, building }: BoardProps = {}) {
   // Shared pulse value updated once per frame by GlowPulse.
   const pulseRef = useRef(0);
 
+  // Phase 20: GO tile pulse. Watches lastMove.seq + passedGo and fires a
+  // 1.0s decaying amber emissive pulse on the GO tile.
+  const goPulseRef = useRef(0);
+  const lastSeenSeq = useRef<number>(-1);
+  const goPulseStartedAt = useRef<number>(0);
+  useEffect(() => {
+    if (!lastMove) return;
+    if (lastMove.seq === lastSeenSeq.current) return;
+    lastSeenSeq.current = lastMove.seq;
+    if (lastMove.passedGo) {
+      goPulseStartedAt.current = performance.now();
+    }
+  }, [lastMove]);
+
   return (
     <group>
       {/* Pulse driver — single useFrame at the Board level. */}
       <GlowPulse pulseRef={pulseRef} />
+
+      {/* Phase 20: GO tile pulse driver. */}
+      <GoPulseDriver pulseRef={goPulseRef} startedAtRef={goPulseStartedAt} />
 
       {/* PHYSICS-FIXED FELT BASE — visible mesh IS the collider. */}
       <RigidBody type="fixed" colliders="cuboid" friction={0.9} restitution={0.25}>
@@ -374,7 +408,7 @@ export function Board({ ownership, players, building }: BoardProps = {}) {
         const b = building?.[t.index];
         return (
           <group key={t.index}>
-            <TileFace tile={t} glowColor={glow} pulseRef={pulseRef} />
+            <TileFace tile={t} glowColor={glow} pulseRef={pulseRef} goPulseRef={goPulseRef} />
 
             {ownerColor && (
               <OwnerMarker
@@ -401,6 +435,35 @@ export function Board({ ownership, players, building }: BoardProps = {}) {
 function GlowPulse({ pulseRef }: { pulseRef: React.MutableRefObject<number> }) {
   useFrame(() => {
     pulseRef.current = 0.5 + 0.5 * Math.sin(performance.now() * 0.0028);
+  });
+  return null;
+}
+
+// Phase 20: drives the GO tile pulse — 1.0s decay envelope.
+const GO_PULSE_MS = 1000;
+function GoPulseDriver({
+  pulseRef,
+  startedAtRef,
+}: {
+  pulseRef: React.MutableRefObject<number>;
+  startedAtRef: React.MutableRefObject<number>;
+}) {
+  useFrame(() => {
+    const startedAt = startedAtRef.current;
+    if (startedAt <= 0) {
+      pulseRef.current = 0;
+      return;
+    }
+    const elapsed = performance.now() - startedAt;
+    if (elapsed >= GO_PULSE_MS) {
+      pulseRef.current = 0;
+      startedAtRef.current = 0;
+      return;
+    }
+    // Pulse shape: rapid rise + slow fall, with a high-frequency wobble.
+    const k = 1 - elapsed / GO_PULSE_MS;
+    const wob = 0.85 + 0.15 * Math.sin(elapsed * 0.04);
+    pulseRef.current = Math.max(0, Math.min(1, k * wob));
   });
   return null;
 }

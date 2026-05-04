@@ -437,8 +437,30 @@ function Townhouse({
 }
 
 // Theater marquee — bright glowing rectangle on a small base.
+//
+// Phase 20: the 7 bulbs do a sequential brighten/dim chase. Each bulb is
+// offset by 250ms; period = 7 * 250ms = 1.75s. Driven by a single useFrame
+// at this component's level.
 function TheaterMarquee({ position, rotationY = 0 }: { position: [number, number, number]; rotationY?: number }) {
   const [px, , pz] = position;
+  const NUM_BULBS = 7;
+  const bulbMatRefs = useRef<(THREE.MeshStandardMaterial | null)[]>([]);
+
+  useFrame(({ clock }) => {
+    const t = clock.getElapsedTime();
+    const period = NUM_BULBS * 0.25; // 1.75s
+    const u = (t % period) / period; // 0..1, the bright spot sweep
+    for (let i = 0; i < NUM_BULBS; i++) {
+      const m = bulbMatRefs.current[i];
+      if (!m) continue;
+      const myPhase = i / NUM_BULBS;
+      let d = Math.abs(u - myPhase);
+      if (d > 0.5) d = 1 - d;
+      const k = Math.max(0, 1 - d / 0.18);
+      m.emissiveIntensity = 0.35 + 2.4 * k;
+    }
+  });
+
   return (
     <group position={[px, 0, pz]} rotation={[0, rotationY, 0]}>
       {/* Base building */}
@@ -457,14 +479,15 @@ function TheaterMarquee({ position, rotationY = 0 }: { position: [number, number
           metalness={0.05}
         />
       </mesh>
-      {/* Tiny "bulbs" along the marquee bottom edge */}
-      {Array.from({ length: 7 }).map((_, i) => (
+      {/* Tiny "bulbs" — chase animation */}
+      {Array.from({ length: NUM_BULBS }).map((_, i) => (
         <mesh key={i} position={[-0.45 + i * 0.15, 0.43, -0.52]}>
-          <sphereGeometry args={[0.022, 8, 6]} />
+          <sphereGeometry args={[0.024, 10, 8]} />
           <meshStandardMaterial
+            ref={(m) => { bulbMatRefs.current[i] = m; }}
             color="#ffe8a8"
             emissive="#ffd070"
-            emissiveIntensity={1.6}
+            emissiveIntensity={1.0}
           />
         </mesh>
       ))}
