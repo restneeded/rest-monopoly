@@ -36,6 +36,7 @@ import { Vehicles } from "./Vehicles";
 import { Pedestrians } from "./Pedestrians";
 import { HouseSmoke, SkyscraperSteam } from "./Smoke";
 import { Tokens, TokenLandingFX } from "./Tokens";
+import { Fireworks } from "./Fireworks";
 import { CameraDirector, DEFAULT_FOV } from "./CameraDirector";
 import type { GameState } from "./types";
 import { BOARD_SIZE } from "./board";
@@ -91,6 +92,9 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
 
   const finished = gameState.phase === "finished";
   const spotlightWinnerId = finished ? gameState.winnerId : null;
+  const winnerColor = finished
+    ? (gameState.players.find((p) => p.socketId === gameState.winnerId)?.color ?? null)
+    : null;
 
   // High-priority shots (intro, win) lock the controls — we let the director
   // own the camera entirely during these, so OrbitControls must not fight it.
@@ -141,6 +145,8 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
           lastMove={gameState.lastMove}
         />
         <DiceArena gameState={gameState} />
+        {/* Phase 26: 3D fireworks layer over the city during the win celebration. */}
+        <Fireworks active={finished} winnerColor={winnerColor} />
       </Physics>
 
       {/* Phase 19: stylized 3D city in the inner board area — purely visual, no physics. */}

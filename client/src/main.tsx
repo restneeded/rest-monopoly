@@ -4,6 +4,7 @@ import App from "./App";
 // Phase 15: design-system + UI polish layer (loaded after the inline base CSS).
 import "./design-system.css";
 import "./phase24.css";
+import "./phase26.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

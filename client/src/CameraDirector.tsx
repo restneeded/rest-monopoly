@@ -46,7 +46,7 @@ const DICE_FOCUS_HOLD_MS = 2400;
 const DICE_FOCUS_OUT_MS = 500;
 const TOKEN_FOCUS_SAFETY_MS = 4000;
 const IDLE_TRIGGER_MS = 15_000;
-const WIN_ORBIT_MS = 4000;
+const WIN_ORBIT_MS = 12000; // Phase 26: multi-act flyover
 
 // ---- Cinematic mode singleton (persisted) --------------------------------
 const LS_KEY = "monopoly:cinematic";
@@ -301,7 +301,7 @@ export function CameraDirector({ gameState, controlsRef, onLockedChange }: Camer
 
     switch (cur.kind) {
       case "intro": fovTarget = 38; posAlpha = 0.06; break;
-      case "win":   fovTarget = 38; posAlpha = 0.05; break;
+      case "win":   fovTarget = 36; posAlpha = 0.07; break;
       case "dice":  fovTarget = 40; posAlpha = 0.10; break;
       case "card":  fovTarget = 41; posAlpha = 0.06; break;
       case "token": fovTarget = 42; posAlpha = 0.05; break;
@@ -362,32 +362,100 @@ function computeShotTarget(
       return;
     }
     case "win": {
-      // Pull way back, slow orbit, end zoomed in on winner.
-      const tRaw = clamp01(elapsed / WIN_ORBIT_MS);
-      const t = easeInOutCubic(tRaw);
-      const startR = 17;
-      const midR = 24;
-      const endR = 14;
-      const r = tRaw < 0.7
-        ? lerp(startR, midR, tRaw / 0.7)
-        : lerp(midR, endR, (tRaw - 0.7) / 0.3);
-      const angle = Math.PI * 0.25 + t * Math.PI * 1.4;
-      const wobbleY = 16 + 2 * Math.sin(elapsed / 900);
-      const endY = 8;
-      const y = tRaw < 0.7 ? wobbleY : lerp(wobbleY, endY, (tRaw - 0.7) / 0.3);
-      let lx = 0, lz = 0;
-      // At the end, pull look-at toward winner's token.
-      if (tRaw > 0.6 && gs.winnerId) {
+      // Phase 26: multi-act epic flyover composition.
+      //   Act A (0.00–0.16): high pull-back from default — board reveal
+      //   Act B (0.16–0.42): wide orbit at altitude, long arc
+      //   Act C (0.42–0.65): swooping low pass close to the winner's token
+      //   Act D (0.65–0.85): rise to a cinematic 3/4 hero shot on the winner
+      //   Act E (0.85–1.00): settle into a slow stationary pano with breathing
+      // After WIN_ORBIT_MS we loop just Act E (gentle pano) so the camera
+      // never freezes during a long celebration.
+      const looped = elapsed > WIN_ORBIT_MS
+        ? WIN_ORBIT_MS * 0.85 + ((elapsed - WIN_ORBIT_MS * 0.85) % (WIN_ORBIT_MS * 0.15))
+        : elapsed;
+      const tRaw = clamp01(looped / WIN_ORBIT_MS);
+
+      // Winner tile world position (for swoop + hero shot).
+      let wx = 0, wz = 0;
+      if (gs.winnerId) {
         const winner = gs.players.find((p) => p.socketId === gs.winnerId);
         if (winner) {
           const tt = tileTransform(winner.position);
-          const w = clamp01((tRaw - 0.6) / 0.4);
-          lx = tt.x * w;
-          lz = tt.z * w;
+          wx = tt.x;
+          wz = tt.z;
         }
       }
-      outPos.set(Math.cos(angle) * r, y, Math.sin(angle) * r);
-      outLook.set(lx, 0.5, lz);
+
+      // Helper: re-normalize tRaw within an act window.
+      const subT = (a: number, b: number) =>
+        clamp01((tRaw - a) / Math.max(0.0001, b - a));
+
+      let camX = 0, camY = 0, camZ = 0;
+      let lx = 0, ly = 0.5, lz = 0;
+
+      if (tRaw < 0.16) {
+        // Act A: pull back from default upward.
+        const t = easeInOutCubic(subT(0, 0.16));
+        const startR = 13;
+        const r = lerp(startR, 22, t);
+        const y = lerp(11.5, 18, t);
+        const ang = Math.PI * 0.25 - 0.05 * t;
+        camX = Math.cos(ang) * r;
+        camY = y;
+        camZ = Math.sin(ang) * r;
+      } else if (tRaw < 0.42) {
+        // Act B: long altitude orbit.
+        const t = subT(0.16, 0.42);
+        const r = 22;
+        const ang = Math.PI * 0.25 + t * Math.PI * 1.1;
+        camX = Math.cos(ang) * r;
+        camY = 18 + 1.5 * Math.sin(elapsed / 700);
+        camZ = Math.sin(ang) * r;
+      } else if (tRaw < 0.65) {
+        // Act C: swooping low pass — descend toward winner from a side angle.
+        const t = easeInOutCubic(subT(0.42, 0.65));
+        const startR = 22;
+        const endR = 7.5;
+        const r = lerp(startR, endR, t);
+        const startAng = Math.PI * 0.25 + Math.PI * 1.1;
+        const endAng = startAng + Math.PI * 0.6;
+        const ang = lerp(startAng, endAng, t);
+        camX = wx + Math.cos(ang) * r;
+        camY = lerp(18, 4.2, t);
+        camZ = wz + Math.sin(ang) * r;
+        // start looking at center, end at winner
+        lx = lerp(0, wx, t);
+        lz = lerp(0, wz, t);
+        ly = lerp(0.5, 1.0, t);
+      } else if (tRaw < 0.85) {
+        // Act D: rise to a 3/4 hero shot on the winner.
+        const t = easeInOutCubic(subT(0.65, 0.85));
+        const r = lerp(7.5, 11, t);
+        const ang = Math.PI * 0.25 + Math.PI * 1.1 + Math.PI * 0.6 + t * Math.PI * 0.5;
+        camX = wx + Math.cos(ang) * r;
+        camY = lerp(4.2, 9.5, t);
+        camZ = wz + Math.sin(ang) * r;
+        lx = wx;
+        lz = wz;
+        ly = 1.0;
+      } else {
+        // Act E: settle into a slow stationary pano with subtle breathing.
+        // This loops while the celebration overlay remains visible.
+        const t = subT(0.85, 1.0);
+        const phase = (elapsed - WIN_ORBIT_MS * 0.85) / 7000;
+        const breathe = Math.sin(phase * Math.PI * 2);
+        const breatheY = 12 + 0.45 * breathe;
+        const breatheR = 16 + 0.35 * Math.cos(phase * Math.PI * 2);
+        const ang = Math.PI * 1.45 + Math.sin(phase * 0.6) * 0.18;
+        camX = lerp(wx + Math.cos(ang) * 11, Math.cos(ang) * breatheR, t);
+        camY = lerp(9.5, breatheY, t);
+        camZ = lerp(wz + Math.sin(ang) * 11, Math.sin(ang) * breatheR, t);
+        lx = lerp(wx, wx * 0.5, t);
+        lz = lerp(wz, wz * 0.5, t);
+        ly = 0.8;
+      }
+      outPos.set(camX, camY, camZ);
+      outLook.set(lx, ly, lz);
       return;
     }
     case "dice": {

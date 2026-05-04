@@ -128,6 +128,8 @@ export interface PlayerStats {
   propertiesOwned: number;
   buildingsBuilt: number;
   timesInJail: number;
+  /** Phase 15 server emits this; client doesn't render it yet but accept it. */
+  timesPassedGo?: number;
 }
 
 interface StatsPanelProps {

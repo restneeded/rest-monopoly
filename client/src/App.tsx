@@ -28,8 +28,10 @@ import {
   BuyModal, CardModal, DicePanel, EventLog, PlayerStrip,
   MyPropertiesPanel,
   SimpleTradeModal, IncomingTradeModal, OutgoingTradeIndicator,
-  PendingPaymentModal, OtherSettlingIndicator, GameOverOverlay,
+  PendingPaymentModal, OtherSettlingIndicator,
 } from "./HUD";
+import { WinCelebration } from "./WinCelebration";
+import { isWinSimEnabled, getSimRoom } from "./winSim";
 import {
   ChatPanel, StatsPanel, AchievementToasts,
   useChat, useAchievements,
@@ -82,6 +84,14 @@ function labelForDelta(p: GamePlayer, delta: number, events: string[]): string {
 export default function App() {
   const [view, setView] = useState<View>("landing");
   const [room, setRoom] = useState<Room | null>(null);
+
+  // Phase 26: ?winsim=1 — locally render the win celebration without a real game.
+  useEffect(() => {
+    if (!isWinSimEnabled()) return;
+    setRoom(getSimRoom());
+    setView("in-game");
+    setSelfId("sim-0");
+  }, []);
   const [selfId, setSelfId] = useState<string>("");
   const [connected, setConnected] = useState(false);
   const [transport, setTransport] = useState<string>("");
@@ -640,11 +650,15 @@ export default function App() {
           )}
 
           {gs && gs.phase === "finished" && (
-            <GameOverOverlay
+            <WinCelebration
               winnerId={gs.winnerId}
               players={gs.players}
               ownership={gs.propertyOwnership}
               building={gs.building ?? {}}
+              stats={playerStats}
+              achievementsByPlayer={
+                (room as unknown as { achievementsByPlayer?: Record<string, string[]> })?.achievementsByPlayer ?? {}
+              }
               onBackToLobby={onLeave}
             />
           )}
