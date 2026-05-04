@@ -13,7 +13,14 @@
 //   3. HOLD: keep the dice frozen on the snapped value for HOLD_MS.
 //   4. DESPAWN: unmount.
 //
-// Phase 9 polish (glow + sparkle + fade) preserved.
+// Phase 12 dramatic-roll pass:
+//   - Bigger initial impulse + spin so the dice tumble visibly across the
+//     felt instead of plopping down.
+//   - SNAP_MS doubled (150 → 300) so the server-correction is visible.
+//   - Settled-dice glow holds at a higher emissive level for the entire
+//     HOLD window (was a brief 400ms flash) so the user can see the value.
+//   - On dice-spawn, schedule a camera-shake trigger ~330ms later (when
+//     they'd impact the felt). CameraFocus consumes this via the shake module.
 
 import { RigidBody, type RapierRigidBody } from "@react-three/rapier";
 import { useFrame } from "@react-three/fiber";
@@ -22,16 +29,23 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import type { GameState } from "./types";
 import { clamp01 } from "./anim";
+import { triggerShake } from "./shake";
 
 const DICE_SIZE = 0.42;
-const SPAWN_Y = 4.0;
-const ROLL_MS = 1200;
-const SNAP_MS = 150;
-const HOLD_MS = 700;
-const GLOW_MS = 400;
-const SPARKLE_MS = 600;
-const FADE_MS = 220;
+const SPAWN_Y = 4.6;
+const ROLL_MS = 1300;
+const SNAP_MS = 300;
+const HOLD_MS = 800;
+const SPARKLE_MS = 750;
+const FADE_MS = 240;
 export const DICE_PHASE_MS = ROLL_MS + SNAP_MS + HOLD_MS;
+
+// When (after spawn) the dice are expected to first impact the felt — used to
+// schedule a camera shake. Empirically dice fall ~SPAWN_Y in ~330ms with
+// gravity 9.81 (sqrt(2*4.6/9.81) ≈ 0.97s; but with our initial impulses they
+// touch sooner). A bit of fudge is fine — the shake is a feel-good thing.
+const FIRST_IMPACT_MS = 380;
+const SETTLED_GLOW_INTENSITY = 0.55;
 
 const FACE_VALUES = [1, 6, 2, 5, 3, 4] as const;
 const FACE_DIR_FOR_VALUE: Record<number, THREE.Vector3> = {
@@ -143,19 +157,20 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
     body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     body.setAngvel({ x: 0, y: 0, z: 0 }, true);
 
+    // Phase 12: ~3× the impulse + ~5× the spin of phase 11 — visible tumble.
     body.applyImpulse(
       {
-        x: (Math.random() - 0.5) * 0.35,
-        y: -0.1,
-        z: (Math.random() - 0.5) * 0.35,
+        x: (Math.random() - 0.5) * 1.1,
+        y: -0.05,
+        z: (Math.random() - 0.5) * 1.1,
       },
       true,
     );
     body.applyTorqueImpulse(
       {
-        x: (Math.random() - 0.5) * 0.06,
-        y: (Math.random() - 0.5) * 0.06,
-        z: (Math.random() - 0.5) * 0.06,
+        x: (Math.random() - 0.5) * 0.30,
+        y: (Math.random() - 0.5) * 0.30,
+        z: (Math.random() - 0.5) * 0.30,
       },
       true,
     );
@@ -206,7 +221,9 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
 
     if (ph.snapStartQuat && ph.targetQuat) {
       const sinceSnap = now - ph.snapStartT;
-      const t = clamp01(sinceSnap / SNAP_MS);
+      const tRaw = clamp01(sinceSnap / SNAP_MS);
+      // Ease-in-out so the snap feels like a deliberate correction, not a jump.
+      const t = tRaw < 0.5 ? 2 * tRaw * tRaw : 1 - Math.pow(-2 * tRaw + 2, 2) / 2;
       const q = ph.snapStartQuat.clone().slerp(ph.targetQuat, t);
       body.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
       const pos = body.translation();
@@ -214,21 +231,22 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
       body.setTranslation({ x: pos.x, y: Math.max(pos.y, minY), z: pos.z }, true);
       body.setLinvel({ x: 0, y: 0, z: 0 }, true);
       body.setAngvel({ x: 0, y: 0, z: 0 }, true);
-      if (t >= 1 && ph.snapDoneT === 0) ph.snapDoneT = now;
+      if (tRaw >= 1 && ph.snapDoneT === 0) ph.snapDoneT = now;
     }
 
     if (ph.snapDoneT > 0) {
       const sinceSnapDone = now - ph.snapDoneT;
       const upFaceMatIdx = MATERIAL_INDEX_FOR_VALUE[value];
+      const mat = materials[upFaceMatIdx];
 
-      if (sinceSnapDone <= GLOW_MS) {
-        const g = sinceSnapDone / GLOW_MS;
-        const env = g < 0.18 ? g / 0.18 : Math.max(0, 1 - (g - 0.18) / (1 - 0.18));
-        const mat = materials[upFaceMatIdx];
+      // Phase 12: hold a strong sustained glow on the up face for the entire
+      // HOLD window, with a brief brighter flash at the start.
+      if (sinceSnapDone < HOLD_MS) {
+        const flashFrac = sinceSnapDone / 200;
+        const flashEnv = flashFrac < 1 ? Math.sin(flashFrac * Math.PI) : 0;
         mat.emissive.copy(GLOW_COLOR);
-        mat.emissiveIntensity = env * 1.4;
-      } else if (sinceSnapDone <= GLOW_MS + 30) {
-        const mat = materials[upFaceMatIdx];
+        mat.emissiveIntensity = SETTLED_GLOW_INTENSITY + flashEnv * 1.0;
+      } else {
         mat.emissiveIntensity = 0;
       }
 
@@ -262,10 +280,10 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
         type="dynamic"
         colliders="cuboid"
         position={[spawnX, SPAWN_Y, spawnZ]}
-        restitution={0.4}
+        restitution={0.45}
         friction={0.85}
-        linearDamping={0.20}
-        angularDamping={0.50}
+        linearDamping={0.18}
+        angularDamping={0.40}
         mass={1}
       >
         <mesh castShadow receiveShadow>
@@ -279,12 +297,12 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
       {showSparkles && (
         <group ref={sparkleRef} position={[spawnX, DICE_SIZE / 2 + 0.4, spawnZ]}>
           <Sparkles
-            count={14}
-            scale={[0.9, 0.5, 0.9]}
-            size={3.5}
-            speed={0.5}
+            count={20}
+            scale={[1.1, 0.6, 1.1]}
+            size={4.0}
+            speed={0.6}
             color="#ffe27a"
-            opacity={0.9}
+            opacity={0.95}
           />
         </group>
       )}
@@ -309,8 +327,13 @@ export function DiceArena({ gameState }: DiceArenaProps) {
   useEffect(() => {
     if (seq == null || !lastRoll) return;
     setActive({ d1: lastRoll[0], d2: lastRoll[1], key: seq });
+    // Phase 12: schedule a camera shake at the expected first impact.
+    const tShake = window.setTimeout(() => triggerShake(1.0), FIRST_IMPACT_MS);
     const t = window.setTimeout(() => setActive(null), DICE_PHASE_MS);
-    return () => window.clearTimeout(t);
+    return () => {
+      window.clearTimeout(t);
+      window.clearTimeout(tShake);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seq]);
 

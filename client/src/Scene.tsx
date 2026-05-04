@@ -5,8 +5,14 @@
 //     more of the viewport and tile labels are readable from the default view.
 //   - Warm ambient + key light + cool fill + rim — proper 3-point lighting.
 //   - Background gradient deepened to a richer navy.
-//   - OrbitControls polar limits tightened so users can't stare at the board
-//     edge-on and lose readability.
+//   - OrbitControls polar limits tightened.
+//
+// Phase 12:
+//   - Camera pulled CLOSER ([0, 11.5, 13]) — board fills more screen, tokens
+//     and dice feel weighted instead of distant.
+//   - Camera shake on dice impact via shake.ts (DiceArena triggers it).
+//   - Camera-shake offset is applied AFTER the focus lerp so it doesn't fight
+//     with focus tracking.
 
 import { Canvas, useThree, useFrame } from "@react-three/fiber";
 import { OrbitControls, Sparkles } from "@react-three/drei";
@@ -20,6 +26,7 @@ import { Tokens } from "./Tokens";
 import type { GameState } from "./types";
 import { BOARD_SIZE, tileTransform } from "./board";
 import { easeInOutCubic, clamp01, lerp } from "./anim";
+import { shakeEnvelope } from "./shake";
 
 function SpinningKnot() {
   const ref = useRef<Mesh>(null!);
@@ -46,11 +53,13 @@ function LobbyContent() {
   );
 }
 
-const DEFAULT_CAMERA_POS: [number, number, number] = [0, 13, 14];
+// Phase 12: pulled camera ~1u down + ~1u closer for a more cinematic feel.
+const DEFAULT_CAMERA_POS: [number, number, number] = [0, 11.5, 13];
 const DEFAULT_FOV = 45;
 const FOCUSED_FOV = 42;
 const FOCUS_LERP = 0.05;
 const SUPPRESS_AFTER_DRAG_MS = 3000;
+const SHAKE_AMPLITUDE = 0.18;
 
 interface CameraFocusProps {
   activeTokenWorldPos: [number, number, number] | null;
@@ -90,18 +99,30 @@ function CameraFocus({ activeTokenWorldPos, finished, controlsRef }: CameraFocus
 
     const sinceDrag = performance.now() - controlsRef.current.lastDragAt;
     const suppressed = sinceDrag < SUPPRESS_AFTER_DRAG_MS;
-    if (suppressed) return;
+    if (!suppressed) {
+      const targetFov = activeTokenWorldPos ? FOCUSED_FOV : DEFAULT_FOV;
+      cam.fov = lerp(cam.fov, targetFov, FOCUS_LERP);
 
-    const targetFov = activeTokenWorldPos ? FOCUSED_FOV : DEFAULT_FOV;
-    cam.fov = lerp(cam.fov, targetFov, FOCUS_LERP);
+      if (activeTokenWorldPos) {
+        const tx = activeTokenWorldPos[0] * 0.3;
+        const tz = activeTokenWorldPos[2] * 0.3;
+        const desiredX = DEFAULT_CAMERA_POS[0] + tx * 0.25;
+        const desiredZ = DEFAULT_CAMERA_POS[2] + tz * 0.25;
+        cam.position.x = lerp(cam.position.x, desiredX, FOCUS_LERP);
+        cam.position.z = lerp(cam.position.z, desiredZ, FOCUS_LERP);
+      }
+    }
 
-    if (activeTokenWorldPos) {
-      const tx = activeTokenWorldPos[0] * 0.3;
-      const tz = activeTokenWorldPos[2] * 0.3;
-      const desiredX = DEFAULT_CAMERA_POS[0] + tx * 0.25;
-      const desiredZ = DEFAULT_CAMERA_POS[2] + tz * 0.25;
-      cam.position.x = lerp(cam.position.x, desiredX, FOCUS_LERP);
-      cam.position.z = lerp(cam.position.z, desiredZ, FOCUS_LERP);
+    // PHASE 12: camera-shake overlay. Applied AFTER focus lerp so shake reads
+    // as a transient jitter instead of fighting with the slow focus motion.
+    const env = shakeEnvelope(performance.now());
+    if (env > 0) {
+      const t = performance.now();
+      // High-frequency 2-axis jitter; the envelope decays it to nothing.
+      const dx = Math.sin(t * 0.085) * env * SHAKE_AMPLITUDE;
+      const dy = Math.sin(t * 0.121 + 1.7) * env * SHAKE_AMPLITUDE * 0.6;
+      cam.position.x += dx;
+      cam.position.y += dy;
     }
 
     cam.updateProjectionMatrix();
@@ -170,7 +191,6 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
         shadow-camera-bottom={-(BOARD_SIZE / 2 + 2)}
       />
       <directionalLight position={[-8, 6, -6]} intensity={0.35} color="#cfd8ff" />
-      {/* Rim light from above-behind for that classic board-game depth. */}
       <directionalLight position={[0, 12, -10]} intensity={0.3} color="#ffe3b5" />
 
       <Sparkles

@@ -1118,8 +1118,8 @@
       .moneyflow-particle {
         position: absolute;
         font-family: "JetBrains Mono", ui-monospace, monospace;
-        font-size: 22px;
-        font-weight: 800;
+        font-size: 32px;
+        font-weight: 900;
         text-shadow: 0 1px 4px rgba(0,0,0,0.55), 0 0 10px currentColor;
         will-change: transform, opacity;
         animation-name: moneyflow-arc;
@@ -1130,6 +1130,33 @@
       @keyframes moneyflow-arc {
         0%   { transform: translate(0,0)                                               scale(0.6); opacity: 0; }
         12%  { transform: translate(calc(var(--mf-dx) * 0.12), calc(var(--mf-dy) * 0.12 + var(--mf-arcY) * 0.4))   scale(1.0); opacity: 1; }
+
+      /* Phase 12: floating amount text at receiver/sender. */
+      .moneyflow-pop {
+        position: absolute;
+        font-family: "Inter", system-ui, sans-serif;
+        font-size: 30px;
+        font-weight: 900;
+        letter-spacing: 0.02em;
+        pointer-events: none;
+        will-change: transform, opacity;
+        text-shadow: 0 2px 6px rgba(0,0,0,0.65), 0 0 14px currentColor;
+        white-space: nowrap;
+        transform: translate(-50%, -50%);
+        animation-name: moneyflow-pop-anim;
+        animation-timing-function: cubic-bezier(0.2, 0.8, 0.25, 1.0);
+        animation-fill-mode: forwards;
+        animation-iteration-count: 1;
+      }
+      .moneyflow-pop-pos { color: #2ecc71; }
+      .moneyflow-pop-neg { color: #ff7b6f; }
+      @keyframes moneyflow-pop-anim {
+        0%   { opacity: 0; transform: translate(-50%, -50%) scale(0.4); }
+        25%  { opacity: 1; transform: translate(-50%, -85%) scale(1.45); }
+        55%  { opacity: 1; transform: translate(-50%, -110%) scale(1.0); }
+        100% { opacity: 0; transform: translate(-50%, -150%) scale(0.85); }
+      }
+
         50%  { transform: translate(calc(var(--mf-dx) * 0.5),  calc(var(--mf-dy) * 0.5  + var(--mf-arcY)))         scale(1.05); opacity: 1; }
         85%  { transform: translate(calc(var(--mf-dx) * 0.85), calc(var(--mf-dy) * 0.85 + var(--mf-arcY) * 0.25))  scale(0.95); opacity: 1; }
         100% { transform: translate(var(--mf-dx),               var(--mf-dy))                                      scale(0.4); opacity: 0; }

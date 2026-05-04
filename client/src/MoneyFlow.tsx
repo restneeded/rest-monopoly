@@ -2,22 +2,22 @@
 //
 // When a money transfer happens between players (rent, trade payouts) or to/
 // from the bank (tax, card pay/collect, purchase, build/sell, mortgage), we
-// fly 4-6 small "$" sprites from the source HUD card to the destination HUD
-// card. For bank transfers, the source/destination is a fixed point off the
-// nearest board edge.
+// fly several "$" sprites from the source HUD card to the destination HUD card.
+// For bank transfers, the source/destination is a fixed point off the nearest
+// board edge.
 //
-// We do this purely as DOM elements positioned via CSS transforms; no R3F
-// integration. That keeps it simple and avoids GL <-> DOM coordinate hassle.
-//
-// Inputs: the current GameState. The component diffs the per-player money on
-// each render and decides which transfers to emit. Single source of truth is
-// `lastMove.events` (string log) plus money deltas — combined to figure out
-// who owes whom.
+// Phase 12: drama upgrade
+//   - PARTICLES_PER_TRANSFER 5 → 11
+//   - FLIGHT_MS 800 → 1500 (slower, more visible)
+//   - Each transfer ALSO emits a big floating "+$AMOUNT" text at the receiver
+//     that scales up then back down over 900ms in green/red — way more
+//     obvious "you got/lost money" feedback than the particles alone.
+//   - Per-particle font is bumped via the .moneyflow-particle CSS rule
+//     (32px instead of 22px); see index.html.
 
 import { useEffect, useRef, useState } from "react";
 import type { GameState, GamePlayer } from "./types";
 
-/** A single in-flight bundle of $ particles from a source point to a dest point. */
 interface FlowBundle {
   id: number;
   startX: number;
@@ -29,17 +29,23 @@ interface FlowBundle {
   startedAt: number;
 }
 
-const FLIGHT_MS = 800;
-const PARTICLES_PER_TRANSFER = 5;
+interface AmountPop {
+  id: number;
+  x: number;
+  y: number;
+  amount: number;
+  positive: boolean;
+  startedAt: number;
+}
+
+const FLIGHT_MS = 1500;
+const POP_MS = 900;
+const PARTICLES_PER_TRANSFER = 11;
 
 interface MoneyFlowProps {
   gameState: GameState | null;
 }
 
-/**
- * Look up a HUD player card's screen-center coords by socketId.
- * PlayerStrip renders pcards with data-socket-id; we use that.
- */
 function lookupCardCenter(socketId: string): { x: number; y: number } | null {
   const el = document.querySelector(`[data-socket-id="${CSS.escape(socketId)}"]`);
   if (!el) return null;
@@ -47,20 +53,10 @@ function lookupCardCenter(socketId: string): { x: number; y: number } | null {
   return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
 }
 
-/** Bank "position" = top edge of viewport, slightly off-center. */
 function bankPosition(): { x: number; y: number } {
   return { x: window.innerWidth / 2, y: 8 };
 }
 
-/**
- * Decide one transfer per money-delta tick. Returns a list of { fromId, toId,
- * amount } pairs. fromId/toId === "bank" for bank transfers.
- *
- * Logic: we look at the events from the latest lastMove + delta sums. If a
- * player's money went UP, find a player whose money went DOWN by an amount
- * matching (or matching one of the events). If no exact match found, mark as
- * bank.
- */
 type Transfer = { from: string; to: string; amount: number };
 
 function inferTransfers(
@@ -77,7 +73,6 @@ function inferTransfers(
   }
   if (deltas.length === 0) return [];
 
-  // Try to pair positive deltas with negative deltas of equal magnitude.
   const pos = deltas.filter((d) => d.delta > 0);
   const neg = deltas.filter((d) => d.delta < 0);
   const used = new Set<string>();
@@ -91,24 +86,22 @@ function inferTransfers(
       used.add(p.socketId);
       transfers.push({ from: match.socketId, to: p.socketId, amount: p.delta });
     } else {
-      // Bank → player (collect $200, GO, win 2nd prize, etc.)
       used.add(p.socketId);
       transfers.push({ from: "bank", to: p.socketId, amount: p.delta });
     }
   }
   for (const n of neg) {
     if (used.has(n.socketId)) continue;
-    // Player → bank (tax, card pay, purchase, build, mortgage interest, etc.)
     transfers.push({ from: n.socketId, to: "bank", amount: -n.delta });
   }
 
-  // events list is unused for the flow itself but available for debug.
   void events;
   return transfers;
 }
 
 export function MoneyFlow({ gameState }: MoneyFlowProps) {
   const [bundles, setBundles] = useState<FlowBundle[]>([]);
+  const [pops, setPops] = useState<AmountPop[]>([]);
   const prevMoneyRef = useRef<Record<string, number>>({});
   const idRef = useRef(0);
 
@@ -121,7 +114,6 @@ export function MoneyFlow({ gameState }: MoneyFlowProps) {
     for (const p of gameState.players) cur[p.socketId] = p;
     const prev = prevMoneyRef.current;
 
-    // First broadcast: capture baseline only.
     const isFirstFrame = Object.keys(prev).length === 0;
     if (isFirstFrame) {
       for (const p of gameState.players) prev[p.socketId] = p.money;
@@ -131,14 +123,13 @@ export function MoneyFlow({ gameState }: MoneyFlowProps) {
     const events = gameState.lastMove?.events ?? [];
     const transfers = inferTransfers(prev, cur, events);
 
-    // Update baseline.
     for (const p of gameState.players) prev[p.socketId] = p.money;
 
     if (transfers.length === 0) return;
 
-    // Resolve screen positions on next paint (so React has rendered the cards).
     requestAnimationFrame(() => {
       const newBundles: FlowBundle[] = [];
+      const newPops: AmountPop[] = [];
       for (const t of transfers) {
         const start =
           t.from === "bank"
@@ -150,10 +141,10 @@ export function MoneyFlow({ gameState }: MoneyFlowProps) {
             : lookupCardCenter(t.to) ?? bankPosition();
         const color =
           t.from === "bank"
-            ? "#2ecc71" // bank → player: green positive
+            ? "#2ecc71"
             : t.to === "bank"
-              ? "#e74c3c" // player → bank: red outflow
-              : "#f1c40f"; // player → player: yellow rent/transfer
+              ? "#e74c3c"
+              : "#f1c40f";
         newBundles.push({
           id: idRef.current++,
           startX: start.x,
@@ -161,20 +152,45 @@ export function MoneyFlow({ gameState }: MoneyFlowProps) {
           endX: end.x,
           endY: end.y,
           color,
-          count: PARTICLES_PER_TRANSFER + (Math.abs(t.amount) > 200 ? 1 : 0),
+          count: PARTICLES_PER_TRANSFER + (Math.abs(t.amount) > 200 ? 2 : 0),
           startedAt: performance.now(),
         });
+        // Phase 12: big floating amount text at the receiver. For bank → bank
+        // (shouldn't really happen) we just skip the pop. For player ↔ player,
+        // show "+$X" at the receiver in green and "−$X" at the sender in red.
+        if (t.to !== "bank") {
+          newPops.push({
+            id: idRef.current++,
+            x: end.x,
+            y: end.y,
+            amount: t.amount,
+            positive: true,
+            startedAt: performance.now(),
+          });
+        }
+        if (t.from !== "bank") {
+          newPops.push({
+            id: idRef.current++,
+            x: start.x,
+            y: start.y,
+            amount: t.amount,
+            positive: false,
+            startedAt: performance.now(),
+          });
+        }
       }
       setBundles((b) => [...b, ...newBundles]);
+      setPops((p) => [...p, ...newPops]);
     });
   }, [gameState]);
 
-  // Cleanup expired bundles periodically.
+  // GC expired bundles + pops periodically.
   useEffect(() => {
     const iv = window.setInterval(() => {
       const now = performance.now();
       setBundles((b) => b.filter((x) => now - x.startedAt < FLIGHT_MS + 400));
-    }, 600);
+      setPops((p) => p.filter((x) => now - x.startedAt < POP_MS + 200));
+    }, 700);
     return () => window.clearInterval(iv);
   }, []);
 
@@ -183,6 +199,9 @@ export function MoneyFlow({ gameState }: MoneyFlowProps) {
       {bundles.map((b) => (
         <FlowBundleEl key={b.id} bundle={b} />
       ))}
+      {pops.map((p) => (
+        <AmountPopEl key={p.id} pop={p} />
+      ))}
     </div>
   );
 }
@@ -190,17 +209,14 @@ export function MoneyFlow({ gameState }: MoneyFlowProps) {
 function FlowBundleEl({ bundle }: { bundle: FlowBundle }) {
   const dx = bundle.endX - bundle.startX;
   const dy = bundle.endY - bundle.startY;
-  // Arc peak Y above the midpoint by a fraction of total distance.
   const dist = Math.hypot(dx, dy);
-  const arcHeight = -Math.min(120, Math.max(40, dist * 0.18));
+  const arcHeight = -Math.min(180, Math.max(60, dist * 0.22));
   return (
     <>
       {Array.from({ length: bundle.count }).map((_, i) => {
-        // Spread the per-particle delays so they stagger.
-        const delayMs = i * 60;
-        // Per-particle horizontal jitter so they don't perfectly overlap.
-        const jitterX = (i - bundle.count / 2) * 8;
-        const jitterY = ((i * 7) % 5) * 4;
+        const delayMs = i * 75;
+        const jitterX = (i - bundle.count / 2) * 10;
+        const jitterY = ((i * 7) % 5) * 5;
         return (
           <span
             key={i}
@@ -223,5 +239,22 @@ function FlowBundleEl({ bundle }: { bundle: FlowBundle }) {
         );
       })}
     </>
+  );
+}
+
+function AmountPopEl({ pop }: { pop: AmountPop }) {
+  const cls = pop.positive ? "moneyflow-pop moneyflow-pop-pos" : "moneyflow-pop moneyflow-pop-neg";
+  const text = (pop.positive ? "+$" : "−$") + pop.amount.toLocaleString();
+  return (
+    <span
+      className={cls}
+      style={{
+        left: `${pop.x}px`,
+        top: `${pop.y}px`,
+        animationDuration: `${POP_MS}ms`,
+      }}
+    >
+      {text}
+    </span>
   );
 }

@@ -1,16 +1,27 @@
-// Phase 11 board overhaul:
+// Phase 11 board overhaul (preserved):
 //   - Felt base wrapped in <RigidBody type="fixed" colliders="cuboid"> so dice
 //     can never fall through. The visible felt is the SAME mesh used for the
 //     collider — no more invisible-floor desync.
 //   - Cream tile faces with prominent OUTER colored bands.
 //   - Each property tile shows its name + price.
-//   - Chance / Community Chest / corners get distinct visual treatments
-//     (orange '?' / blue chest / GO arrow / Jail bars / parking car / arrow).
-//   - Railroads get a tiny train. Utilities get a bulb / drop. Tax tiles get $.
+//   - Chance / Community Chest / corners get distinct visual treatments.
+//   - Railroads/utilities/tax get their own decorations.
 //   - Gold trim ring around the board for richer Monopoly feel.
 //
-// Phase 4 dice physics regression fixed here: the felt base IS the static
-// rigid body. (DiceArena's separate invisible floor is removed.)
+// Phase 12 polish:
+//   - PER-SIDE text orientation. Bottom side reads naturally from the default
+//     camera. Top side rotated 180° so it isn't mirrored. Side text is
+//     rotated ±90° so it reads when you tilt your head / orbit to the side.
+//     Letter tops on every side point INWARD toward the board center, which
+//     also matches the convention of placing the OUTER color band along the
+//     outer edge.
+//   - INNER-FACING decorations. Each tile's icon (chest lock, train, car
+//     bonnet, etc.) is rotated so its "front" points toward the inner edge of
+//     the board, instead of always facing +Z.
+//   - Long property names use a tighter font + maxWidth so two-word names
+//     wrap into two lines instead of overflowing.
+//   - Building emergence overshoot bumped (1.3 from 1.1) and dust sparkle
+//     count tripled for more visible "pop" on house/hotel placement.
 
 import { Text, Sparkles } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
@@ -48,6 +59,29 @@ const MARKER_RADIUS = 0.13;
 const MARKER_HEIGHT = 0.045;
 const MARKER_Y = TILE_THICKNESS + MARKER_HEIGHT / 2 + 0.001;
 
+// Property names that are too long for the standard NAME_FONT — use a smaller
+// font + 2-line wrap via maxWidth.
+const LONG_NAMES = new Set<string>([
+  "Mediterranean Ave",
+  "Connecticut Ave",
+  "St. Charles Place",
+  "Pennsylvania RR",
+  "St. James Place",
+  "Tennessee Ave",
+  "Kentucky Ave",
+  "Indiana Ave",
+  "Illinois Ave",
+  "B&O Railroad",
+  "Atlantic Ave",
+  "Ventnor Ave",
+  "Marvin Gardens",
+  "Pacific Ave",
+  "North Carolina Ave",
+  "Pennsylvania Ave",
+  "Reading Railroad",
+  "Electric Company",
+]);
+
 interface BoardTileProps {
   tile: Tile;
   ownerColor?: string;
@@ -63,6 +97,7 @@ function BoardTile({ tile, ownerColor, building }: BoardTileProps) {
   else if (tile.kind === "community-chest") faceColor = CC_BG;
 
   const textRotY = textRotForSide(side);
+  const innerRotY = innerFacingRotY(side);
   const innerShift = innerOffsetVec(side, width, depth);
 
   return (
@@ -80,7 +115,7 @@ function BoardTile({ tile, ownerColor, building }: BoardTileProps) {
         <PropertyDeco tile={tile} x={x} z={z} side={side} width={width} depth={depth} textRotY={textRotY} innerShift={innerShift} />
       )}
       {tile.kind === "railroad" && (
-        <RailroadDeco x={x} z={z} side={side} width={width} depth={depth} textRotY={textRotY} name={tile.name} />
+        <RailroadDeco x={x} z={z} side={side} width={width} depth={depth} textRotY={textRotY} innerRotY={innerRotY} name={tile.name} />
       )}
       {tile.kind === "utility" && (
         <UtilityDeco x={x} z={z} side={side} width={width} depth={depth} textRotY={textRotY} name={tile.name} />
@@ -92,7 +127,7 @@ function BoardTile({ tile, ownerColor, building }: BoardTileProps) {
         <ChanceDeco x={x} z={z} side={side} width={width} depth={depth} textRotY={textRotY} />
       )}
       {tile.kind === "community-chest" && (
-        <CCDeco x={x} z={z} side={side} width={width} depth={depth} textRotY={textRotY} />
+        <CCDeco x={x} z={z} side={side} width={width} depth={depth} textRotY={textRotY} innerRotY={innerRotY} />
       )}
       {tile.kind === "go" && <GoCorner x={x} z={z} width={width} depth={depth} />}
       {tile.kind === "jail" && <JailCorner x={x} z={z} width={width} depth={depth} />}
@@ -161,6 +196,7 @@ function ColorBand({ x, z, side, width, depth, color }: ColorBandProps) {
 }
 
 const NAME_FONT = 0.10;
+const NAME_FONT_LONG = 0.082;
 const PRICE_FONT = 0.075;
 const CORNER_FONT = 0.22;
 const TEXT_Y = TILE_THICKNESS + 0.025;
@@ -182,19 +218,28 @@ function innerOffsetVec(side: SideKind, width: number, depth: number): { x: numb
 function PropertyDeco({ tile, x, z, side, width, depth, textRotY, innerShift }: DecoCommon & { tile: Tile; innerShift: { x: number; z: number } }) {
   const nameOffset = scaleInner(innerShift, 0.18);
   const priceOffset = scaleInner(innerShift, 0.55);
-  const maxW = Math.max(width, depth) * 0.85;
+  // Long names: smaller font + maxWidth tuned to wrap into 2 lines.
+  const isLong = LONG_NAMES.has(tile.name);
+  const fontSize = isLong ? NAME_FONT_LONG : NAME_FONT;
+  // Side tiles are deeper than they are wide (or vice-versa). Use the tile's
+  // INNER dimension along the direction of text so wrapping is sensible.
+  // For top/bottom: text runs along width (X). For left/right: along depth (Z).
+  const horizontal = side === "bottom" || side === "top";
+  const innerDim = horizontal ? width : depth;
+  const maxW = innerDim * 0.86;
   void side;
   return (
     <group>
       <Text
         position={[x + nameOffset.x, TEXT_Y, z + nameOffset.z]}
         rotation={[-Math.PI / 2, textRotY, 0]}
-        fontSize={NAME_FONT}
+        fontSize={fontSize}
         color={LABEL}
         anchorX="center"
         anchorY="middle"
         maxWidth={maxW}
         textAlign="center"
+        lineHeight={1.0}
       >
         {tile.name}
       </Text>
@@ -214,25 +259,31 @@ function PropertyDeco({ tile, x, z, side, width, depth, textRotY, innerShift }: 
   );
 }
 
-function RailroadDeco({ x, z, side, width, depth, textRotY, name }: DecoCommon & { name: string }) {
+function RailroadDeco({ x, z, side, width, depth, textRotY, innerRotY, name }: DecoCommon & { innerRotY: number; name: string }) {
   const inner = innerOffsetVec(side, width, depth);
   const nameOffset = scaleInner(inner, 0.22);
   const iconOffset = scaleInner(inner, -0.45);
+  const isLong = LONG_NAMES.has(name);
+  const fontSize = (isLong ? NAME_FONT_LONG : NAME_FONT) * 0.95;
+  const horizontal = side === "bottom" || side === "top";
+  const innerDim = horizontal ? width : depth;
+  const maxW = innerDim * 0.86;
   return (
     <group>
       <Text
         position={[x + nameOffset.x, TEXT_Y, z + nameOffset.z]}
         rotation={[-Math.PI / 2, textRotY, 0]}
-        fontSize={NAME_FONT * 0.95}
+        fontSize={fontSize}
         color={LABEL}
         anchorX="center"
         anchorY="middle"
-        maxWidth={Math.max(width, depth) * 0.85}
+        maxWidth={maxW}
         textAlign="center"
+        lineHeight={1.0}
       >
         {name}
       </Text>
-      <TrainIcon cx={x + iconOffset.x} cz={z + iconOffset.z} rotY={textRotY} scale={Math.min(width, depth) * 0.55} />
+      <TrainIcon cx={x + iconOffset.x} cz={z + iconOffset.z} rotY={innerRotY} scale={Math.min(width, depth) * 0.55} />
     </group>
   );
 }
@@ -242,17 +293,23 @@ function UtilityDeco({ x, z, side, width, depth, textRotY, name }: DecoCommon & 
   const nameOffset = scaleInner(inner, 0.22);
   const iconOffset = scaleInner(inner, -0.45);
   const isElectric = name.includes("Electric");
+  const isLong = LONG_NAMES.has(name);
+  const fontSize = isLong ? NAME_FONT_LONG : NAME_FONT;
+  const horizontal = side === "bottom" || side === "top";
+  const innerDim = horizontal ? width : depth;
+  const maxW = innerDim * 0.86;
   return (
     <group>
       <Text
         position={[x + nameOffset.x, TEXT_Y, z + nameOffset.z]}
         rotation={[-Math.PI / 2, textRotY, 0]}
-        fontSize={NAME_FONT}
+        fontSize={fontSize}
         color={LABEL}
         anchorX="center"
         anchorY="middle"
-        maxWidth={Math.max(width, depth) * 0.85}
+        maxWidth={maxW}
         textAlign="center"
+        lineHeight={1.0}
       >
         {name}
       </Text>
@@ -326,13 +383,13 @@ function ChanceDeco({ x, z, side, width, depth, textRotY }: DecoCommon) {
   );
 }
 
-function CCDeco({ x, z, side, width, depth, textRotY }: DecoCommon) {
+function CCDeco({ x, z, side, width, depth, textRotY, innerRotY }: DecoCommon & { innerRotY: number }) {
   const inner = innerOffsetVec(side, width, depth);
   const labelOffset = scaleInner(inner, 0.40);
   const iconOffset = scaleInner(inner, -0.05);
   return (
     <group>
-      <ChestIcon cx={x + iconOffset.x} cz={z + iconOffset.z} scale={Math.min(width, depth) * 0.55} />
+      <ChestIcon cx={x + iconOffset.x} cz={z + iconOffset.z} rotY={innerRotY} scale={Math.min(width, depth) * 0.55} />
       <Text
         position={[x + labelOffset.x, TEXT_Y, z + labelOffset.z]}
         rotation={[-Math.PI / 2, textRotY, 0]}
@@ -431,7 +488,7 @@ function FreeParkingCorner({ x, z }: CornerProps) {
       >
         FREE PARKING
       </Text>
-      <CarIcon cx={x} cz={z + 0.05} scale={1} />
+      <CarIcon cx={x} cz={z + 0.05} rotY={Math.PI / 4} scale={1} />
     </group>
   );
 }
@@ -509,11 +566,11 @@ function UtilityIcon({ cx, cz, scale, isElectric }: { cx: number; cz: number; sc
   );
 }
 
-function ChestIcon({ cx, cz, scale }: { cx: number; cz: number; scale: number }) {
+function ChestIcon({ cx, cz, rotY, scale }: { cx: number; cz: number; rotY: number; scale: number }) {
   const s = scale;
   const y = TILE_THICKNESS + 0.06;
   return (
-    <group position={[cx, y, cz]}>
+    <group position={[cx, y, cz]} rotation={[0, rotY, 0]}>
       <mesh castShadow>
         <boxGeometry args={[0.40 * s, 0.18 * s, 0.26 * s]} />
         <meshStandardMaterial color="#8b5a2b" roughness={0.7} />
@@ -530,11 +587,11 @@ function ChestIcon({ cx, cz, scale }: { cx: number; cz: number; scale: number })
   );
 }
 
-function CarIcon({ cx, cz, scale }: { cx: number; cz: number; scale: number }) {
+function CarIcon({ cx, cz, rotY, scale }: { cx: number; cz: number; rotY?: number; scale: number }) {
   const s = scale;
   const y = TILE_THICKNESS + 0.06;
   return (
-    <group position={[cx, y, cz]}>
+    <group position={[cx, y, cz]} rotation={[0, rotY ?? 0, 0]}>
       <mesh castShadow>
         <boxGeometry args={[0.55 * s, 0.10 * s, 0.28 * s]} />
         <meshStandardMaterial color="#cc2929" roughness={0.4} metalness={0.1} />
@@ -628,7 +685,10 @@ function Hotel({ side, cx, cz, width, depth }: HotelProps) {
 
 interface EmergingBuildingProps { position: [number, number, number]; geomArgs: [number, number, number]; color: string; roughness: number; }
 
-const EMERGE_MS = 400;
+const EMERGE_MS = 460;
+// Phase 12: bigger overshoot than phase 9 (k=1.5 → k=3.0) so houses POP up
+// to ~1.30 then settle to 1.0 instead of the meek 1.10 we had before.
+const EMERGE_OVERSHOOT_K = 3.0;
 
 function EmergingBuilding({ position, geomArgs, color, roughness }: EmergingBuildingProps) {
   const groupRef = useRef<THREE.Group>(null!);
@@ -638,16 +698,16 @@ function EmergingBuilding({ position, geomArgs, color, roughness }: EmergingBuil
   useEffect(() => {
     mountedAt.current = performance.now();
     setShowDust(true);
-    const t = window.setTimeout(() => setShowDust(false), EMERGE_MS + 200);
+    const t = window.setTimeout(() => setShowDust(false), EMERGE_MS + 360);
     return () => window.clearTimeout(t);
   }, []);
 
   useFrame(() => {
     if (!groupRef.current) return;
     const t = clamp01((performance.now() - mountedAt.current) / EMERGE_MS);
-    const s = t < 1 ? easeOutBack(t, 1.5) : 1;
+    const s = t < 1 ? easeOutBack(t, EMERGE_OVERSHOOT_K) : 1;
     groupRef.current.scale.setScalar(s);
-    const yOff = (1 - easeInCubic(t)) * 0.18;
+    const yOff = (1 - easeInCubic(t)) * 0.20;
     groupRef.current.position.y = position[1] + yOff;
   });
 
@@ -659,12 +719,13 @@ function EmergingBuilding({ position, geomArgs, color, roughness }: EmergingBuil
       </mesh>
       {showDust && (
         <Sparkles
-          count={10}
-          scale={[geomArgs[0] * 3, geomArgs[1] * 0.6, geomArgs[2] * 3]}
-          size={2}
-          speed={0.4}
+          // Phase 12: tripled count + bigger spread so the dust is impossible to miss.
+          count={30}
+          scale={[geomArgs[0] * 4.2, geomArgs[1] * 0.9, geomArgs[2] * 4.2]}
+          size={3}
+          speed={0.55}
           color="#dccaa8"
-          opacity={0.7}
+          opacity={0.85}
           position={[0, -geomArgs[1] / 2, 0]}
         />
       )}
@@ -672,13 +733,33 @@ function EmergingBuilding({ position, geomArgs, color, roughness }: EmergingBuil
   );
 }
 
+// PHASE 12: text on each side reads naturally for a viewer on that side.
+// "Letter top" after [-π/2, textRotY, 0] points in the direction below.
+//   bottom (+Z): textRotY=0   → letter top at -Z (toward inner). Reads from default cam.
+//   top    (-Z): textRotY=π   → letter top at +Z (toward inner). Flipped vs bottom so it
+//                                doesn't appear backwards from the default camera tilt.
+//   left   (-X): textRotY=π/2 → letter top at +X (toward inner). Read by tilting head 90° CCW.
+//   right  (+X): textRotY=-π/2 → letter top at -X (toward inner). Read by tilting head 90° CW.
 function textRotForSide(side: SideKind): number {
   switch (side) {
-    case "bottom": return Math.PI;
-    case "top": return 0;
-    case "left": return -Math.PI / 2;
-    case "right": return Math.PI / 2;
+    case "bottom": return 0;
+    case "top": return Math.PI;
+    case "left": return Math.PI / 2;
+    case "right": return -Math.PI / 2;
     case "corner": return Math.PI / 4;
+  }
+}
+
+// PHASE 12: rotation that makes a decoration's "front" (its +Z local axis
+// before this rotation) point toward the INNER edge of the board. Used by
+// chest lock, train cab direction, car bonnet, etc.
+function innerFacingRotY(side: SideKind): number {
+  switch (side) {
+    case "bottom": return Math.PI;     // +Z → -Z (inner is -Z for bottom side)
+    case "top":    return 0;            // +Z stays  (inner is +Z for top side)
+    case "left":   return Math.PI / 2;  // +Z → +X (inner is +X for left side)
+    case "right":  return -Math.PI / 2; // +Z → -X (inner is -X for right side)
+    case "corner": return 0;
   }
 }
 
