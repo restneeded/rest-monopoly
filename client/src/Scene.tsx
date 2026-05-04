@@ -11,15 +11,22 @@
 //   - Camera pulled CLOSER ([0, 11.5, 13]) — board fills more screen, tokens
 //     and dice feel weighted instead of distant.
 //   - Camera shake on dice impact via shake.ts (DiceArena triggers it).
-//   - Camera-shake offset is applied AFTER the focus lerp so it doesn't fight
-//     with focus tracking.
+//
+// Phase 22:
+//   - Inline CameraFocus REMOVED, replaced with the dedicated CameraDirector
+//     module (./CameraDirector). Director runs a state machine that drives
+//     intro flyover, dice focus, card focus, token spotlight, win celebration
+//     orbit, and idle drift on top of OrbitControls.
+//   - OrbitControls is disabled while the director holds a high-priority shot
+//     (intro / win) — communicated via onLockedChange.
 
-import { Canvas, useThree, useFrame } from "@react-three/fiber";
+import { Canvas, useThree } from "@react-three/fiber";
 import { OrbitControls, Sparkles } from "@react-three/drei";
 import { Physics } from "@react-three/rapier";
-import { useEffect, useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import type { Mesh, PerspectiveCamera } from "three";
+import { useFrame } from "@react-three/fiber";
 import { Board } from "./Board";
 import { DiceArena } from "./DiceArena";
 import { CardDecks } from "./CardDecks";
@@ -29,10 +36,9 @@ import { Vehicles } from "./Vehicles";
 import { Pedestrians } from "./Pedestrians";
 import { HouseSmoke, SkyscraperSteam } from "./Smoke";
 import { Tokens, TokenLandingFX } from "./Tokens";
+import { CameraDirector, DEFAULT_FOV } from "./CameraDirector";
 import type { GameState } from "./types";
-import { BOARD_SIZE, tileTransform } from "./board";
-import { easeInOutCubic, clamp01, lerp } from "./anim";
-import { shakeEnvelope } from "./shake";
+import { BOARD_SIZE } from "./board";
 
 function SpinningKnot() {
   const ref = useRef<Mesh>(null!);
@@ -59,99 +65,22 @@ function LobbyContent() {
   );
 }
 
-// Phase 12: pulled camera ~1u down + ~1u closer for a more cinematic feel.
-const DEFAULT_CAMERA_POS: [number, number, number] = [0, 11.5, 13];
-const DEFAULT_FOV = 45;
-const FOCUSED_FOV = 42;
-const FOCUS_LERP = 0.05;
-const SUPPRESS_AFTER_DRAG_MS = 3000;
-const SHAKE_AMPLITUDE = 0.18;
-
-interface CameraFocusProps {
-  activeTokenWorldPos: [number, number, number] | null;
-  finished: boolean;
-  controlsRef: React.MutableRefObject<{ isDragging: boolean; lastDragAt: number }>;
-}
-
-function CameraFocus({ activeTokenWorldPos, finished, controlsRef }: CameraFocusProps) {
-  const { camera } = useThree();
-  const flyoverStartRef = useRef<number | null>(null);
-
-  useFrame(() => {
-    const cam = camera as PerspectiveCamera;
-
-    if (finished) {
-      if (flyoverStartRef.current == null) flyoverStartRef.current = performance.now();
-      const elapsed = performance.now() - flyoverStartRef.current;
-      const tRaw = clamp01(elapsed / 4000);
-      const startR = 17;
-      const endR = 24;
-      const r = lerp(startR, endR, tRaw);
-      const angle = Math.PI * 0.25 + tRaw * Math.PI * 0.6;
-      const targetX = Math.cos(angle) * r;
-      const targetZ = Math.sin(angle) * r;
-      const targetY = 16 + 2 * Math.sin(elapsed / 900);
-
-      cam.position.x = lerp(cam.position.x, targetX, 0.04);
-      cam.position.y = lerp(cam.position.y, targetY, 0.04);
-      cam.position.z = lerp(cam.position.z, targetZ, 0.04);
-      cam.lookAt(0, 0.5, 0);
-      cam.fov = lerp(cam.fov, 38, 0.04);
-      cam.updateProjectionMatrix();
-      return;
-    } else {
-      flyoverStartRef.current = null;
-    }
-
-    const sinceDrag = performance.now() - controlsRef.current.lastDragAt;
-    const suppressed = sinceDrag < SUPPRESS_AFTER_DRAG_MS;
-    if (!suppressed) {
-      const targetFov = activeTokenWorldPos ? FOCUSED_FOV : DEFAULT_FOV;
-      cam.fov = lerp(cam.fov, targetFov, FOCUS_LERP);
-
-      if (activeTokenWorldPos) {
-        const tx = activeTokenWorldPos[0] * 0.3;
-        const tz = activeTokenWorldPos[2] * 0.3;
-        const desiredX = DEFAULT_CAMERA_POS[0] + tx * 0.25;
-        const desiredZ = DEFAULT_CAMERA_POS[2] + tz * 0.25;
-        cam.position.x = lerp(cam.position.x, desiredX, FOCUS_LERP);
-        cam.position.z = lerp(cam.position.z, desiredZ, FOCUS_LERP);
-      }
-    }
-
-    // PHASE 12: camera-shake overlay. Applied AFTER focus lerp so shake reads
-    // as a transient jitter instead of fighting with the slow focus motion.
-    const env = shakeEnvelope(performance.now());
-    if (env > 0) {
-      const t = performance.now();
-      // High-frequency 2-axis jitter; the envelope decays it to nothing.
-      const dx = Math.sin(t * 0.085) * env * SHAKE_AMPLITUDE;
-      const dy = Math.sin(t * 0.121 + 1.7) * env * SHAKE_AMPLITUDE * 0.6;
-      cam.position.x += dx;
-      cam.position.y += dy;
-    }
-
-    cam.updateProjectionMatrix();
-  });
-
-  void easeInOutCubic;
-  return null;
-}
-
-function CameraSetup({ position, lookAt = [0, 0, 0] as [number, number, number] }: { position: [number, number, number]; lookAt?: [number, number, number] }) {
-  const { camera } = useThree();
-  useEffect(() => {
-    camera.position.set(...position);
-    camera.lookAt(...lookAt);
-    (camera as PerspectiveCamera).fov = DEFAULT_FOV;
-    camera.updateProjectionMatrix();
-  }, [camera, position, lookAt]);
-  return null;
-}
-
 interface InGameProps {
   gameState: GameState;
   onMoveComplete: (seq: number) => void;
+}
+
+/** Sets the FOV once on mount — initial position is owned by CameraDirector
+ *  (it places the camera high above for the intro flyover). */
+function CameraInit() {
+  const { camera } = useThree();
+  const didRef = useRef(false);
+  if (!didRef.current) {
+    didRef.current = true;
+    (camera as PerspectiveCamera).fov = DEFAULT_FOV;
+    camera.updateProjectionMatrix();
+  }
+  return null;
 }
 
 function InGameContent({ gameState, onMoveComplete }: InGameProps) {
@@ -160,23 +89,25 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
     lastDragAt: 0,
   });
 
-  const activeTokenWorldPos = useMemo<[number, number, number] | null>(() => {
-    const active = gameState.players[gameState.currentTurnIdx];
-    if (!active || active.bankrupt || active.disconnected) return null;
-    const t = tileTransform(active.position);
-    return [t.x, 0, t.z];
-  }, [gameState.players, gameState.currentTurnIdx]);
-
   const finished = gameState.phase === "finished";
   const spotlightWinnerId = finished ? gameState.winnerId : null;
 
+  // High-priority shots (intro, win) lock the controls — we let the director
+  // own the camera entirely during these, so OrbitControls must not fight it.
+  const [directorLocked, setDirectorLocked] = useState<boolean>(false);
+
+  // Memoize callback so CameraDirector doesn't re-init on every render.
+  const onLockedChange = useMemo(() => (b: boolean) => setDirectorLocked(b), []);
+
+  const controlsEnabled = !finished && !directorLocked;
+
   return (
     <>
-      <CameraSetup position={DEFAULT_CAMERA_POS} />
-      <CameraFocus
-        activeTokenWorldPos={activeTokenWorldPos}
-        finished={finished}
+      <CameraInit />
+      <CameraDirector
+        gameState={gameState}
         controlsRef={controlsRef}
+        onLockedChange={onLockedChange}
       />
 
       {/* Phase 21: replaced static lighting with DayNightLights — sun/moon
@@ -235,7 +166,7 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
         minPolarAngle={0.4}
         maxPolarAngle={Math.PI * 0.45}
         target={[0, 0, 0]}
-        enabled={!finished}
+        enabled={controlsEnabled}
         onStart={() => {
           controlsRef.current.isDragging = true;
           controlsRef.current.lastDragAt = performance.now();
@@ -283,5 +214,8 @@ export function GameCanvas({
 
 void THREE;
 // Phase 17: removed CameraBreathing — was introducing an unsettling drift even
-// when the user wasn't interacting. Camera now stays static at the default
-// position, with only OrbitControls and CameraFocus moving it.
+// when the user wasn't interacting.
+// Phase 22: CameraFocus inline component removed — replaced by CameraDirector
+// in ./CameraDirector. The director owns intro flyover, dice/card/token/win
+// shots, and idle drift; OrbitControls is disabled while it holds a
+// high-priority shot.
