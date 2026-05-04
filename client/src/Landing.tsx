@@ -22,9 +22,9 @@ export function Landing({ initialName, initialColor, busy, error, onCreate, onJo
 
   return (
     <div className="card">
-      <h1 style={{ margin: "0 0 8px", fontSize: 28 }}>Monopoly 3D</h1>
-      <p style={{ margin: "0 0 24px", color: "#8a9ab0" }}>
-        Pick a name + token color, then create a room or join one.
+      <h1 style={{ margin: "0 0 8px" }}>MONOPOLY</h1>
+      <p style={{ margin: "0 0 24px", color: "#b8c4d6", letterSpacing: "0.05em", textAlign: "center", fontSize: 13 }}>
+        Atlantic City &middot; Multiplayer 3D
       </p>
 
       <label className="lbl">Your name</label>

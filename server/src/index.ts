@@ -211,7 +211,50 @@ interface Room {
   phase: Phase;
   createdAt: number;
   gameState: GameState | null;
+  /** Phase 15: per-player live stats (separate from GameState so unit tests
+   *  for game logic stay isolated). */
+  playerStats: Record<string, PlayerStats>;
+  /** Phase 15: rolling chat history (last CHAT_HISTORY_MAX). Server-authoritative. */
+  chatMessages: ChatMessage[];
+  /** Phase 15: achievement keys already unlocked, per player socketId. */
+  achievementsByPlayer: Record<string, string[]>;
 }
+
+// ---------- Phase 15 types -------------------------------------------------
+
+interface PlayerStats {
+  rolls: number;
+  doublesRolled: number;
+  moneyEarned: number;
+  moneySpent: number;
+  propertiesOwned: number;
+  buildingsBuilt: number;
+  timesInJail: number;
+  timesPassedGo: number;
+}
+
+interface ChatMessage {
+  id: string;
+  authorId: string;
+  name: string;
+  color: string;
+  text: string;
+  ts: number;
+}
+
+const CHAT_HISTORY_MAX = 50;
+const CHAT_TEXT_MAX = 200;
+
+const ACHIEVEMENT_KEYS = [
+  "first-property",
+  "first-monopoly",
+  "first-house",
+  "first-hotel",
+  "first-jail",
+  "tycoon",
+  "pass-go-5",
+] as const;
+type AchievementKey = typeof ACHIEVEMENT_KEYS[number];
 
 // ---- Config ----
 
@@ -277,7 +320,117 @@ function rollD6(): number {
 function broadcastRoomState(io: SocketIOServer, code: string) {
   const room = rooms.get(code);
   if (!room) return;
+  // Phase 15: derive propertiesOwned snapshot per player at broadcast time.
+  if (room.gameState) syncPropertiesOwnedStat(room);
   io.to(code).emit("lobby:state", { room });
+}
+
+// ---------- Phase 15 helpers ----------------------------------------------
+
+function emptyStats(): PlayerStats {
+  return {
+    rolls: 0,
+    doublesRolled: 0,
+    moneyEarned: 0,
+    moneySpent: 0,
+    propertiesOwned: 0,
+    buildingsBuilt: 0,
+    timesInJail: 0,
+    timesPassedGo: 0,
+  };
+}
+
+function ensureStats(room: Room, socketId: string): PlayerStats {
+  if (!room.playerStats[socketId]) room.playerStats[socketId] = emptyStats();
+  return room.playerStats[socketId];
+}
+
+function syncPropertiesOwnedStat(room: Room): void {
+  if (!room.gameState) return;
+  const counts: Record<string, number> = {};
+  for (const ownerId of Object.values(room.gameState.propertyOwnership)) {
+    counts[ownerId] = (counts[ownerId] ?? 0) + 1;
+  }
+  for (const p of room.gameState.players) {
+    const s = ensureStats(room, p.socketId);
+    s.propertiesOwned = counts[p.socketId] ?? 0;
+  }
+}
+
+/** Track a money delta — positive = earned, negative = spent. */
+function trackMoneyDelta(room: Room, socketId: string, delta: number): void {
+  const s = ensureStats(room, socketId);
+  if (delta > 0) s.moneyEarned += delta;
+  else if (delta < 0) s.moneySpent += -delta;
+}
+
+function unlockAchievement(
+  io: SocketIOServer,
+  room: Room,
+  player: GamePlayer,
+  key: AchievementKey,
+): void {
+  const list = room.achievementsByPlayer[player.socketId] ?? [];
+  if (list.includes(key)) return;
+  list.push(key);
+  room.achievementsByPlayer[player.socketId] = list;
+  io.to(room.code).emit("achievement:unlock", {
+    playerId: player.socketId,
+    playerName: player.name,
+    key,
+  });
+}
+
+/** Check all relevant achievements for the given player after a state change. */
+function checkAchievements(io: SocketIOServer, room: Room, player: GamePlayer): void {
+  if (!room.gameState) return;
+  const gs = room.gameState;
+  // first-property: any property owned.
+  let owned = 0;
+  for (const v of Object.values(gs.propertyOwnership)) if (v === player.socketId) owned += 1;
+  if (owned >= 1) unlockAchievement(io, room, player, "first-property");
+  // first-monopoly: full color group owned.
+  const groups: ColorGroup[] = ["brown", "light-blue", "pink", "orange", "red", "yellow", "green", "blue"];
+  for (const g of groups) {
+    const tiles = colorGroupTiles(g);
+    if (tiles.length > 0 && tiles.every((idx) => gs.propertyOwnership[idx] === player.socketId)) {
+      unlockAchievement(io, room, player, "first-monopoly");
+      break;
+    }
+  }
+  // first-house / first-hotel: any building they own.
+  for (const [tileIdxStr, ownerId] of Object.entries(gs.propertyOwnership)) {
+    if (ownerId !== player.socketId) continue;
+    const idx = Number(tileIdxStr);
+    const b = gs.building[idx];
+    if (!b) continue;
+    if (b.houses >= 1 && b.houses <= 4) unlockAchievement(io, room, player, "first-house");
+    if (b.houses === 5) unlockAchievement(io, room, player, "first-hotel");
+  }
+  // tycoon: net worth ≥ 5000.
+  let netWorth = player.money;
+  for (const [tileIdxStr, ownerId] of Object.entries(gs.propertyOwnership)) {
+    if (ownerId !== player.socketId) continue;
+    const idx = Number(tileIdxStr);
+    const tile = TILES[idx];
+    const price = tile.price ?? 0;
+    const b = gs.building[idx];
+    if (b?.mortgaged) netWorth += Math.floor(price / 2);
+    else netWorth += price;
+    if (b && b.houses > 0 && tile.kind === "property") {
+      const houseCost = tile.houseCost ?? 0;
+      netWorth += Math.floor((b.houses * houseCost) / 2);
+    }
+  }
+  if (netWorth >= 5000) unlockAchievement(io, room, player, "tycoon");
+  // pass-go-5: stats counter.
+  const s = ensureStats(room, player.socketId);
+  if (s.timesPassedGo >= 5) unlockAchievement(io, room, player, "pass-go-5");
+  if (s.timesInJail >= 1) unlockAchievement(io, room, player, "first-jail");
+}
+
+function chatMsgId(): string {
+  return `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
 function findActivePlayerSocketId(gs: GameState): string | null {
@@ -1283,6 +1436,10 @@ io.on("connection", (socket: Socket) => {
       phase: "lobby",
       createdAt: Date.now(),
       gameState: null,
+      // Phase 15: side-channel state.
+      playerStats: { [socket.id]: emptyStats() },
+      chatMessages: [],
+      achievementsByPlayer: {},
     };
     rooms.set(code, room);
     playerSockets.set(socket.id, code);
@@ -1316,11 +1473,15 @@ io.on("connection", (socket: Socket) => {
     }
 
     room.players.push({ socketId: socket.id, name, color, isHost: false });
+    // Phase 15: ensure stats slot exists for newcomer.
+    if (!room.playerStats[socket.id]) room.playerStats[socket.id] = emptyStats();
     playerSockets.set(socket.id, codeRaw);
     socket.join(codeRaw);
     console.log(`[room] joined code=${codeRaw} name=${name}`);
     ack({ ok: true, room });
     broadcastRoomState(io, codeRaw);
+    // Phase 15: replay chat history just to the joiner.
+    socket.emit("chat:history", { messages: room.chatMessages });
   });
 
   // -------- lobby:leave --------
@@ -1369,6 +1530,10 @@ io.on("connection", (socket: Socket) => {
 
     room.phase = "in-game";
     room.gameState = initGameState(room.players);
+    // Phase 15: ensure each player has a stats slot.
+    for (const p of room.players) {
+      if (!room.playerStats[p.socketId]) room.playerStats[p.socketId] = emptyStats();
+    }
     console.log(`[room] started code=${code}`);
     cb({ ok: true });
     broadcastRoomState(io, code);
@@ -1387,9 +1552,28 @@ io.on("connection", (socket: Socket) => {
     if (activeId !== socket.id) return cb({ ok: false, error: "Not your turn" });
     if (gs.turnPhase !== "awaiting-roll") return cb({ ok: false, error: "Already rolled" });
 
+    const beforeJail = gs.players[gs.currentTurnIdx].inJail;
+    const beforePos = gs.players[gs.currentTurnIdx].position;
     const move = resolveRoll(gs);
     gs.lastMove = move;
     gs.turnPhase = "animating-move";
+
+    // Phase 15: stats + achievements after a roll.
+    const player = gs.players[gs.currentTurnIdx];
+    const stats = ensureStats(room, player.socketId);
+    stats.rolls += 1;
+    if (move.isDoubles) stats.doublesRolled += 1;
+    if (move.passedGo) {
+      stats.timesPassedGo += 1;
+      stats.moneyEarned += PASS_GO_AWARD;
+    }
+    if (player.inJail && !beforeJail) {
+      stats.timesInJail += 1;
+    }
+    // Recompute properties and check achievements.
+    syncPropertiesOwnedStat(room);
+    checkAchievements(io, room, player);
+    void beforePos;
 
     cb({ ok: true });
     broadcastRoomState(io, code);
@@ -1520,6 +1704,11 @@ io.on("connection", (socket: Socket) => {
       ];
     }
 
+    // Phase 15: track + achievements.
+    trackMoneyDelta(room, player.socketId, -price);
+    syncPropertiesOwnedStat(room);
+    checkAchievements(io, room, player);
+
     finalizeTurn(gs);
 
     cb({ ok: true });
@@ -1589,6 +1778,11 @@ io.on("connection", (socket: Socket) => {
         `${ctx.player.name} built on ${tile.name} (now ${label}, -$${result.cost})`,
       ];
     }
+    // Phase 15: stats + achievements.
+    const stats = ensureStats(room, ctx.player.socketId);
+    stats.buildingsBuilt += 1;
+    trackMoneyDelta(room, ctx.player.socketId, -result.cost);
+    checkAchievements(io, room, ctx.player);
     cb({ ok: true });
     broadcastRoomState(io, code);
   });
@@ -2037,6 +2231,36 @@ io.on("connection", (socket: Socket) => {
       broadcastRoomState(io, code);
     });
   }
+
+  // -------- Phase 15: live chat ------------------------------------------
+  socket.on("chat:send", (payload, ack) => {
+    const cb = typeof ack === "function" ? ack : () => {};
+    const code = playerSockets.get(socket.id);
+    if (!code) return cb({ ok: false, error: "Not in a room" });
+    const room = rooms.get(code);
+    if (!room) return cb({ ok: false, error: "Room not found" });
+    const me = room.players.find((p) => p.socketId === socket.id);
+    if (!me) return cb({ ok: false, error: "Not in room" });
+    let text = typeof payload?.text === "string" ? payload.text : "";
+    // Strip control chars, collapse whitespace, truncate.
+    // eslint-disable-next-line no-control-regex
+    text = text.replace(/[\x00-\x1F\x7F]/g, "").trim().slice(0, CHAT_TEXT_MAX);
+    if (!text) return cb({ ok: false, error: "Empty message" });
+    const msg: ChatMessage = {
+      id: chatMsgId(),
+      authorId: me.socketId,
+      name: me.name,
+      color: me.color,
+      text,
+      ts: Date.now(),
+    };
+    room.chatMessages.push(msg);
+    if (room.chatMessages.length > CHAT_HISTORY_MAX) {
+      room.chatMessages.splice(0, room.chatMessages.length - CHAT_HISTORY_MAX);
+    }
+    io.to(code).emit("chat:msg", msg);
+    cb({ ok: true });
+  });
 
   socket.on("disconnect", (reason) => {
     console.log(`[socket] disconnected id=${socket.id} reason=${reason}`);

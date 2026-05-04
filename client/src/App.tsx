@@ -22,6 +22,11 @@ import {
   SimpleTradeModal, IncomingTradeModal, OutgoingTradeIndicator,
   PendingPaymentModal, OtherSettlingIndicator, GameOverOverlay,
 } from "./HUD";
+import {
+  ChatPanel, StatsPanel, AchievementToasts,
+  useChat, useAchievements,
+  type PlayerStats,
+} from "./Phase15Panels";
 import { MoneyFlow } from "./MoneyFlow";
 import type { Ack, GamePlayer, Room, TradeBundle } from "./types";
 import { TILES } from "./board";
@@ -387,6 +392,17 @@ export default function App() {
     if (incomingTrade && tradeModalOpen) setTradeModalOpen(false);
   }, [incomingTrade, tradeModalOpen]);
 
+  // Phase 15: chat + achievements. Both hooks attach socket listeners only
+  // while we're in-game (avoids leaking handlers in lobby/landing).
+  const inGame = view === "in-game";
+  const socket = inGame ? getSocket() : null;
+  const { messages: chatMessages, send: sendChat } = useChat(socket, inGame);
+  const { unlocks: achievementUnlocks, dismiss: dismissAchievement } = useAchievements(socket, inGame);
+  // Server attaches `playerStats` to the room object (not part of GameState
+  // serialization for unit tests — Phase 15 addition).
+  const playerStats: Record<string, PlayerStats> =
+    (room as unknown as { playerStats?: Record<string, PlayerStats> })?.playerStats ?? {};
+
   return (
     <>
       <GameCanvas
@@ -575,6 +591,26 @@ export default function App() {
               onBackToLobby={onLeave}
             />
           )}
+
+          {/* Phase 15: chat panel (bottom-left, above event log) */}
+          <ChatPanel
+            messages={chatMessages}
+            onSend={sendChat}
+            selfName={me?.name ?? ""}
+          />
+
+          {/* Phase 15: stats panel (right rail, slide-out toggle) */}
+          <StatsPanel
+            players={room.gameState.players}
+            stats={playerStats}
+            ownership={room.gameState.propertyOwnership}
+          />
+
+          {/* Phase 15: achievement toasts (top-right) */}
+          <AchievementToasts
+            unlocks={achievementUnlocks}
+            onDismiss={dismissAchievement}
+          />
 
           {error && (
             <div className="game-error">{error}</div>

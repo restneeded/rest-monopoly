@@ -458,17 +458,6 @@ export function BuyModal({ tileIdx, price, myMoney, onBuy, onSkip }: BuyModalPro
   const mono = tile.rentWithMonopoly ?? base * 2;
   const canAfford = myMoney >= price;
 
-  let bodyText = "";
-  if (tile.kind === "property") {
-    bodyText = `Price: $${price} · Base rent: $${base} · With monopoly: $${mono}`;
-  } else if (tile.kind === "railroad") {
-    bodyText = `Price: $${price} · Rent: $25 (1 RR) → $50 → $100 → $200 (4 RR)`;
-  } else if (tile.kind === "utility") {
-    bodyText = `Price: $${price} · Rent: 4×dice (1 utility) or 10×dice (both)`;
-  } else {
-    bodyText = `Price: $${price}`;
-  }
-
   const groupSlug =
     tile.kind === "property" && tile.group
       ? tile.group === "blue" ? "dark-blue" : tile.group
@@ -478,13 +467,34 @@ export function BuyModal({ tileIdx, price, myMoney, onBuy, onSkip }: BuyModalPro
         backgroundImage: `url('/art/banner-${groupSlug}.png')`,
         backgroundSize: "cover",
         backgroundPosition: "center",
-        height: 80,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        textShadow: "0 2px 6px rgba(0,0,0,0.85), 0 0 12px rgba(0,0,0,0.5)",
       }
     : { background: bandColor };
+
+  // Phase 15: structured rent rows instead of one long overflow-prone string.
+  // Clean tabulated layout — base / monopoly / each house / hotel.
+  type Row = { label: string; value: string };
+  const rentRows: Row[] = [];
+  if (tile.kind === "property") {
+    rentRows.push({ label: "Base rent", value: `$${base}` });
+    rentRows.push({ label: "With monopoly", value: `$${mono}` });
+    if (tile.houseRents) {
+      const hr = tile.houseRents;
+      rentRows.push({ label: "1 House", value: `$${hr[0]}` });
+      rentRows.push({ label: "2 Houses", value: `$${hr[1]}` });
+      rentRows.push({ label: "3 Houses", value: `$${hr[2]}` });
+      rentRows.push({ label: "4 Houses", value: `$${hr[3]}` });
+      rentRows.push({ label: "Hotel", value: `$${hr[4]}` });
+    }
+    if (tile.houseCost != null) rentRows.push({ label: "House cost", value: `$${tile.houseCost}` });
+  } else if (tile.kind === "railroad") {
+    rentRows.push({ label: "Rent (1 RR)", value: "$25" });
+    rentRows.push({ label: "2 RRs", value: "$50" });
+    rentRows.push({ label: "3 RRs", value: "$100" });
+    rentRows.push({ label: "4 RRs", value: "$200" });
+  } else if (tile.kind === "utility") {
+    rentRows.push({ label: "Rent (1 utility)", value: "4 × dice" });
+    rentRows.push({ label: "Both utilities", value: "10 × dice" });
+  }
 
   return (
     <div className="buy-modal-backdrop">
@@ -493,11 +503,29 @@ export function BuyModal({ tileIdx, price, myMoney, onBuy, onSkip }: BuyModalPro
           {tile.name}
         </div>
         <div className="buy-modal-body">
-          <p className="buy-modal-info">{bodyText}</p>
-          <div className="buy-modal-cash">Your cash: <strong>${myMoney.toLocaleString()}</strong></div>
+          <div className="buy-modal-price">
+            <span className="dollar">$</span>{price.toLocaleString()}
+          </div>
+          {rentRows.length > 0 && (
+            <table className="buy-modal-rent-table">
+              <tbody>
+                {rentRows.map((r) => (
+                  <tr key={r.label}>
+                    <td>{r.label}</td>
+                    <td>{r.value}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <div className="buy-modal-cash">
+            Your cash: <strong>${myMoney.toLocaleString()}</strong>
+          </div>
           {!canAfford && <div className="buy-modal-warn">Not enough money to buy.</div>}
           <div className="buy-modal-buttons">
-            <button className="btn btn-primary" onClick={onBuy} disabled={!canAfford}>Buy for ${price}</button>
+            <button className="btn btn-primary" onClick={onBuy} disabled={!canAfford}>
+              Buy for ${price.toLocaleString()}
+            </button>
             <button className="btn btn-secondary" onClick={onSkip}>Skip</button>
           </div>
         </div>
