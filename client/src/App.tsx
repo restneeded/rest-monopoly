@@ -4,6 +4,8 @@ import { Ambient } from "./Ambient";
 import { AmbientToggle } from "./AmbientToggle";
 import { DayNightIndicator } from "./DayNightCycle";
 import { CinematicToggle } from "./CameraDirector";
+import { HudCompactToggle } from "./HudPrefs";
+import { HudTintBridge } from "./HudTintBridge";
 // Phase 13 root component. View states: landing -> lobby -> in-game.
 // HUD reorganized: top-row player cards, big bottom action bar with
 // integrated Roll/Trade/Wait, right-rail My Properties, left-bottom event log.
@@ -501,10 +503,12 @@ export default function App() {
         <>
           <MoneyFlow gameState={room.gameState} />
 
+          <HudTintBridge />
           <SfxToggle />
           <DayNightIndicator />
           <AmbientToggle />
           <CinematicToggle />
+          <HudCompactToggle />
           <div className="game-code-corner game-code-corner-v2">
             <span className="game-code-label">CODE</span>
             <span className="mono game-code-value">{room.code}</span>

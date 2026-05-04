@@ -1,0 +1,825 @@
+/* ============================================================================
+ * Phase 24 — HUD glassmorphism v2 + dock + custom SVG iconography.
+ *
+ * Layered on top of design-system.css. Adds:
+ *   - .glass-v2  → frosted glass with deeper blur, refraction tint that picks
+ *                   up the day/night cycle (--hud-tint, --hud-tint-shadow set
+ *                   by App.tsx via the DayNightCycle bridge), inset rim light,
+ *                   and a subtle saturation boost.
+ *   - .player-dock / .dock-card → macOS dock-style player cards. Distinct
+ *     cards lift on hover and rise/halo when active. Compact variant collapses
+ *     to a thin row of avatars with money pills.
+ *   - .money-inline → numeric money rendering (icon + number; no $ glyph).
+ *   - .btn-mini-primary / -secondary / -tertiary → hierarchy pass for the
+ *     property-row controls. Build = primary gold, Sell = secondary outline,
+ *     Mortgage = tertiary muted.
+ *
+ * No HTML structural changes outside HUD.tsx / Phase15Panels.tsx.
+ * ============================================================================ */
+
+:root {
+  /* Day phase default (overwritten ~10×/sec by HudTintBridge). */
+  --hud-tint:        rgba(140, 170, 220, 0.10);
+  --hud-tint-edge:   rgba(255, 235, 195, 0.18);
+  --hud-tint-shadow: rgba(8, 14, 26, 0.55);
+
+  /* Glass v2 tunables. */
+  --glass-blur-v2:        18px;
+  --glass-saturate-v2:    140%;
+  --glass-bg-v2:          rgba(20, 32, 56, 0.55);
+  --glass-bg-v2-strong:   rgba(20, 32, 56, 0.72);
+  --glass-border-v2:      1px solid rgba(255, 255, 255, 0.10);
+  --glass-rim:            inset 0 1px 0 rgba(255, 255, 255, 0.14),
+                          inset 0 -1px 0 rgba(0, 0, 0, 0.32);
+  --glass-shadow-v2:      0 18px 48px rgba(0, 0, 0, 0.55),
+                          0 4px 12px rgba(0, 0, 0, 0.32);
+
+  --dock-card-w:          188px;
+  --dock-card-w-compact:  120px;
+  --dock-radius:          18px;
+}
+
+/* ---------------------------------------------------------------------------
+ * Glass v2 base — applied wherever a HUD surface needs frosted glass.
+ * ------------------------------------------------------------------------- */
+.glass-v2 {
+  position: relative;
+  background: var(--glass-bg-v2) !important;
+  backdrop-filter: blur(var(--glass-blur-v2)) saturate(var(--glass-saturate-v2)) !important;
+  -webkit-backdrop-filter: blur(var(--glass-blur-v2)) saturate(var(--glass-saturate-v2)) !important;
+  border: var(--glass-border-v2) !important;
+  box-shadow: var(--glass-shadow-v2), var(--glass-rim) !important;
+  isolation: isolate;
+}
+.glass-v2::before {
+  /* Refractive tint layer — color is sourced from the day/night cycle. */
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(135deg,
+    var(--hud-tint-edge) 0%,
+    transparent 38%,
+    transparent 62%,
+    var(--hud-tint) 100%);
+  mix-blend-mode: screen;
+  pointer-events: none;
+  opacity: 0.85;
+  z-index: 0;
+  transition: background 1.6s linear;
+}
+.glass-v2 > * { position: relative; z-index: 1; }
+
+/* ---------------------------------------------------------------------------
+ * Money — IconCash + numerals, replaces every $ glyph in the HUD.
+ * ------------------------------------------------------------------------- */
+.money-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.money-inline > svg { color: var(--accent-gold); flex: 0 0 auto; }
+
+/* ---------------------------------------------------------------------------
+ * Player dock — macOS-style row of distinct cards.
+ * ------------------------------------------------------------------------- */
+.player-strip.player-dock {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: flex-end;
+  gap: 12px !important;
+  padding: 8px 12px;
+  z-index: 60;
+  pointer-events: none; /* let card-level pointer-events take over */
+}
+
+.player-strip.player-dock .pcard.dock-card {
+  pointer-events: auto;
+  position: relative;
+  width: var(--dock-card-w);
+  min-width: var(--dock-card-w) !important;
+  background: var(--glass-bg-v2) !important;
+  backdrop-filter: blur(var(--glass-blur-v2)) saturate(var(--glass-saturate-v2));
+  -webkit-backdrop-filter: blur(var(--glass-blur-v2)) saturate(var(--glass-saturate-v2));
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-top: 3px solid var(--accent, currentColor) !important;
+  border-radius: var(--dock-radius) !important;
+  padding: 12px 14px !important;
+  box-shadow:
+    0 14px 32px rgba(0, 0, 0, 0.5),
+    0 2px 6px rgba(0, 0, 0, 0.35),
+    var(--glass-rim);
+  transform-origin: 50% 100%;
+  transition:
+    transform 220ms cubic-bezier(.2,.8,.2,1),
+    box-shadow 220ms ease,
+    border-color 220ms ease,
+    background 220ms ease;
+  isolation: isolate;
+  overflow: hidden;
+}
+.player-strip.player-dock .pcard.dock-card::before {
+  /* Refractive tint pulled from the day/night cycle. */
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(140deg,
+    var(--hud-tint-edge) 0%,
+    transparent 38%,
+    transparent 62%,
+    var(--hud-tint) 100%);
+  mix-blend-mode: screen;
+  opacity: 0.75;
+  pointer-events: none;
+  z-index: 0;
+  transition: background 1.6s linear, opacity 220ms ease;
+}
+.player-strip.player-dock .pcard.dock-card > * { position: relative; z-index: 1; }
+
+.player-strip.player-dock .pcard.dock-card:hover {
+  transform: translateY(-4px) scale(1.02);
+  border-color: rgba(255,255,255, 0.18) !important;
+  box-shadow:
+    0 22px 44px rgba(0, 0, 0, 0.55),
+    0 4px 10px rgba(0, 0, 0, 0.4),
+    var(--glass-rim);
+}
+
+.player-strip.player-dock .pcard.dock-card.pcard-active {
+  transform: translateY(-8px) scale(1.04);
+  border-color: var(--accent-gold) !important;
+  background:
+    linear-gradient(180deg, rgba(212,175,55,0.14), rgba(212,175,55,0.04)),
+    var(--glass-bg-v2-strong) !important;
+  box-shadow:
+    0 28px 48px rgba(0, 0, 0, 0.6),
+    0 0 28px rgba(212, 175, 55, 0.45),
+    0 0 0 1px rgba(212, 175, 55, 0.55) inset,
+    var(--glass-rim);
+}
+.player-strip.player-dock .pcard.dock-card.pcard-active::before { opacity: 0.55; }
+
+/* Halo: gold glow ring that breathes only on the active card. */
+.dock-card-halo {
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(120% 80% at 50% 100%, rgba(244, 212, 101, 0.45), transparent 60%);
+  transition: opacity 280ms ease;
+  z-index: 0;
+}
+.player-strip.player-dock .pcard.dock-card.pcard-active .dock-card-halo {
+  opacity: 1;
+  animation: p24-halo-breathe 2.6s ease-in-out infinite;
+}
+@keyframes p24-halo-breathe {
+  0%, 100% { opacity: 0.6; }
+  50%      { opacity: 1; }
+}
+
+/* The dock-card-tint span is cosmetic — leave to ::before; just hide. */
+.dock-card-tint { display: none; }
+
+/* ---- Card row internals ---- */
+.dock-card-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.dock-avatar {
+  position: relative;
+  width: 32px !important;
+  height: 32px !important;
+  border-radius: 50% !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 35% 30%, rgba(255,255,255,0.55), transparent 55%), currentColor;
+  box-shadow:
+    inset 0 -3px 6px rgba(0, 0, 0, 0.45),
+    0 2px 6px rgba(0, 0, 0, 0.6);
+  flex: 0 0 auto;
+}
+.dock-avatar-initial {
+  font-family: "Cinzel", Georgia, serif;
+  font-weight: 700;
+  font-size: 14px;
+  color: rgba(0,0,0,0.78);
+  text-shadow: 0 1px 0 rgba(255,255,255,0.4);
+  user-select: none;
+}
+.dock-avatar-ring {
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 2px solid var(--accent-gold-bright);
+  opacity: 0.85;
+  animation: p24-ring-spin 3.6s linear infinite;
+  pointer-events: none;
+}
+@keyframes p24-ring-spin {
+  to { transform: rotate(360deg); }
+}
+
+.dock-card-ident {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.dock-name {
+  font-family: "Inter", sans-serif;
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dock-card-tags {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.dock-card-tags .tag {
+  font-family: "Cinzel", Georgia, serif;
+  font-weight: 700;
+  font-size: 9px;
+  letter-spacing: 0.16em;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(212, 175, 55, 0.12);
+  color: var(--accent-gold-bright);
+  text-transform: uppercase;
+}
+.dock-card-tags .tag-host {
+  background: rgba(212,175,55,0.18);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+}
+.dock-card-tags .tag-host > svg { color: var(--accent-gold-bright); }
+.dock-card-tags .tag-off {
+  background: rgba(120, 130, 150, 0.18);
+  color: #8a9ab0;
+}
+.dock-card-tags .tag-you {
+  background: rgba(127, 224, 164, 0.18);
+  color: #7be0a4;
+}
+
+.dock-card-turn-badge {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: linear-gradient(160deg, #f4d465, #c9961c);
+  color: #2a1a05;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 12px rgba(244, 212, 101, 0.55), inset 0 -1px 0 rgba(0,0,0,0.25);
+}
+
+.dock-money {
+  margin: 8px 0 4px !important;
+}
+.dock-money .money-inline {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 19px !important;
+  font-weight: 700;
+  color: var(--accent-gold-bright);
+  letter-spacing: 0.02em;
+}
+
+.dock-bot {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.dock-state-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: "Inter", sans-serif;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: rgba(0,0,0,0.32);
+  border: 1px solid rgba(255,255,255,0.06);
+  border-radius: 999px;
+  padding: 2px 8px 2px 6px;
+  max-width: 100%;
+}
+.dock-state-chip > svg { color: var(--accent-gold); flex: 0 0 auto; }
+.dock-state-chip > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 130px;
+}
+.dock-state-chip.dock-state-jail {
+  background: rgba(231, 76, 60, 0.16);
+  border-color: rgba(231, 76, 60, 0.32);
+  color: #ffb7ae;
+}
+.dock-state-chip.dock-state-jail > svg { color: #ffb7ae; }
+
+/* Properties pill on the bottom of each card. */
+.dock-card-props,
+.dock-card-self-summary {
+  margin-top: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  background: rgba(0,0,0,0.28);
+  border: 1px solid rgba(255,255,255,0.06);
+  border-radius: 10px;
+  padding: 6px 10px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background 160ms, border-color 160ms;
+}
+.dock-card-props:hover {
+  background: rgba(0,0,0,0.38);
+  border-color: rgba(212, 175, 55, 0.35);
+}
+.dock-card-props .pcard-stat-icon,
+.dock-card-self-summary .pcard-stat-icon { color: var(--accent-gold); display: inline-flex; }
+.dock-card-props .pcard-stat-label,
+.dock-card-self-summary .pcard-stat-label {
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.dock-card-props .pcard-stat-value,
+.dock-card-self-summary .pcard-stat-value {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-right: auto;
+}
+.dock-card-props .pcard-jf-tag,
+.dock-card-self-summary .pcard-jf-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(127, 224, 164, 0.14);
+  color: #7be0a4;
+  font-size: 10px;
+  font-weight: 600;
+}
+.dock-card-props .pcard-jf-tag > svg,
+.dock-card-self-summary .pcard-jf-tag > svg { color: #7be0a4; }
+.dock-card-props .caret { color: var(--text-muted); display: inline-flex; }
+
+.dock-prop-list {
+  margin-top: 6px;
+  background: rgba(0,0,0,0.25);
+  border-radius: 10px;
+  padding: 6px 8px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.dock-prop-list .pcard-prop-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.dock-prop-list .prop-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dock-prop-list .prop-row-mflag { color: var(--accent-warning); display: inline-flex; }
+.pcard-prop-jf {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  margin-bottom: 4px;
+  background: rgba(127, 224, 164, 0.10);
+  border-radius: 6px;
+  color: #b6f0cc;
+  font-size: 11px;
+}
+.pcard-prop-jf > svg { color: #7be0a4; }
+
+/* Compact dock — squish each card down to avatar + money pill. */
+.player-dock-compact .pcard.dock-card {
+  width: var(--dock-card-w-compact);
+  min-width: var(--dock-card-w-compact) !important;
+  padding: 8px 10px !important;
+}
+.player-dock-compact .dock-name { font-size: 12px; }
+.player-dock-compact .dock-card-tags { display: none; }
+.player-dock-compact .dock-money .money-inline { font-size: 16px !important; }
+.player-dock-compact .dock-bot,
+.player-dock-compact .dock-card-props,
+.player-dock-compact .dock-card-self-summary,
+.player-dock-compact .dock-card-turn-badge {
+  display: none;
+}
+.player-dock-compact .pcard.dock-card.pcard-active { transform: translateY(-6px) scale(1.05); }
+
+/* ---------------------------------------------------------------------------
+ * HUD compact toggle — sits with the other corner pills.
+ * ------------------------------------------------------------------------- */
+.hud-compact-toggle {
+  position: fixed;
+  bottom: 16px;
+  right: 232px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--surface-glass);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(212, 175, 55, 0.25);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: var(--accent-gold-bright);
+  z-index: 90;
+  transition: transform var(--t-base), border-color var(--t-base), color var(--t-base);
+}
+.hud-compact-toggle:hover { transform: scale(1.08); border-color: var(--accent-gold); }
+.hud-compact-toggle.compact { color: var(--accent-gold); }
+
+/* ---------------------------------------------------------------------------
+ * Action bar — Phase 24 glass v2.
+ * ------------------------------------------------------------------------- */
+.action-bar.action-bar-v2 {
+  background: linear-gradient(180deg,
+    rgba(10, 18, 32, 0.45),
+    rgba(10, 18, 32, 0.85)) !important;
+  border-top: 1px solid rgba(212, 175, 55, 0.25) !important;
+  backdrop-filter: blur(var(--glass-blur-v2)) saturate(var(--glass-saturate-v2)) !important;
+  -webkit-backdrop-filter: blur(var(--glass-blur-v2)) saturate(var(--glass-saturate-v2)) !important;
+  box-shadow:
+    0 -16px 32px rgba(0, 0, 0, 0.4),
+    var(--glass-rim);
+}
+.action-bar.action-bar-v2::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg,
+    var(--hud-tint-edge) 0%,
+    transparent 50%,
+    var(--hud-tint) 100%);
+  mix-blend-mode: screen;
+  opacity: 0.6;
+  pointer-events: none;
+  transition: background 1.6s linear;
+}
+
+.action-bar-v2 .action-trade-btn {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 8px;
+}
+.action-bar-v2 .action-trade-btn .trade-badge {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--accent-warning);
+  box-shadow: 0 0 10px var(--accent-warning);
+  display: inline-block;
+}
+.action-bar-v2 .dice-doubles {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.action-bar-v2 .jf-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ---------------------------------------------------------------------------
+ * Property-row hierarchy pass.
+ *   - Build  = primary (gold gradient, dominant)
+ *   - Sell   = secondary (outline gold)
+ *   - Mortgage = tertiary (muted, lower contrast, smaller)
+ * ------------------------------------------------------------------------- */
+.prop-row-buttons-v2 {
+  display: flex !important;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.btn-mini.btn-mini-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  border-radius: 8px;
+  border: 1px solid rgba(255,255,255,0.25) !important;
+  color: var(--text-inverse) !important;
+  background:
+    linear-gradient(180deg, var(--accent-gold-bright) 0%,
+                            var(--accent-gold)        50%,
+                            var(--accent-gold-dark)   100%) !important;
+  box-shadow:
+    0 1px 0 rgba(255,255,255,0.4) inset,
+    0 -2px 0 rgba(0,0,0,0.18) inset,
+    0 4px 14px rgba(212,175,55,0.25),
+    0 2px 6px rgba(0,0,0,0.35);
+  cursor: pointer;
+  transition: transform var(--t-fast), filter var(--t-base), box-shadow var(--t-base);
+  flex: 1 1 auto;
+  justify-content: center;
+}
+.btn-mini.btn-mini-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.07);
+  box-shadow:
+    0 1px 0 rgba(255,255,255,0.4) inset,
+    0 -2px 0 rgba(0,0,0,0.18) inset,
+    0 6px 18px rgba(212,175,55,0.45),
+    0 2px 6px rgba(0,0,0,0.35);
+}
+.btn-mini.btn-mini-primary:active:not(:disabled) { transform: translateY(0) scale(0.98); }
+.btn-mini.btn-mini-primary:disabled {
+  filter: grayscale(0.5) brightness(0.55);
+  cursor: not-allowed;
+  opacity: 1;
+}
+.btn-mini.btn-mini-primary > .money-inline { font-weight: 700; }
+.btn-mini.btn-mini-primary > .money-inline > svg { color: rgba(0,0,0,0.7); }
+
+.btn-mini.btn-mini-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: 8px;
+  border: 1px solid rgba(212, 175, 55, 0.45) !important;
+  background: rgba(212, 175, 55, 0.08);
+  color: var(--accent-gold-bright);
+  cursor: pointer;
+  transition: background var(--t-fast), border-color var(--t-fast), transform var(--t-fast);
+}
+.btn-mini.btn-mini-secondary:hover:not(:disabled) {
+  background: rgba(212, 175, 55, 0.16);
+  border-color: var(--accent-gold) !important;
+}
+.btn-mini.btn-mini-secondary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-mini.btn-mini-tertiary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  font-size: 11px;
+  font-weight: 500;
+  border-radius: 8px;
+  border: 1px solid rgba(255,255,255,0.06) !important;
+  background: rgba(0,0,0,0.22);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background var(--t-fast), color var(--t-fast);
+}
+.btn-mini.btn-mini-tertiary:hover:not(:disabled) {
+  color: var(--text-secondary);
+  background: rgba(0,0,0,0.36);
+}
+.btn-mini.btn-mini-tertiary:disabled { opacity: 0.4; cursor: not-allowed; }
+.btn-mini.btn-mini-tertiary .money-inline > svg { color: var(--text-muted); }
+
+/* My Properties rail — glass v2. */
+.my-props-rail.glass-v2 {
+  background: var(--glass-bg-v2-strong) !important;
+  border-radius: 16px 0 0 16px !important;
+}
+.my-props-rail .my-props-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+}
+.my-props-rail .my-props-toggle-caret { color: var(--accent-gold); display: inline-flex; }
+.my-props-rail .my-props-count {
+  margin-left: auto;
+  background: rgba(212, 175, 55, 0.15);
+  color: var(--accent-gold-bright);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  border-radius: 6px;
+  padding: 1px 7px;
+  font-size: 11px;
+}
+
+/* Stats rail — glass v2. */
+.stats-rail.glass-v2 {
+  background: var(--glass-bg-v2-strong) !important;
+  border-radius: 0 16px 16px 0 !important;
+}
+.stats-rail .stats-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.stats-rail .stats-value .money-inline { color: var(--accent-gold-bright); }
+.stats-rail .stats-value .money-inline > svg { color: var(--accent-gold); }
+
+/* Chat panel — glass v2. */
+.chat-panel.glass-v2 .chat-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.chat-panel.glass-v2 .chat-title > svg { color: var(--accent-gold); }
+.chat-panel .chat-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Buy modal — glass v2 chrome, bigger gold price block. */
+.buy-modal.glass-v2 {
+  background: var(--glass-bg-v2-strong) !important;
+}
+.buy-modal-price .money-inline {
+  font-family: "Cinzel", Georgia, serif;
+  font-size: 38px !important;
+  font-weight: 700;
+  color: var(--accent-gold-bright);
+  text-shadow: 0 2px 8px rgba(0,0,0,0.55), 0 0 18px rgba(212,175,55,0.25);
+}
+.buy-modal-price .money-inline > svg { color: var(--accent-gold-bright); }
+.buy-modal-cash .money-inline { color: var(--text-primary); font-weight: 600; }
+.buy-modal-warn { display: inline-flex; align-items: center; gap: 6px; }
+.buy-modal-warn > svg { color: var(--accent-warning); }
+.buy-modal-buttons .btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: center;
+}
+
+/* Trade modal — glass v2. */
+.trade-v2-modal.glass-v2 {
+  background: var(--glass-bg-v2-strong) !important;
+}
+.trade-v2-header h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.trade-v2-header h2 > svg { color: var(--accent-gold); }
+.trade-v2-arrows {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-gold-bright);
+  opacity: 0.85;
+}
+.trade-v2-back {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 6px;
+}
+.trade-v2-partner-arrow > svg { color: var(--accent-gold); }
+.trade-v2-jf-btn {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 6px;
+}
+.trade-v2-jf-btn > svg { color: var(--accent-gold); }
+.trade-v2-jf-btn.on > svg:last-child { color: #7be0a4; }
+.trade-v2-reason {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent-warning);
+}
+.trade-v2-send {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+/* Incoming trade — glass v2 buttons. */
+.trade-v2-incoming.glass-v2 {
+  background: var(--glass-bg-v2-strong) !important;
+}
+.trade-v2-incoming-buttons button {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.incoming-bundle {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.incoming-sep { color: var(--text-muted); margin: 0 2px; }
+.incoming-jf-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(127, 224, 164, 0.14);
+  color: #b6f0cc;
+  font-size: 11px;
+}
+.incoming-jf-tag > svg { color: #7be0a4; }
+
+/* Pending payment modal — header is now icon + Money. */
+.payment-modal-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.payment-modal-header > svg { color: var(--accent-warning); }
+
+/* Game-over scoreboard — Phase 24 trim. */
+.gameover-card.glass-v2 {
+  background: var(--glass-bg-v2-strong) !important;
+}
+.gameover-band {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.scoreboard td > svg { vertical-align: middle; margin-left: 4px; color: var(--accent-gold-bright); }
+
+/* Mini-card check overlay (trade prop selected). */
+.pmini-card .pmini-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: rgba(127, 224, 164, 0.85);
+  color: #0c2014;
+}
+.pmini-card .pmini-check > svg { color: #0c2014; }
+
+/* Property prop-meta — keep mini-card layout aligned with new icons. */
+.pmini-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.pmini-meta > svg { flex: 0 0 auto; color: var(--text-muted); }
+
+/* Money-slider label inline icon. */
+.money-slider-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.money-slider-label > svg { color: var(--accent-gold); }
+.money-slider-cap { display: inline-flex; align-items: center; gap: 4px; }
+.money-slider-cap > .money-inline > svg { color: var(--accent-gold); }
+
+/* Event log — glass v2 frame. */
+.event-log.glass-v2 {
+  background: var(--glass-bg-v2) !important;
+}
+
+/* Outgoing trade indicator + other-deciding indicator — glass v2. */
+.trade-outgoing-indicator.glass-v2,
+.other-deciding.glass-v2 {
+  background: var(--glass-bg-v2) !important;
+}
+
+/* Achievement toasts — glass v2. */
+.achievement-toast.glass-v2 {
+  background: var(--glass-bg-v2-strong) !important;
+}
+
+/* --- Pulse style refinements: make Money sit nicely in pcard-pulse. --- */
+.pcard-pulse .money-inline { gap: 3px; }
+.pcard-pulse .money-inline > svg { color: currentColor; }

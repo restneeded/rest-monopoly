@@ -514,6 +514,7 @@ function tryDeductOrPend(
   amount: number,
   creditor: string | "bank",
   reason: string,
+  room?: Room,
 ): boolean {
   if (amount <= 0) return true;
   if (debtor.money >= amount) {
@@ -521,10 +522,18 @@ function tryDeductOrPend(
     if (creditor !== "bank") {
       const c = gs.players.find((p) => p.socketId === creditor);
       if (c) c.money += amount;
+      // Phase 24: track money flow for both sides (Earned was missing for
+      // rent receipts before — see settle handler below for the deferred path).
+      if (room) {
+        trackMoneyDelta(room, debtor.socketId, -amount);
+        if (c) trackMoneyDelta(room, c.socketId, amount);
+      }
+    } else if (room) {
+      trackMoneyDelta(room, debtor.socketId, -amount);
     }
     return true;
   }
-  // Insufficient — pend.
+  // Insufficient — pend. Money flow tracking deferred until settle/bankrupt.
   gs.pendingPayment = {
     amount,
     creditor,
@@ -956,7 +965,7 @@ function beginCardDraw(gs: GameState, deck: DeckId) {
  * false if waiting on something (animating-move for follow-up movement, or
  * awaiting-buy-decision after a card-driven landing on an unowned property).
  */
-function applyCurrentCardEffect(gs: GameState): boolean {
+function applyCurrentCardEffect(gs: GameState, room?: Room): boolean {
   const drawn = gs.lastCardDrawn;
   if (!drawn) return true; // safety
   const card = getDeck(drawn.deck)[drawn.cardId];
@@ -970,7 +979,7 @@ function applyCurrentCardEffect(gs: GameState): boolean {
 
   switch (effect.kind) {
     case "pay-bank": {
-      if (tryDeductOrPend(gs, player, effect.amount, "bank", `card: pay $${effect.amount}`)) {
+      if (tryDeductOrPend(gs, player, effect.amount, "bank", `card: pay $${effect.amount}`, room)) {
         events.push(`${player.name} paid $${effect.amount} to the bank`);
       } else {
         events.push(`${player.name} owes $${effect.amount} to the bank — needs to settle`);
@@ -981,6 +990,7 @@ function applyCurrentCardEffect(gs: GameState): boolean {
     }
     case "receive-bank": {
       player.money += effect.amount;
+      if (room) trackMoneyDelta(room, player.socketId, effect.amount);
       events.push(`${player.name} received $${effect.amount} from the bank`);
       break;
     }
@@ -994,9 +1004,11 @@ function applyCurrentCardEffect(gs: GameState): boolean {
         if (other.socketId === player.socketId) continue;
         if (other.disconnected || other.bankrupt) continue;
         other.money += effect.amount;
+        if (room) trackMoneyDelta(room, other.socketId, effect.amount);
         total += effect.amount;
       }
       player.money -= total;
+      if (room && total > 0) trackMoneyDelta(room, player.socketId, -total);
       events.push(`${player.name} paid $${effect.amount} to each player ($${total} total)`);
       if (player.money < 0) {
         const deficit = -player.money;
@@ -1020,9 +1032,11 @@ function applyCurrentCardEffect(gs: GameState): boolean {
         if (other.socketId === player.socketId) continue;
         if (other.disconnected || other.bankrupt) continue;
         other.money -= effect.amount;
+        if (room) trackMoneyDelta(room, other.socketId, -effect.amount);
         total += effect.amount;
       }
       player.money += total;
+      if (room && total > 0) trackMoneyDelta(room, player.socketId, total);
       events.push(`${player.name} collected $${effect.amount} from each player ($${total} total)`);
       break;
     }
@@ -1040,7 +1054,7 @@ function applyCurrentCardEffect(gs: GameState): boolean {
       }
       const owed = houses * effect.perHouse + hotels * effect.perHotel;
       if (owed > 0) {
-        if (tryDeductOrPend(gs, player, owed, "bank", `card: repairs ($${owed})`)) {
+        if (tryDeductOrPend(gs, player, owed, "bank", `card: repairs ($${owed})`, room)) {
           events.push(`${player.name} paid $${owed} for repairs (${houses} houses, ${hotels} hotels)`);
         } else {
           events.push(`${player.name} owes $${owed} repairs — needs to settle`);
@@ -1186,7 +1200,7 @@ function willPassGo(oldPos: number, newPos: number): boolean {
  *   - turnPhase==='awaiting-buy-decision' (game:buy / game:skip-buy), or
  *   - turnPhase==='showing-card' (game:card-acked).
  */
-function resolveLanding(gs: GameState): boolean {
+function resolveLanding(gs: GameState, room?: Room): boolean {
   const player = gs.players[gs.currentTurnIdx];
   const tileIdx = player.position;
   const tile = TILES[tileIdx];
@@ -1233,7 +1247,7 @@ function resolveLanding(gs: GameState): boolean {
     if (ownerP && rent > 0) {
       const tag = ovr ? " (card)" : "";
       const reason = `rent on ${tile.name}${tag}`;
-      if (tryDeductOrPend(gs, player, rent, ownerP.socketId, reason)) {
+      if (tryDeductOrPend(gs, player, rent, ownerP.socketId, reason, room)) {
         events.push(`${player.name} paid $${rent} rent to ${ownerP.name}${tag}`);
         return true;
       }
@@ -1246,14 +1260,14 @@ function resolveLanding(gs: GameState): boolean {
   // Tax tiles
   if (tile.kind === "tax") {
     if (tileIdx === 4) {
-      if (tryDeductOrPend(gs, player, INCOME_TAX, "bank", "Income Tax")) {
+      if (tryDeductOrPend(gs, player, INCOME_TAX, "bank", "Income Tax", room)) {
         events.push(`${player.name} paid $${INCOME_TAX} Income Tax`);
         return true;
       }
       events.push(`${player.name} owes $${INCOME_TAX} Income Tax — needs to settle`);
       return false;
     } else if (tileIdx === 38) {
-      if (tryDeductOrPend(gs, player, LUXURY_TAX, "bank", "Luxury Tax")) {
+      if (tryDeductOrPend(gs, player, LUXURY_TAX, "bank", "Luxury Tax", room)) {
         events.push(`${player.name} paid $${LUXURY_TAX} Luxury Tax`);
         return true;
       }
@@ -1597,7 +1611,7 @@ io.on("connection", (socket: Socket) => {
     if (activeId !== socket.id) return cb({ ok: false, error: "Not your turn" });
     if (gs.turnPhase !== "animating-move") return cb({ ok: false, error: "Not awaiting end-turn" });
 
-    const turnDone = resolveLanding(gs);
+    const turnDone = resolveLanding(gs, room);
     if (turnDone) {
       finalizeTurn(gs);
     }
@@ -1626,7 +1640,7 @@ io.on("connection", (socket: Socket) => {
       return cb({ ok: false, error: "Nothing to ack" });
     }
 
-    const turnDone = applyCurrentCardEffect(gs);
+    const turnDone = applyCurrentCardEffect(gs, room);
     if (turnDone) {
       finalizeTurn(gs);
     }
@@ -2018,9 +2032,14 @@ io.on("connection", (socket: Socket) => {
     }
 
     debtor.money -= pp.amount;
+    trackMoneyDelta(room, debtor.socketId, -pp.amount);
     if (pp.creditor !== "bank") {
       const cred = gs.players.find((p) => p.socketId === pp.creditor);
-      if (cred) cred.money += pp.amount;
+      if (cred) {
+        cred.money += pp.amount;
+        // Phase 24: rent receipts now flow into the stats panel's Earned.
+        trackMoneyDelta(room, cred.socketId, pp.amount);
+      }
     }
     const credName = pp.creditor === "bank"
       ? "the bank"
@@ -2202,7 +2221,7 @@ io.on("connection", (socket: Socket) => {
       };
       gs.lastRoll = [0, 0];
       gs.turnPhase = "animating-move";
-      const turnDone = resolveLanding(gs);
+      const turnDone = resolveLanding(gs, room);
       if (turnDone) finalizeTurn(gs);
       cb({ ok: true });
       broadcastRoomState(io, code);

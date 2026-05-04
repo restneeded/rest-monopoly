@@ -1,20 +1,27 @@
 // In-game HUD components.
 //
 // Phase 13 redesign:
-//   - PlayerStrip simplified to a horizontal info row at the top (no inline
-//     property controls — those moved to the right-rail MyPropertiesPanel for
-//     self, and a tiny clickable list for other players).
-//   - DicePanel reskinned as a HUGE bottom action bar (Roll vs Waiting vs
-//     Trade-only) so it's always obvious what to do.
-//   - NEW MyPropertiesPanel: collapsible right-rail with color-grouped
-//     property cards + mortgage / build / sell controls.
-//   - NEW SimpleTradeModal: 3-step partner→offer→confirm flow with big
-//     clickable mini-cards, sliders, and a clear send button.
-//   - IncomingTradeModal restyled with bigger "Accept" / "Decline" buttons +
-//     slide-in animation.
-//   - EventLog widened a touch (last 6 events).
-// Server protocol unchanged — `game:propose-trade` / `game:respond-trade`
-// payload shape is identical.
+//   - PlayerStrip simplified to a horizontal info row at the top.
+//   - DicePanel reskinned as a HUGE bottom action bar.
+//   - MyPropertiesPanel collapsible right-rail.
+//   - SimpleTradeModal: 3-step partner→offer→confirm.
+//   - IncomingTradeModal restyled.
+//
+// Phase 24 (this revision):
+//   - PlayerStrip rebuilt as a *dock* — distinct cards, hover/active states,
+//     macOS dock vibe. Active player rises and is haloed in gold; idle cards
+//     sit slightly lower with subtle reflections. New compact-mode collapses
+//     each card to an avatar+money pill (HudPrefs.compact, persisted).
+//   - All HUD iconography is now hand-tuned inline SVG (see Icons.tsx).
+//     NO text glyphs anywhere — no $, no emoji, no triangles, no ⚠/✓/✕.
+//   - Frosted glass v2: deeper blur, layered drop + inset highlight, refractive
+//     tint reactive to the day/night cycle (CSS var --hud-tint sourced from
+//     DayNightCycle's `Time.t` via App.tsx).
+//   - Hierarchy pass: Build is now the primary action on a property row;
+//     Mortgage demoted to secondary muted style. Skip / Decline are tertiary.
+//   - Currency renders via <Money/> — number text + IconCash glyph, no $.
+//
+// Server protocol unchanged.
 
 import { useEffect, useMemo, useState } from "react";
 import type {
@@ -22,6 +29,38 @@ import type {
   PendingTrade, TradeBundle,
 } from "./types";
 import { TILES, COLOR_GROUP_HEX, RAILROAD_HEX, UTILITY_HEX, colorGroupTiles, type ColorGroup } from "./board";
+import {
+  IconCash, IconHotel, IconBuild, IconSellHouse,
+  IconBank, IconBankUnlock, IconJail, IconJailFree, IconCrown, IconTrophy,
+  IconHandshake, IconSwap, IconArrowRight, IconArrowLeft,
+  IconClose, IconCheck, IconCaretRight, IconCaretLeft, IconCaretDown,
+  IconWarn, IconBag, IconPin, IconStar, IconHost, IconDie, IconDice, IconHouseRow,
+} from "./Icons";
+import { HudPrefs, useHudPref } from "./HudPrefs";
+
+// ---------------------------------------------------------------------------
+// <Money /> — numerical money rendering with the IconCash glyph instead of $.
+// ---------------------------------------------------------------------------
+
+interface MoneyProps {
+  value: number;
+  size?: number;
+  className?: string;
+  signed?: boolean;
+  bare?: boolean;
+}
+
+export function Money({ value, size = 13, className = "", signed = false, bare = false }: MoneyProps) {
+  const sign = signed && value > 0 ? "+" : "";
+  const text = sign + Math.abs(value).toLocaleString();
+  if (bare) return <span className={`money-inline ${className}`}>{text}</span>;
+  return (
+    <span className={`money-inline ${className}`}>
+      <IconCash size={size} />
+      <span>{text}</span>
+    </span>
+  );
+}
 
 interface Pulse {
   delta: number;
@@ -30,7 +69,7 @@ interface Pulse {
 }
 
 // ---------------------------------------------------------------------------
-// PlayerStrip — top horizontal row.
+// PlayerStrip — Phase 24 dock.
 // ---------------------------------------------------------------------------
 interface PlayerStripProps {
   players: GamePlayer[];
@@ -44,6 +83,7 @@ interface PlayerStripProps {
 
 export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, ownership, building, moneyPulses }: PlayerStripProps) {
   const [openOwnerId, setOpenOwnerId] = useState<string | null>(null);
+  const [compact] = useHudPref("compact");
 
   const ownedByPlayer: Record<string, number[]> = {};
   for (const [tileIdxStr, ownerId] of Object.entries(ownership)) {
@@ -55,7 +95,7 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
   }
 
   return (
-    <div className="player-strip">
+    <div className={`player-strip player-dock ${compact ? "player-dock-compact" : ""}`}>
       {players.map((p, i) => {
         const isActive = i === currentTurnIdx;
         const isSelf = p.socketId === selfId;
@@ -68,65 +108,109 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
         return (
           <div
             key={p.socketId}
-            className={`pcard pcard-v2 ${isActive ? "pcard-active" : ""} ${p.disconnected ? "pcard-off" : ""} ${p.bankrupt ? "pcard-bankrupt" : ""} ${flashClass}`}
+            className={`pcard pcard-v2 dock-card ${isActive ? "pcard-active" : ""} ${p.disconnected ? "pcard-off" : ""} ${p.bankrupt ? "pcard-bankrupt" : ""} ${flashClass}`}
             data-pulse-key={pulse?.key}
             data-socket-id={p.socketId}
-            style={{ borderTopColor: p.color }}
+            style={{ ["--accent" as string]: p.color, borderTopColor: p.color }}
           >
+            {/* Active-player gold halo */}
+            <span className="dock-card-halo" aria-hidden />
+            {/* Refraction tint layer (picks up day/night via --hud-tint) */}
+            <span className="dock-card-tint" aria-hidden />
+
             {pulse && (
               <span
                 key={pulse.key}
                 className={`pcard-pulse ${pulse.delta > 0 ? "pulse-pos" : "pulse-neg"}`}
               >
-                {pulse.label}
+                <Money value={pulse.delta} size={12} signed />
               </span>
             )}
-            <div className="pcard-row">
-              <span className="dot" style={{ background: p.color }} />
-              <span className="pcard-name">{p.name}</span>
-              {isSelf && <span className="tag">you</span>}
-              {isHost && <span className="tag tag-host">host</span>}
-              {p.disconnected && <span className="tag tag-off">offline</span>}
-              {p.bankrupt && <span className="tag tag-bankrupt">BANKRUPT</span>}
-            </div>
-            <div className="pcard-money">${p.money.toLocaleString()}</div>
-            <div className="pcard-bot">
-              {p.inJail ? (
-                <span className="pcard-jail">In jail · {p.jailTurns}/3</span>
-              ) : p.position === 0 ? (
-                <span className="pcard-tile">On Go</span>
-              ) : (
-                <span className="pcard-tile" title={TILES[p.position]?.name ?? `tile ${p.position}`}>
-                  {(TILES[p.position]?.name ?? `Tile ${p.position}`)}
+
+            <div className="pcard-row dock-card-row">
+              <span className="dot dock-avatar" style={{ background: p.color }}>
+                <span className="dock-avatar-initial">{p.name.slice(0, 1).toUpperCase()}</span>
+                {isActive && (
+                  <span className="dock-avatar-ring" aria-hidden />
+                )}
+              </span>
+              <span className="dock-card-ident">
+                <span className="pcard-name dock-name">{p.name}</span>
+                <span className="dock-card-tags">
+                  {isSelf && <span className="tag tag-you">YOU</span>}
+                  {isHost && (
+                    <span className="tag tag-host" title="Host">
+                      <IconHost size={11} />
+                    </span>
+                  )}
+                  {p.disconnected && <span className="tag tag-off">offline</span>}
+                </span>
+              </span>
+              {isActive && (
+                <span className="dock-card-turn-badge" title="Their turn">
+                  <IconStar size={12} />
                 </span>
               )}
             </div>
+
+            <div className="pcard-money dock-money">
+              <Money value={p.money} size={16} className="dock-money-num" />
+            </div>
+
+            <div className="pcard-bot dock-bot">
+              {p.inJail ? (
+                <span className="pcard-jail dock-state-chip dock-state-jail">
+                  <IconJail size={12} />
+                  <span>{p.jailTurns}/3</span>
+                </span>
+              ) : (
+                <span className="pcard-tile dock-state-chip" title={TILES[p.position]?.name ?? `tile ${p.position}`}>
+                  <IconPin size={12} />
+                  <span>{p.position === 0 ? "Go" : (TILES[p.position]?.name ?? `Tile ${p.position}`)}</span>
+                </span>
+              )}
+            </div>
+
             {/* Self never expands here — uses MyPropertiesPanel rail. */}
             {!isSelf && (
               <button
-                className="pcard-props"
+                className="pcard-props dock-card-props"
                 onClick={() => setOpenOwnerId(open ? null : p.socketId)}
                 title="View their properties"
               >
+                <span className="pcard-stat-icon"><IconBag size={12} /></span>
                 <span className="pcard-stat-label">Properties</span>
                 <strong className="pcard-stat-value">{owned.length}</strong>
-                {jfTotal > 0 && <span className="pcard-jf-tag">{jfTotal}× JF</span>}
-                <span className="caret">{open ? "▾" : "▸"}</span>
+                {jfTotal > 0 && (
+                  <span className="pcard-jf-tag" title={`${jfTotal}× Get-out-of-jail-free`}>
+                    <IconJailFree size={11} />
+                    <span>{jfTotal}</span>
+                  </span>
+                )}
+                <span className="caret">{open ? <IconCaretDown size={12} /> : <IconCaretRight size={12} />}</span>
               </button>
             )}
             {isSelf && (
-              <div className="pcard-self-summary">
+              <div className="pcard-self-summary dock-card-self-summary">
+                <span className="pcard-stat-icon"><IconBag size={12} /></span>
                 <span className="pcard-stat-label">Properties</span>
                 <strong className="pcard-stat-value">{owned.length}</strong>
-                {jfTotal > 0 && <span className="pcard-jf-tag">{jfTotal}× JF</span>}
+                {jfTotal > 0 && (
+                  <span className="pcard-jf-tag" title={`${jfTotal}× Get-out-of-jail-free`}>
+                    <IconJailFree size={11} />
+                    <span>{jfTotal}</span>
+                  </span>
+                )}
               </div>
             )}
             {!isSelf && open && (
-              <div className="pcard-prop-list">
+              <div className="pcard-prop-list dock-prop-list">
                 {jfTotal > 0 && (
                   <div className="pcard-prop-jf">
-                    🎴 Jail-free: <strong>{jfTotal}</strong>
-                    {" "}({p.jailFreeCards.chance} Ch, {p.jailFreeCards.cc} CC)
+                    <IconJailFree size={13} />
+                    <span>Jail-free: <strong>{jfTotal}</strong>{" "}
+                      ({p.jailFreeCards.chance} Ch, {p.jailFreeCards.cc} CC)
+                    </span>
                   </div>
                 )}
                 {owned.length > 0 ? owned.map((idx) => {
@@ -137,12 +221,17 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
                     : t.kind === "utility" ? UTILITY_HEX
                     : "#888";
                   const b = building[idx];
-                  const housesIcon = b && b.houses === 5 ? " 🏨" : b && b.houses > 0 ? " " + "🏠".repeat(b.houses) : "";
-                  const mort = b?.mortgaged ? " (M)" : "";
                   return (
                     <div key={idx} className="pcard-prop-row">
                       <span className="prop-dot" style={{ background: dotColor }} />
-                      <span className="prop-name">{t.name}{housesIcon}{mort}</span>
+                      <span className="prop-name">{t.name}</span>
+                      {b && b.houses === 5 ? <IconHotel size={12} /> :
+                        (b && b.houses > 0 ? <IconHouseRow count={b.houses} size={11} /> : null)}
+                      {b?.mortgaged && (
+                        <span className="prop-row-mflag" title="Mortgaged">
+                          <IconBank size={12} />
+                        </span>
+                      )}
                     </div>
                   );
                 }) : <div className="pcard-prop-empty">— no properties yet —</div>}
@@ -170,7 +259,12 @@ interface MyPropertiesPanelProps {
 }
 
 export function MyPropertiesPanel({ selfId, myMoney, ownership, building, onBuildHouse, onSellHouse, onMortgage, onUnmortgage }: MyPropertiesPanelProps) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpenInternal] = useState<boolean>(HudPrefs.propsOpen.value);
+  useEffect(() => HudPrefs.propsOpen.subscribe(setOpenInternal), []);
+  const setOpen = (v: boolean | ((o: boolean) => boolean)) => {
+    if (typeof v === "function") HudPrefs.propsOpen.set((v as (o: boolean) => boolean)(open));
+    else HudPrefs.propsOpen.set(v);
+  };
 
   const owned = useMemo(() => {
     const o: number[] = [];
@@ -182,9 +276,11 @@ export function MyPropertiesPanel({ selfId, myMoney, ownership, building, onBuil
   }, [ownership, selfId]);
 
   return (
-    <div className={`my-props-rail ${open ? "" : "my-props-rail-closed"}`}>
-      <button className="my-props-toggle" onClick={() => setOpen((o) => !o)}>
-        {open ? "▸" : "◂"} My Properties <span className="my-props-count">{owned.length}</span>
+    <div className={`my-props-rail glass-v2 ${open ? "" : "my-props-rail-closed"}`}>
+      <button className="my-props-toggle" onClick={() => setOpen((o: boolean) => !o)}>
+        <span className="my-props-toggle-caret">{open ? <IconCaretRight size={14} /> : <IconCaretLeft size={14} />}</span>
+        <span><IconBag size={14} /> My Properties</span>
+        <span className="my-props-count">{owned.length}</span>
       </button>
       {open && (
         <div className="my-props-body">
@@ -260,16 +356,12 @@ function PropertyControls({ owned, myMoney, ownership, building, onBuildHouse, o
       : groupHasMortgaged ? "Sell mortgages first"
       : b.houses >= 5 ? "Already a hotel"
       : b.houses > minOther ? "Build evenly"
-      : myMoney < houseCost ? `Need $${houseCost}`
-      : `+ House $${houseCost}`;
+      : myMoney < houseCost ? `Need ${houseCost}`
+      : `+ House ${houseCost}`;
 
     const canSell = b.houses >= 1 && b.houses >= maxOther;
-    const sellTip = b.houses < 1 ? "No houses" : b.houses < maxOther ? "Sell evenly" : `Sell +$${Math.floor(houseCost / 2)}`;
+    const sellTip = b.houses < 1 ? "No houses" : b.houses < maxOther ? "Sell evenly" : `Sell +${Math.floor(houseCost / 2)}`;
 
-    const houseIcon =
-      b.houses === 5 ? "🏨" :
-      b.houses > 0 ? "🏠".repeat(b.houses) :
-      "";
     const dotColor = COLOR_GROUP_HEX[t.group];
     const groupHasHouses = groupTilesIdxs.some((i) => (building[i]?.houses ?? 0) > 0);
     const canMortgage = !b.mortgaged && !groupHasHouses;
@@ -282,15 +374,49 @@ function PropertyControls({ owned, myMoney, ownership, building, onBuildHouse, o
         <div className="prop-row-top">
           <span className="prop-dot" style={{ background: dotColor }} />
           <span className="prop-name">{t.name}</span>
-          <span className="prop-houses">{houseIcon}</span>
+          <span className="prop-houses">
+            {b.houses === 5 ? <IconHotel size={14} /> : (b.houses > 0 ? <IconHouseRow count={b.houses} size={12} /> : null)}
+          </span>
         </div>
-        <div className="prop-row-buttons">
-          <button className="btn-mini btn-build" disabled={!canBuild} title={buildTip} onClick={() => onBuildHouse(idx)}>+🏠 ${houseCost}</button>
-          <button className="btn-mini btn-sell" disabled={!canSell} title={sellTip} onClick={() => onSellHouse(idx)}>−🏠</button>
+        {/* Phase 24 hierarchy: BUILD primary (gold), SELL secondary, MORTGAGE tertiary muted. */}
+        <div className="prop-row-buttons prop-row-buttons-v2">
+          <button
+            className="btn-mini btn-build btn-mini-primary"
+            disabled={!canBuild}
+            title={buildTip}
+            onClick={() => onBuildHouse(idx)}
+          >
+            <IconBuild size={14} />
+            <Money value={houseCost} size={12} bare />
+          </button>
+          <button
+            className="btn-mini btn-sell btn-mini-secondary"
+            disabled={!canSell}
+            title={sellTip}
+            onClick={() => onSellHouse(idx)}
+          >
+            <IconSellHouse size={14} />
+          </button>
           {b.mortgaged ? (
-            <button className="btn-mini btn-unmortgage" disabled={!canUnmortgage} title={canUnmortgage ? `Unmortgage $${unmortgageCost}` : `Need $${unmortgageCost}`} onClick={() => onUnmortgage(idx)}>Unmortgage ${unmortgageCost}</button>
+            <button
+              className="btn-mini btn-unmortgage btn-mini-secondary"
+              disabled={!canUnmortgage}
+              title={canUnmortgage ? `Unmortgage ${unmortgageCost}` : `Need ${unmortgageCost}`}
+              onClick={() => onUnmortgage(idx)}
+            >
+              <IconBankUnlock size={14} />
+              <Money value={unmortgageCost} size={11} bare />
+            </button>
           ) : (
-            <button className="btn-mini btn-mortgage" disabled={!canMortgage} title={!canMortgage ? "Sell houses first" : `Mortgage +$${mortgageVal}`} onClick={() => onMortgage(idx)}>Mortgage +${mortgageVal}</button>
+            <button
+              className="btn-mini btn-mortgage btn-mini-tertiary"
+              disabled={!canMortgage}
+              title={!canMortgage ? "Sell houses first" : `Mortgage +${mortgageVal}`}
+              onClick={() => onMortgage(idx)}
+            >
+              <IconBank size={13} />
+              <Money value={mortgageVal} size={11} bare signed />
+            </button>
           )}
         </div>
       </div>
@@ -310,11 +436,26 @@ function PropertyControls({ owned, myMoney, ownership, building, onBuildHouse, o
           <span className="prop-dot" style={{ background: dotColor }} />
           <span className="prop-name">{t.name}</span>
         </div>
-        <div className="prop-row-buttons">
+        <div className="prop-row-buttons prop-row-buttons-v2">
           {b.mortgaged ? (
-            <button className="btn-mini btn-unmortgage" disabled={!canUnmortgage} title={canUnmortgage ? `Unmortgage $${unmortgageCost}` : `Need $${unmortgageCost}`} onClick={() => onUnmortgage(idx)}>Unmortgage ${unmortgageCost}</button>
+            <button
+              className="btn-mini btn-unmortgage btn-mini-secondary"
+              disabled={!canUnmortgage}
+              title={canUnmortgage ? `Unmortgage ${unmortgageCost}` : `Need ${unmortgageCost}`}
+              onClick={() => onUnmortgage(idx)}
+            >
+              <IconBankUnlock size={14} />
+              <Money value={unmortgageCost} size={11} bare />
+            </button>
           ) : (
-            <button className="btn-mini btn-mortgage" onClick={() => onMortgage(idx)} title={`Mortgage +$${mortgageVal}`}>Mortgage +${mortgageVal}</button>
+            <button
+              className="btn-mini btn-mortgage btn-mini-tertiary"
+              onClick={() => onMortgage(idx)}
+              title={`Mortgage +${mortgageVal}`}
+            >
+              <IconBank size={13} />
+              <Money value={mortgageVal} size={11} bare signed />
+            </button>
           )}
         </div>
       </div>
@@ -369,17 +510,20 @@ export function DicePanel({ gameState, selfId, onRoll, rolling, onUseJailFree, o
   const jfCC = me?.jailFreeCards?.cc ?? 0;
 
   return (
-    <div className="action-bar">
+    <div className="action-bar action-bar-v2 glass-v2">
       <div className="action-bar-left">
         {gameState.lastRoll && d1 != null && d2 != null && (
           <div className="action-bar-roll">
             <span className="dice-eq">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <rect x="3" y="3" width="18" height="18" rx="3"/>
-              </svg>
+              <IconDie size={14} />
               {d1} + {d2} = <strong>{d1 + d2}</strong>
             </span>
-            {gameState.lastMove?.isDoubles && <span className="dice-doubles">DOUBLES!</span>}
+            {gameState.lastMove?.isDoubles && (
+              <span className="dice-doubles">
+                <IconDice size={14} />
+                <span>DOUBLES!</span>
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -388,12 +532,14 @@ export function DicePanel({ gameState, selfId, onRoll, rolling, onUseJailFree, o
           <div className="jail-free-row">
             {jfChance > 0 && (
               <button className="btn btn-secondary jf-btn" onClick={() => onUseJailFree("chance")}>
-                Jail-Free (Ch · {jfChance})
+                <IconJailFree size={14} />
+                <span>Jail-Free · Chance ({jfChance})</span>
               </button>
             )}
             {jfCC > 0 && (
               <button className="btn btn-secondary jf-btn" onClick={() => onUseJailFree("cc")}>
-                Jail-Free (CC · {jfCC})
+                <IconJailFree size={14} />
+                <span>Jail-Free · CC ({jfCC})</span>
               </button>
             )}
           </div>
@@ -407,14 +553,7 @@ export function DicePanel({ gameState, selfId, onRoll, rolling, onUseJailFree, o
           >
             {rolling ? "Rolling…" : gameState.turnPhase === "awaiting-roll" ? (
               <>
-                <svg className="icon-dice" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="3" y="3" width="18" height="18" rx="3"/>
-                  <circle cx="8.5" cy="8.5" r="1.4" fill="currentColor" stroke="none"/>
-                  <circle cx="15.5" cy="8.5" r="1.4" fill="currentColor" stroke="none"/>
-                  <circle cx="8.5" cy="15.5" r="1.4" fill="currentColor" stroke="none"/>
-                  <circle cx="15.5" cy="15.5" r="1.4" fill="currentColor" stroke="none"/>
-                  <circle cx="12"  cy="12"  r="1.4" fill="currentColor" stroke="none"/>
-                </svg>
+                <IconDie size={22} />
                 <span>Roll Dice</span>
               </>
             ) : "Animating…"}
@@ -433,10 +572,9 @@ export function DicePanel({ gameState, selfId, onRoll, rolling, onUseJailFree, o
           disabled={!tradeEnabled}
           title="Propose a trade"
         >
-          <svg className="icon-trade" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
-            <path d="M3 8h11l-3-3M21 16H10l3 3"/>
-          </svg>
-          Trade {hasIncomingTrade && <span className="trade-badge">!</span>}
+          <IconHandshake size={18} />
+          <span>Trade</span>
+          {hasIncomingTrade && <span className="trade-badge" aria-label="incoming trade" />}
         </button>
       </div>
     </div>
@@ -453,7 +591,7 @@ interface EventLogProps {
 export function EventLog({ events }: EventLogProps) {
   if (!events.length) return null;
   return (
-    <div className="event-log">
+    <div className="event-log glass-v2">
       {events.slice(-6).map((e, i, arr) => (
         <div key={i} className="event-row" style={{ opacity: 0.4 + (0.6 * (i + 1)) / arr.length }}>{e}</div>
       ))}
@@ -496,41 +634,40 @@ export function BuyModal({ tileIdx, price, myMoney, onBuy, onSkip }: BuyModalPro
       } as React.CSSProperties
     : { background: bandColor, ["--band-color" as string]: bandColor } as React.CSSProperties;
 
-  // Phase 15: structured rent rows instead of one long overflow-prone string.
-  // Clean tabulated layout — base / monopoly / each house / hotel.
-  type Row = { label: string; value: string };
+  type Row = { label: string; value: number; suffix?: string };
   const rentRows: Row[] = [];
   if (tile.kind === "property") {
-    rentRows.push({ label: "Base rent", value: `$${base}` });
-    rentRows.push({ label: "With monopoly", value: `$${mono}` });
+    rentRows.push({ label: "Base rent", value: base });
+    rentRows.push({ label: "With monopoly", value: mono });
     if (tile.houseRents) {
       const hr = tile.houseRents;
-      rentRows.push({ label: "1 House", value: `$${hr[0]}` });
-      rentRows.push({ label: "2 Houses", value: `$${hr[1]}` });
-      rentRows.push({ label: "3 Houses", value: `$${hr[2]}` });
-      rentRows.push({ label: "4 Houses", value: `$${hr[3]}` });
-      rentRows.push({ label: "Hotel", value: `$${hr[4]}` });
+      rentRows.push({ label: "1 House", value: hr[0] });
+      rentRows.push({ label: "2 Houses", value: hr[1] });
+      rentRows.push({ label: "3 Houses", value: hr[2] });
+      rentRows.push({ label: "4 Houses", value: hr[3] });
+      rentRows.push({ label: "Hotel", value: hr[4] });
     }
-    if (tile.houseCost != null) rentRows.push({ label: "House cost", value: `$${tile.houseCost}` });
+    if (tile.houseCost != null) rentRows.push({ label: "House cost", value: tile.houseCost });
   } else if (tile.kind === "railroad") {
-    rentRows.push({ label: "Rent (1 RR)", value: "$25" });
-    rentRows.push({ label: "2 RRs", value: "$50" });
-    rentRows.push({ label: "3 RRs", value: "$100" });
-    rentRows.push({ label: "4 RRs", value: "$200" });
+    rentRows.push({ label: "Rent (1 RR)", value: 25 });
+    rentRows.push({ label: "2 RRs", value: 50 });
+    rentRows.push({ label: "3 RRs", value: 100 });
+    rentRows.push({ label: "4 RRs", value: 200 });
   } else if (tile.kind === "utility") {
-    rentRows.push({ label: "Rent (1 utility)", value: "4 × dice" });
-    rentRows.push({ label: "Both utilities", value: "10 × dice" });
+    // utilities are formula-based; render label/text without a money column
+    rentRows.push({ label: "Rent (1 utility)", value: 0, suffix: "4 × dice" });
+    rentRows.push({ label: "Both utilities", value: 0, suffix: "10 × dice" });
   }
 
   return (
     <div className="buy-modal-backdrop">
-      <div className="buy-modal">
+      <div className="buy-modal glass-v2">
         <div className="buy-modal-band" style={bandStyle}>
           {tile.name}
         </div>
         <div className="buy-modal-body">
           <div className="buy-modal-price">
-            <span className="dollar">$</span>{price.toLocaleString()}
+            <Money value={price} size={28} className="buy-modal-price-money" />
           </div>
           {rentRows.length > 0 && (
             <table className="buy-modal-rent-table">
@@ -538,19 +675,25 @@ export function BuyModal({ tileIdx, price, myMoney, onBuy, onSkip }: BuyModalPro
                 {rentRows.map((r) => (
                   <tr key={r.label}>
                     <td>{r.label}</td>
-                    <td>{r.value}</td>
+                    <td>{r.suffix ? r.suffix : <Money value={r.value} size={11} bare />}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           )}
           <div className="buy-modal-cash">
-            Your cash: <strong>${myMoney.toLocaleString()}</strong>
+            Your cash: <strong><Money value={myMoney} size={12} /></strong>
           </div>
-          {!canAfford && <div className="buy-modal-warn">Not enough money to buy.</div>}
+          {!canAfford && (
+            <div className="buy-modal-warn">
+              <IconWarn size={14} />
+              <span>Not enough money to buy.</span>
+            </div>
+          )}
           <div className="buy-modal-buttons">
             <button className="btn btn-primary" onClick={onBuy} disabled={!canAfford}>
-              Buy for ${price.toLocaleString()}
+              <IconCash size={16} />
+              <span>Buy for {price.toLocaleString()}</span>
             </button>
             <button className="btn btn-secondary" onClick={onSkip}>Skip</button>
           </div>
@@ -561,10 +704,7 @@ export function BuyModal({ tileIdx, price, myMoney, onBuy, onSkip }: BuyModalPro
 }
 
 // ---------------------------------------------------------------------------
-// CardModal (Phase 18: slim text overlay — visual journey moved to 3D in
-// CardDecks.tsx). Renders as a non-modal banner near the bottom of the
-// viewport showing the deck label, drawer name, and effect text. Auto-acks
-// after a delay matched to the 3D card cycle.
+// CardModal — slim text overlay (Phase 18).
 // ---------------------------------------------------------------------------
 interface CardModalProps {
   card: LastCardDrawn;
@@ -682,7 +822,7 @@ export function CardModal({ card, isActive, onAck, autoDismissMs = 3200 }: CardM
 }
 
 // ===========================================================================
-// SimpleTradeModal — phase 13 redesign.
+// SimpleTradeModal — phase 13 redesign, glyphs swapped to icons in Phase 24.
 // ===========================================================================
 interface SimpleTradeModalProps {
   selfId: string;
@@ -715,7 +855,6 @@ interface PropMiniCardProps {
 function PropMiniCard({ idx, selected, blocked, blockedReason, onToggle, building }: PropMiniCardProps) {
   const t = TILES[idx];
   const b = building[idx];
-  const houseIcon = b && b.houses === 5 ? "🏨" : b && b.houses > 0 ? "🏠".repeat(b.houses) : "";
   const mortgaged = b?.mortgaged;
   const price = t.price ?? 0;
   return (
@@ -728,9 +867,14 @@ function PropMiniCard({ idx, selected, blocked, blockedReason, onToggle, buildin
       <div className="pmini-band" style={{ background: tileColor(idx) }} />
       <div className="pmini-body">
         <div className="pmini-name">{t.name}</div>
-        <div className="pmini-meta">${price}{houseIcon ? ` · ${houseIcon}` : ""}{mortgaged ? " · M" : ""}</div>
+        <div className="pmini-meta">
+          <Money value={price} size={11} bare />
+          {b && b.houses === 5 ? <IconHotel size={11} /> :
+            (b && b.houses > 0 ? <IconHouseRow count={b.houses} size={10} /> : null)}
+          {mortgaged && <IconBank size={11} />}
+        </div>
       </div>
-      {selected && <div className="pmini-check">✓</div>}
+      {selected && <div className="pmini-check"><IconCheck size={14} /></div>}
     </button>
   );
 }
@@ -747,8 +891,8 @@ function MoneySlider({ label, value, max, onChange, color }: MoneySliderProps) {
   return (
     <div className="money-slider">
       <div className="money-slider-row">
-        <span className="money-slider-label">{label}</span>
-        <span className="money-slider-value" style={{ color }}>${value.toLocaleString()}</span>
+        <span className="money-slider-label"><IconCash size={12} /> {label}</span>
+        <span className="money-slider-value" style={{ color }}><Money value={value} size={12} bare /></span>
       </div>
       <input
         type="range"
@@ -760,7 +904,7 @@ function MoneySlider({ label, value, max, onChange, color }: MoneySliderProps) {
         className="money-slider-input"
         style={{ accentColor: color }}
       />
-      <div className="money-slider-cap">max ${max.toLocaleString()}</div>
+      <div className="money-slider-cap">max <Money value={max} size={11} bare /></div>
     </div>
   );
 }
@@ -830,7 +974,7 @@ export function SimpleTradeModal(props: SimpleTradeModalProps) {
   if (!target) invalidReason = "Pick a partner first";
   else if (isEmpty) invalidReason = "Add something to the offer";
   else if (giveMoney > myMoney) invalidReason = "You don't have that much cash";
-  else if (target && wantMoney > target.money) invalidReason = `${target.name} doesn't have $${wantMoney}`;
+  else if (target && wantMoney > target.money) invalidReason = `${target.name} doesn't have ${wantMoney}`;
   else if (giveJF.chance > myJailFree.chance || giveJF.cc > myJailFree.cc) invalidReason = "You don't hold those jail-free cards";
   else if (target && (wantJF.chance > target.jailFreeCards.chance || wantJF.cc > target.jailFreeCards.cc)) invalidReason = "They don't hold those jail-free cards";
 
@@ -843,10 +987,10 @@ export function SimpleTradeModal(props: SimpleTradeModalProps) {
   if (step === "partner") {
     return (
       <div className="trade-v2-backdrop" onClick={onClose}>
-        <div className="trade-v2-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="trade-v2-modal glass-v2" onClick={(e) => e.stopPropagation()}>
           <div className="trade-v2-header">
-            <h2>Trade with…</h2>
-            <button className="btn-icon" onClick={onClose}>✕</button>
+            <h2><IconHandshake size={18} /> Trade with…</h2>
+            <button className="btn-icon" onClick={onClose} title="Close"><IconClose size={16} /></button>
           </div>
           <div className="trade-v2-partner-list">
             {candidates.length === 0 ? (
@@ -864,10 +1008,11 @@ export function SimpleTradeModal(props: SimpleTradeModalProps) {
                   <div className="trade-v2-partner-info">
                     <div className="trade-v2-partner-name">{p.name}</div>
                     <div className="trade-v2-partner-meta">
-                      ${p.money.toLocaleString()} · {tokens} {tokens === 1 ? "property" : "properties"}
+                      <Money value={p.money} size={11} bare />
+                      <span> · {tokens} {tokens === 1 ? "property" : "properties"}</span>
                     </div>
                   </div>
-                  <span className="trade-v2-partner-arrow">→</span>
+                  <span className="trade-v2-partner-arrow"><IconArrowRight size={16} /></span>
                 </button>
               );
             })}
@@ -880,19 +1025,22 @@ export function SimpleTradeModal(props: SimpleTradeModalProps) {
   // ---------------- Step 2: Compose offer -----------------
   return (
     <div className="trade-v2-backdrop" onClick={onClose}>
-      <div className="trade-v2-modal trade-v2-modal-offer" onClick={(e) => e.stopPropagation()}>
+      <div className="trade-v2-modal trade-v2-modal-offer glass-v2" onClick={(e) => e.stopPropagation()}>
         <div className="trade-v2-header">
           {candidates.length > 1 && (
-            <button className="btn-icon trade-v2-back" onClick={() => setStep("partner")} title="Back">← Back</button>
+            <button className="btn-icon trade-v2-back" onClick={() => setStep("partner")} title="Back">
+              <IconArrowLeft size={14} />
+              <span>Back</span>
+            </button>
           )}
           <h2>
-            Trade with{" "}
+            <IconHandshake size={16} /> Trade with{" "}
             <span className="trade-v2-target">
               <span className="dot" style={{ background: target?.color ?? "#888" }} />
               {target?.name ?? "?"}
             </span>
           </h2>
-          <button className="btn-icon" onClick={onClose}>✕</button>
+          <button className="btn-icon" onClick={onClose} title="Close"><IconClose size={16} /></button>
         </div>
         <div className="trade-v2-body">
           <TradeColumn
@@ -909,7 +1057,9 @@ export function SimpleTradeModal(props: SimpleTradeModalProps) {
             availableJF={myJailFree}
             onJailFree={setGiveJF}
           />
-          <div className="trade-v2-arrows">⇄</div>
+          <div className="trade-v2-arrows" aria-hidden>
+            <IconSwap size={28} />
+          </div>
           <TradeColumn
             heading="You get"
             color="#7be0a4"
@@ -926,13 +1076,14 @@ export function SimpleTradeModal(props: SimpleTradeModalProps) {
           />
         </div>
         <div className="trade-v2-footer">
-          {!valid && <div className="trade-v2-reason">{invalidReason}</div>}
+          {!valid && <div className="trade-v2-reason"><IconWarn size={14} /> {invalidReason}</div>}
           <button
             className="trade-v2-send"
             disabled={!valid}
             onClick={() => target && onSend(target.socketId, giveBundle, wantBundle)}
           >
-            Send Trade Offer
+            <IconHandshake size={16} />
+            <span>Send Trade Offer</span>
           </button>
         </div>
       </div>
@@ -986,7 +1137,9 @@ function TradeColumn(p: TradeColumnProps) {
             onClick={() => p.onJailFree({ ...p.jailFree, chance: p.jailFree.chance > 0 ? 0 : 1 })}
             title="Toggle Chance Get Out of Jail Free card"
           >
-            🎴 Chance Jail-Free {p.jailFree.chance > 0 ? "✓" : ""}
+            <IconJailFree size={13} />
+            <span>Chance Jail-Free</span>
+            {p.jailFree.chance > 0 && <IconCheck size={13} />}
           </button>
         )}
         {p.availableJF.cc > 0 && (
@@ -995,7 +1148,9 @@ function TradeColumn(p: TradeColumnProps) {
             onClick={() => p.onJailFree({ ...p.jailFree, cc: p.jailFree.cc > 0 ? 0 : 1 })}
             title="Toggle Community Chest Get Out of Jail Free card"
           >
-            🎴 CC Jail-Free {p.jailFree.cc > 0 ? "✓" : ""}
+            <IconJailFree size={13} />
+            <span>CC Jail-Free</span>
+            {p.jailFree.cc > 0 && <IconCheck size={13} />}
           </button>
         )}
       </div>
@@ -1015,17 +1170,27 @@ interface IncomingTradeModalProps {
 }
 
 export function IncomingTradeModal({ trade, proposer, target: _target, onAccept, onDecline }: IncomingTradeModalProps) {
-  function describe(b: TradeBundle): string {
-    const parts: string[] = [];
-    if (b.money > 0) parts.push(`$${b.money.toLocaleString()}`);
-    for (const p of b.properties) parts.push(TILES[p]?.name ?? `Tile ${p}`);
-    if (b.jailFree.chance > 0) parts.push(`${b.jailFree.chance}× Chance JF`);
-    if (b.jailFree.cc > 0) parts.push(`${b.jailFree.cc}× CC JF`);
-    return parts.length ? parts.join(" + ") : "(nothing)";
+  function describe(b: TradeBundle): React.ReactNode {
+    const out: React.ReactNode[] = [];
+    if (b.money > 0) out.push(<Money key="money" value={b.money} size={12} bare />);
+    for (const p of b.properties) out.push(<span key={`p-${p}`}>{TILES[p]?.name ?? `Tile ${p}`}</span>);
+    if (b.jailFree.chance > 0) {
+      out.push(<span key="jfc" className="incoming-jf-tag"><IconJailFree size={12} /> {b.jailFree.chance}× Chance</span>);
+    }
+    if (b.jailFree.cc > 0) {
+      out.push(<span key="jfcc" className="incoming-jf-tag"><IconJailFree size={12} /> {b.jailFree.cc}× CC</span>);
+    }
+    if (out.length === 0) return <em>(nothing)</em>;
+    const joined: React.ReactNode[] = [];
+    out.forEach((node, i) => {
+      if (i > 0) joined.push(<span key={`s-${i}`} className="incoming-sep">+</span>);
+      joined.push(node);
+    });
+    return <span className="incoming-bundle">{joined}</span>;
   }
   return (
     <div className="trade-v2-backdrop">
-      <div className="trade-v2-incoming" onClick={(e) => e.stopPropagation()}>
+      <div className="trade-v2-incoming glass-v2" onClick={(e) => e.stopPropagation()}>
         <div className="trade-v2-incoming-head" style={{ borderTopColor: proposer?.color ?? "#888" }}>
           <span className="dot" style={{ background: proposer?.color ?? "#888" }} />
           <span><strong>{proposer?.name ?? "?"}</strong> wants to trade!</span>
@@ -1041,8 +1206,14 @@ export function IncomingTradeModal({ trade, proposer, target: _target, onAccept,
           </div>
         </div>
         <div className="trade-v2-incoming-buttons">
-          <button className="trade-v2-decline" onClick={onDecline}>Decline</button>
-          <button className="trade-v2-accept" onClick={onAccept}>Accept</button>
+          <button className="trade-v2-decline" onClick={onDecline}>
+            <IconClose size={14} />
+            <span>Decline</span>
+          </button>
+          <button className="trade-v2-accept" onClick={onAccept}>
+            <IconCheck size={14} />
+            <span>Accept</span>
+          </button>
         </div>
       </div>
     </div>
@@ -1060,7 +1231,7 @@ interface OutgoingTradeIndicatorProps {
 
 export function OutgoingTradeIndicator({ trade: _trade, target, onCancel }: OutgoingTradeIndicatorProps) {
   return (
-    <div className="trade-outgoing-indicator">
+    <div className="trade-outgoing-indicator glass-v2">
       <span className="dot" style={{ background: target?.color ?? "#888" }} />
       Waiting for {target?.name ?? "…"} to respond
       <button className="btn btn-ghost" onClick={onCancel} style={{ marginLeft: 12 }}>Cancel</button>
@@ -1084,13 +1255,16 @@ export function PendingPaymentModal({ amount, reason, creditorName, myMoney, onS
   const canSettle = myMoney >= amount;
   return (
     <div className="payment-modal-backdrop">
-      <div className="payment-modal">
-        <div className="payment-modal-header">⚠ You owe ${amount.toLocaleString()}</div>
+      <div className="payment-modal glass-v2">
+        <div className="payment-modal-header">
+          <IconWarn size={16} />
+          <span>You owe <Money value={amount} size={14} /></span>
+        </div>
         <div className="payment-modal-body">
           <div className="payment-modal-reason">{reason}</div>
           <div className="payment-modal-creditor">to <strong>{creditorName}</strong></div>
           <div className="payment-modal-cash">
-            Your cash: <strong className={canSettle ? "" : "cash-short"}>${myMoney.toLocaleString()}</strong>
+            Your cash: <strong className={canSettle ? "" : "cash-short"}><Money value={myMoney} size={12} /></strong>
           </div>
           {!canSettle && (
             <div className="payment-modal-help">
@@ -1099,8 +1273,9 @@ export function PendingPaymentModal({ amount, reason, creditorName, myMoney, onS
           )}
         </div>
         <div className="payment-modal-buttons">
-          <button className="btn btn-primary" disabled={!canSettle} onClick={onSettle} title={canSettle ? `Pay $${amount}` : `Need $${amount - myMoney} more`}>
-            Settle ${amount.toLocaleString()}
+          <button className="btn btn-primary" disabled={!canSettle} onClick={onSettle} title={canSettle ? `Pay ${amount}` : `Need ${amount - myMoney} more`}>
+            <IconCash size={14} />
+            <span>Settle {amount.toLocaleString()}</span>
           </button>
           <button className="btn btn-danger" onClick={onBankrupt}>Declare Bankruptcy</button>
         </div>
@@ -1116,8 +1291,8 @@ interface OtherSettlingIndicatorProps {
 
 export function OtherSettlingIndicator({ debtorName, amount }: OtherSettlingIndicatorProps) {
   return (
-    <div className="other-deciding">
-      <strong>{debtorName}</strong> is settling a <strong>${amount.toLocaleString()}</strong> debt…
+    <div className="other-deciding glass-v2">
+      <strong>{debtorName}</strong> is settling a <strong><Money value={amount} size={12} /></strong> debt…
     </div>
   );
 }
@@ -1189,8 +1364,11 @@ export function GameOverOverlay({ winnerId, players, ownership, building, onBack
           <div className="gameover-bigtext-wins">WINS!</div>
         </div>
       )}
-      <div className="gameover-card gameover-card-bottom">
-        <div className="gameover-band" style={{ background: winner?.color ?? "#888" }}>🏆 Final Scoreboard</div>
+      <div className="gameover-card gameover-card-bottom glass-v2">
+        <div className="gameover-band" style={{ background: winner?.color ?? "#888" }}>
+          <IconTrophy size={18} />
+          <span>Final Scoreboard</span>
+        </div>
         <div className="gameover-body">
           <table className="scoreboard">
             <thead><tr><th>#</th><th>Player</th><th>Net worth</th><th>Status</th></tr></thead>
@@ -1198,8 +1376,11 @@ export function GameOverOverlay({ winnerId, players, ownership, building, onBack
               {sorted.map((p, i) => (
                 <tr key={p.socketId} className={p.socketId === winnerId ? "scoreboard-winner" : ""}>
                   <td>{i + 1}</td>
-                  <td><span className="dot" style={{ background: p.color }} /> {p.name}</td>
-                  <td>${netWorth(p, ownership, building).toLocaleString()}</td>
+                  <td>
+                    <span className="dot" style={{ background: p.color }} /> {p.name}
+                    {p.socketId === winnerId && <IconCrown size={14} />}
+                  </td>
+                  <td><Money value={netWorth(p, ownership, building)} size={12} bare /></td>
                   <td>{p.bankrupt ? "BANKRUPT" : p.socketId === winnerId ? "WINNER" : "Survived"}</td>
                 </tr>
               ))}

@@ -1,16 +1,19 @@
 // Phase 15: live chat, stats panel, and achievement toasts.
 //
-// Pure presentational + small local state. Uses the Phase 15 design-system.css
-// classnames. Server contract:
-//   chat:send  (client→server) { text }                 ack: {ok}
-//   chat:msg   (server→client) { id, authorId, name, color, text, ts }
-//   stats:state (server→client embedded in Room.gameState.playerStats)
-//   achievement:unlock (server→client) { id, playerId, playerName, label, name, desc, iconKey }
+// Phase 24: glyphs swapped for hand-tuned SVG icons. Stats earned/spent now
+// show via <Money/> (cash icon + number, no $). Open/closed state of the
+// stats rail and chat panel persists via HudPrefs (localStorage).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Sfx as Sfx16 } from "./Sfx";
 import type { Socket } from "socket.io-client";
 import type { GamePlayer } from "./types";
+import {
+  IconCaretLeft, IconCaretRight, IconCaretDown, IconCaretUp,
+  IconChat, IconStats, IconArrowRight,
+} from "./Icons";
+import { Money } from "./HUD";
+import { HudPrefs } from "./HudPrefs";
 
 // -------- Live chat --------------------------------------------------------
 
@@ -31,7 +34,13 @@ interface ChatPanelProps {
 
 export function ChatPanel({ messages, onSend, selfName: _selfName }: ChatPanelProps) {
   const [text, setText] = useState("");
-  const [collapsed, setCollapsed] = useState(false);
+  const [open, setOpenInternal] = useState<boolean>(HudPrefs.chatOpen.value);
+  useEffect(() => HudPrefs.chatOpen.subscribe(setOpenInternal), []);
+  const collapsed = !open;
+  const setCollapsed = (next: boolean | ((c: boolean) => boolean)) => {
+    if (typeof next === "function") HudPrefs.chatOpen.set(!next(!HudPrefs.chatOpen.value));
+    else HudPrefs.chatOpen.set(!next);
+  };
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -53,16 +62,16 @@ export function ChatPanel({ messages, onSend, selfName: _selfName }: ChatPanelPr
   };
 
   return (
-    <div className={`chat-panel ${collapsed ? "chat-collapsed" : ""}`}>
-      <div className="chat-header" onClick={() => setCollapsed((c) => !c)}>
-        <span className="chat-title">Chat</span>
+    <div className={`chat-panel glass-v2 ${collapsed ? "chat-collapsed" : ""}`}>
+      <div className="chat-header" onClick={() => setCollapsed((c: boolean) => !c)}>
+        <span className="chat-title"><IconChat size={14} /> Chat</span>
         {collapsed && last && (
           <span className="chat-collapsed-preview">
             <span style={{ color: last.color, fontWeight: 600 }}>{last.name}:</span>{" "}
             {last.text}
           </span>
         )}
-        <span className="chat-toggle-icon">{collapsed ? "▴" : "▾"}</span>
+        <span className="chat-toggle-icon">{collapsed ? <IconCaretUp size={12} /> : <IconCaretDown size={12} />}</span>
       </div>
       {!collapsed && (
         <>
@@ -100,7 +109,7 @@ export function ChatPanel({ messages, onSend, selfName: _selfName }: ChatPanelPr
               onClick={submit}
               disabled={!text.trim()}
             >
-              Send
+              <IconArrowRight size={14} />
             </button>
           </div>
         </>
@@ -145,11 +154,18 @@ function statsFor(
 }
 
 export function StatsPanel({ players, stats, ownership }: StatsPanelProps) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpenInternal] = useState<boolean>(HudPrefs.statsOpen.value);
+  useEffect(() => HudPrefs.statsOpen.subscribe(setOpenInternal), []);
+  const setOpen = (v: boolean | ((o: boolean) => boolean)) => {
+    if (typeof v === "function") HudPrefs.statsOpen.set((v as (o: boolean) => boolean)(open));
+    else HudPrefs.statsOpen.set(v);
+  };
   return (
-    <div className={`stats-rail ${open ? "stats-rail-open" : "stats-rail-closed"}`}>
-      <button className="stats-toggle" onClick={() => setOpen((o) => !o)}>
-        {open ? "▸ Stats" : "◂ Stats"}
+    <div className={`stats-rail glass-v2 ${open ? "stats-rail-open" : "stats-rail-closed"}`}>
+      <button className="stats-toggle" onClick={() => setOpen((o: boolean) => !o)}>
+        <span>{open ? <IconCaretRight size={12} /> : <IconCaretLeft size={12} />}</span>
+        <IconStats size={14} />
+        <span>Stats</span>
       </button>
       {open && (
         <div className="stats-body">
@@ -176,9 +192,9 @@ export function StatsPanel({ players, stats, ownership }: StatsPanelProps) {
                   <span className="stats-label">Doubles</span>
                   <span className="stats-value">{s.doublesRolled}</span>
                   <span className="stats-label">Earned</span>
-                  <span className="stats-value">${s.moneyEarned.toLocaleString()}</span>
+                  <span className="stats-value"><Money value={s.moneyEarned} size={11} /></span>
                   <span className="stats-label">Spent</span>
-                  <span className="stats-value">${s.moneySpent.toLocaleString()}</span>
+                  <span className="stats-value"><Money value={s.moneySpent} size={11} /></span>
                   <span className="stats-label">Properties</span>
                   <span className="stats-value">{s.propertiesOwned}</span>
                   <span className="stats-label">Buildings</span>
@@ -198,7 +214,7 @@ export function StatsPanel({ players, stats, ownership }: StatsPanelProps) {
 // -------- Achievement toasts ----------------------------------------------
 
 export interface AchievementUnlock {
-  id: string; // unique notification id, not the achievement key
+  id: string;
   playerId: string;
   playerName: string;
   achievementKey: string;
@@ -214,12 +230,10 @@ interface AchievementToastsProps {
 }
 
 export function AchievementToasts({ unlocks, onDismiss }: AchievementToastsProps) {
-  // Phase 16: chime when a new achievement appears
   useEffect(() => {
     if (unlocks.length > 0) Sfx16.play("achievement");
   }, [unlocks.length]);
 
-  // Auto-dismiss each toast after 4s.
   useEffect(() => {
     const timers = unlocks.map((u) => {
       return window.setTimeout(() => onDismiss(u.id), 4000);
@@ -233,7 +247,7 @@ export function AchievementToasts({ unlocks, onDismiss }: AchievementToastsProps
   return (
     <div className="achievement-toasts" aria-live="polite">
       {unlocks.map((u) => (
-        <div key={u.id} className="achievement-toast">
+        <div key={u.id} className="achievement-toast glass-v2">
           <div
             className="achievement-icon"
             style={{ backgroundImage: `url(${u.iconUrl})` }}
@@ -284,7 +298,6 @@ export function useChat(socket: Socket | null, enabled: boolean): {
     const onMsg = (msg: ChatMessage) => {
       setMessages((prev) => {
         const next = [...prev, msg];
-        // Keep last 50 client-side too.
         if (next.length > 50) next.splice(0, next.length - 50);
         return next;
       });
@@ -300,7 +313,6 @@ export function useChat(socket: Socket | null, enabled: boolean): {
     };
   }, [socket, enabled]);
 
-  // Reset on disable.
   useEffect(() => {
     if (!enabled) setMessages([]);
   }, [enabled]);
@@ -313,7 +325,7 @@ export function useChat(socket: Socket | null, enabled: boolean): {
   return { messages, send };
 }
 
-// useAchievements hook — listens to achievement:unlock, exposes queue.
+// useAchievements hook
 export function useAchievements(socket: Socket | null, enabled: boolean): {
   unlocks: AchievementUnlock[];
   dismiss: (id: string) => void;
@@ -357,8 +369,7 @@ export function useAchievements(socket: Socket | null, enabled: boolean): {
   return { unlocks, dismiss };
 }
 
-// Stats hook — picks playerStats off the most recent room state. The server
-// embeds a Record<socketId, PlayerStats> on the room (Phase 15 addition).
+// Stats hook
 export function useStats(rawStats: Record<string, PlayerStats> | undefined): Record<string, PlayerStats> {
   return useMemo(() => rawStats ?? {}, [rawStats]);
 }
