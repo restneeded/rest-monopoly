@@ -1,14 +1,17 @@
-// Phase 5 root component. View states: landing -> lobby -> in-game.
-// In-game wires dice + token movement + turn engine + property buying & rent.
+// Phase 6 root component. View states: landing -> lobby -> in-game.
+// In-game wires dice + token movement + turn engine + property buying & rent
+// + Chance/CC card drawing.
 //
-// Phase 5 changes vs phase 4:
-//   - The client still auto-emits `game:end-turn` after the dice+hop animation
-//     completes. The server treats that as the animation-done signal. If the
-//     landed tile is unowned-buyable, server parks turnPhase at
-//     'awaiting-buy-decision' and returns a pendingPurchase. The active player
-//     sees a Buy modal; non-active players see "X is deciding…" in the HUD.
-//   - Money/ownership flash animations are derived from gameState diffs between
-//     broadcasts.
+// Phase 6 changes vs phase 5:
+//   - When server enters turnPhase='showing-card', show a CardModal on every
+//     client. Active player's client auto-acks (game:card-acked) after the
+//     modal auto-dismisses, which kicks the server's effect resolver.
+//   - Card-driven moves come back as a fresh lastMove with a new seq; the
+//     existing end-turn auto-ack hook handles re-emitting game:end-turn after
+//     animation. Server's recursion guard prevents another card draw on the
+//     follow-up landing.
+//   - In-jail HUD: when the active player holds a Get Out of Jail Free card,
+//     show "Use Jail Free" buttons that emit game:use-jail-free.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getSocket } from "./socket";
@@ -16,7 +19,7 @@ import { Landing } from "./Landing";
 import { Lobby } from "./Lobby";
 import { GameCanvas } from "./Scene";
 import { DICE_PHASE_MS } from "./DiceArena";
-import { BuyModal, DicePanel, EventLog, PlayerStrip } from "./HUD";
+import { BuyModal, CardModal, DicePanel, EventLog, PlayerStrip } from "./HUD";
 import type { Ack, GamePlayer, Room } from "./types";
 import { TILES } from "./board";
 import { TOKEN_COLORS } from "./types";
@@ -56,6 +59,7 @@ function labelForDelta(p: GamePlayer, delta: number, events: string[]): string {
   }
   if (myLines.find((e) => e.includes("rent"))) return `-$${neg} rent`;
   if (myLines.find((e) => e.includes("bought"))) return `-$${neg}`;
+  if (myLines.find((e) => e.includes("paid $") && e.includes("bank"))) return `-$${neg}`;
   return `-$${neg}`;
 }
 
@@ -76,6 +80,7 @@ export default function App() {
   const initialColor = loadInitialColor();
 
   const ackedSeqRef = useRef<number | null>(null);
+  const ackedCardSeqRef = useRef<number | null>(null);
   const prevMoneyRef = useRef<Record<string, number>>({});
 
   // Money diff detection across broadcasts for flash animations.
@@ -119,9 +124,12 @@ export default function App() {
     const moverPresent = gs.players.some(
       (p) => p.socketId === move.playerSocketId && !p.disconnected,
     );
+    // Card-driven moves use d1=d2=0; skip the dice phase delay in that case.
+    const isCardMove = move.d1 === 0 && move.d2 === 0;
+    const baseDelay = isCardMove ? 100 : DICE_PHASE_MS;
     const delayMs = !moverPresent
       ? 0
-      : DICE_PHASE_MS + move.path.length * HOP_MS + 60;
+      : baseDelay + move.path.length * HOP_MS + 60;
 
     const seq = move.seq;
     const t = window.setTimeout(() => {
@@ -262,6 +270,26 @@ export default function App() {
     });
   };
 
+  const onCardAck = () => {
+    const seq = room?.gameState?.lastCardDrawn?.seq;
+    if (seq == null) return;
+    if (ackedCardSeqRef.current === seq) return;
+    ackedCardSeqRef.current = seq;
+    getSocket().emit("game:card-acked", {}, (ack: Ack) => {
+      if (!ack?.ok) {
+        ackedCardSeqRef.current = null;
+        setError(ack?.error ?? "Could not ack card");
+      }
+    });
+  };
+
+  const onUseJailFree = (source: "chance" | "cc") => {
+    setError(null);
+    getSocket().emit("game:use-jail-free", { source }, (ack: Ack) => {
+      if (!ack?.ok) setError(ack?.error ?? "Could not use card");
+    });
+  };
+
   const onMoveComplete = (_seq: number) => {};
 
   const inGameLog = useMemo(() => room?.gameState?.lastMove?.events ?? [], [room?.gameState?.lastMove?.seq, room?.gameState?.lastMove?.events?.length]);
@@ -280,6 +308,14 @@ export default function App() {
     gs.players[gs.currentTurnIdx]?.socketId !== selfId
       ? gs.players[gs.currentTurnIdx]
       : null;
+
+  const showingCard =
+    gs &&
+    gs.turnPhase === "showing-card" &&
+    gs.lastCardDrawn != null;
+  const isCardActive =
+    showingCard &&
+    gs.players[gs.currentTurnIdx]?.socketId === selfId;
 
   return (
     <>
@@ -343,6 +379,7 @@ export default function App() {
             selfId={selfId}
             onRoll={onRoll}
             rolling={rolling}
+            onUseJailFree={onUseJailFree}
           />
 
           <EventLog events={inGameLog} />
@@ -363,6 +400,14 @@ export default function App() {
               {otherDeciding.name} is deciding whether to buy{" "}
               <strong>{tileNameForIdx(gs.pendingPurchase.tileIdx)}</strong>…
             </div>
+          )}
+
+          {showingCard && gs?.lastCardDrawn && (
+            <CardModal
+              card={gs.lastCardDrawn}
+              isActive={!!isCardActive}
+              onAck={onCardAck}
+            />
           )}
 
           {error && (

@@ -1,14 +1,13 @@
 // In-game HUD: top bar of player cards, bottom-right roll panel, log strip,
 // buy modal, money-flash pulses.
 //
-// Phase 5 additions:
-//   - PlayerStrip: ownership ("Properties: N") with a hover/expand list,
-//     plus money-pulse animation hooks (red flash when paying, green when
-//     receiving, floating $X label that fades).
-//   - BuyModal: centered card with property color band + Buy / Skip.
+// Phase 6 additions:
+//   - CardModal: auto-dismissing card draw display, themed for chance/CC.
+//   - PlayerStrip property panel shows jail-free card counts when held.
+//   - DicePanel "Use Jail-Free Card" buttons in the in-jail variant.
 
-import { useState } from "react";
-import type { GamePlayer, GameState, Player } from "./types";
+import { useEffect, useState } from "react";
+import type { GamePlayer, GameState, LastCardDrawn, Player } from "./types";
 import { TILES, COLOR_GROUP_HEX, RAILROAD_HEX, UTILITY_HEX } from "./board";
 
 interface Pulse {
@@ -49,6 +48,7 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
         const pulse = moneyPulses[p.socketId];
         const flashClass = pulse ? (pulse.delta > 0 ? "pcard-flash-pos" : "pcard-flash-neg") : "";
         const open = openOwnerId === p.socketId;
+        const jfTotal = (p.jailFreeCards?.chance ?? 0) + (p.jailFreeCards?.cc ?? 0);
         return (
           <div
             key={p.socketId}
@@ -86,11 +86,18 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
               title="Toggle property list"
             >
               Properties: <strong>{owned.length}</strong>
+              {jfTotal > 0 && <span className="pcard-jf-tag">🎴 {jfTotal}</span>}
               <span className="caret">{open ? "▾" : "▸"}</span>
             </button>
-            {open && owned.length > 0 && (
+            {open && (
               <div className="pcard-prop-list">
-                {owned.map((idx) => {
+                {jfTotal > 0 && (
+                  <div className="pcard-prop-jf">
+                    🎴 Jail-free cards: <strong>{jfTotal}</strong>
+                    {" "}({p.jailFreeCards.chance} Chance, {p.jailFreeCards.cc} CC)
+                  </div>
+                )}
+                {owned.length > 0 ? owned.map((idx) => {
                   const t = TILES[idx];
                   const dotColor =
                     t.kind === "property" && t.group ? COLOR_GROUP_HEX[t.group]
@@ -103,11 +110,8 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
                       <span className="prop-name">{t.name}</span>
                     </div>
                   );
-                })}
+                }) : <div className="pcard-prop-empty">— no properties yet —</div>}
               </div>
-            )}
-            {open && owned.length === 0 && (
-              <div className="pcard-prop-list pcard-prop-empty">— none yet —</div>
             )}
           </div>
         );
@@ -121,14 +125,18 @@ interface DicePanelProps {
   selfId: string;
   onRoll: () => void;
   rolling: boolean;
+  onUseJailFree?: (source: "chance" | "cc") => void;
 }
 
-export function DicePanel({ gameState, selfId, onRoll, rolling }: DicePanelProps) {
+export function DicePanel({ gameState, selfId, onRoll, rolling, onUseJailFree }: DicePanelProps) {
   const me = gameState.players.find((p) => p.socketId === selfId);
   const active = gameState.players[gameState.currentTurnIdx];
   const isMyTurn = active && active.socketId === selfId;
   const canRoll = isMyTurn && gameState.turnPhase === "awaiting-roll" && !rolling && me && !me.disconnected;
   const [d1, d2] = gameState.lastRoll ?? [null, null];
+  const inJail = isMyTurn && me?.inJail && gameState.turnPhase === "awaiting-roll";
+  const jfChance = me?.jailFreeCards?.chance ?? 0;
+  const jfCC = me?.jailFreeCards?.cc ?? 0;
 
   return (
     <div className="dice-panel">
@@ -136,6 +144,21 @@ export function DicePanel({ gameState, selfId, onRoll, rolling }: DicePanelProps
         <div className="dice-row" style={{ justifyContent: "center" }}>
           <span className="dice-eq">last roll: {d1} + {d2} = {d1 + d2}</span>
           {gameState.lastMove?.isDoubles && <span className="dice-doubles">DOUBLES!</span>}
+        </div>
+      )}
+
+      {inJail && (jfChance > 0 || jfCC > 0) && onUseJailFree && (
+        <div className="jail-free-row">
+          {jfChance > 0 && (
+            <button className="btn btn-secondary jf-btn" onClick={() => onUseJailFree("chance")}>
+              Use Jail Free (Chance · {jfChance})
+            </button>
+          )}
+          {jfCC > 0 && (
+            <button className="btn btn-secondary jf-btn" onClick={() => onUseJailFree("cc")}>
+              Use Jail Free (CC · {jfCC})
+            </button>
+          )}
         </div>
       )}
 
@@ -214,6 +237,70 @@ export function BuyModal({ tileIdx, price, myMoney, onBuy, onSkip }: BuyModalPro
             <button className="btn btn-secondary" onClick={onSkip}>
               Skip
             </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface CardModalProps {
+  card: LastCardDrawn;
+  isActive: boolean;
+  /** Called when the active player's modal auto-dismisses or is OK'd. */
+  onAck: () => void;
+  /** ms before auto-dismiss. */
+  autoDismissMs?: number;
+}
+
+/**
+ * Card-draw modal. Shown on every client whenever a card is drawn (gated by
+ * turnPhase==='showing-card'). Auto-dismisses after `autoDismissMs`. Only the
+ * active player's client emits `game:card-acked`.
+ *
+ * The card flips from rotateY(180deg) → rotateY(0) on mount; the inner
+ * content fades in.
+ */
+export function CardModal({ card, isActive, onAck, autoDismissMs = 2500 }: CardModalProps) {
+  const [acked, setAcked] = useState(false);
+
+  useEffect(() => {
+    setAcked(false);
+    if (!isActive) return;
+    const t = window.setTimeout(() => {
+      if (!acked) {
+        setAcked(true);
+        onAck();
+      }
+    }, autoDismissMs);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [card.seq, isActive, autoDismissMs]);
+
+  const isChance = card.deck === "chance";
+  const deckLabel = isChance ? "CHANCE" : "COMMUNITY CHEST";
+  const deckClass = isChance ? "card-modal-chance" : "card-modal-cc";
+
+  const handleOk = () => {
+    if (acked) return;
+    setAcked(true);
+    if (isActive) onAck();
+  };
+
+  return (
+    <div className="card-modal-backdrop">
+      <div className={`card-modal ${deckClass}`} key={card.seq}>
+        <div className="card-modal-flipper">
+          <div className="card-modal-front">
+            <div className="card-modal-deck">{deckLabel}</div>
+            <div className="card-modal-icon">{isChance ? "?" : "⌂"}</div>
+            <div className="card-modal-text">{card.text}</div>
+            <div className="card-modal-foot">
+              <span className="card-modal-drawer">{card.playerName}</span>
+              <button className="btn btn-secondary card-modal-ok" onClick={handleOk}>
+                OK
+              </button>
+            </div>
           </div>
         </div>
       </div>

@@ -11,6 +11,11 @@ export interface Player {
   disconnected?: boolean;
 }
 
+export interface JailFreeHand {
+  chance: number;
+  cc: number;
+}
+
 export interface GamePlayer {
   socketId: string;
   name: string;
@@ -21,11 +26,14 @@ export interface GamePlayer {
   jailTurns: number;
   doublesInARow: number;
   disconnected: boolean;
+  /** Phase 6: held Get Out of Jail Free cards. */
+  jailFreeCards: JailFreeHand;
 }
 
 export type TurnPhase =
   | "awaiting-roll"
   | "animating-move"
+  | "showing-card"
   | "awaiting-buy-decision"
   | "awaiting-end-turn";
 
@@ -46,6 +54,22 @@ export interface PendingPurchase {
   price: number;
 }
 
+export type DeckId = "chance" | "cc";
+
+export interface LastCardDrawn {
+  deck: DeckId;
+  cardId: number;
+  text: string;
+  seq: number;
+  playerName: string;
+  playerSocketId: string;
+}
+
+export interface CardRentOverride {
+  kind: "railroad" | "utility";
+  multiplier: number;
+}
+
 export interface GameState {
   players: GamePlayer[];
   currentTurnIdx: number;
@@ -55,6 +79,14 @@ export interface GameState {
   /** tileIdx -> ownerSocketId. Phase 5+. */
   propertyOwnership: Record<number, string>;
   pendingPurchase: PendingPurchase | null;
+  /** Phase 6 deck/discard order arrays. */
+  chanceDeckOrder: number[];
+  chanceDiscardOrder: number[];
+  ccDeckOrder: number[];
+  ccDiscardOrder: number[];
+  lastCardDrawn: LastCardDrawn | null;
+  cardResolutionInProgress: boolean;
+  cardRentOverride: CardRentOverride | null;
   startedAt: number;
 }
 

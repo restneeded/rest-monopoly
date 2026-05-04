@@ -1,8 +1,13 @@
 // Multiplayer 3D Monopoly — server entrypoint.
-// Phase 5: property buying decisions, rent collection, tax tiles.
-// Builds on phase 3 lobby/turn engine + phase 4 dice. In-memory rooms,
-// full-state broadcast on changes. Listens on 127.0.0.1 only — nginx is the
-// public face.
+// Phase 6: Chance + Community Chest decks.
+//   - Two ordered decks (server/src/cards.ts) shuffled at game start.
+//   - Landing on a chance/CC tile sets turnPhase='showing-card' and broadcasts
+//     `lastCardDrawn`. After the client acks (or the safety timer fires) the
+//     server applies the effect, possibly triggering a follow-up move (which
+//     re-enters the same animation/landing pipeline once, with a recursion
+//     guard so card-driven moves don't draw further cards from the same pile).
+//   - Get-Out-of-Jail-Free cards are held in player state until used; the use
+//     endpoint returns the card to the bottom of the matching discard pile.
 //
 // NOTE: Player/Room/GameState types here are duplicated on the client
 // (client/src/types.ts). Keep them in sync manually.
@@ -12,6 +17,15 @@ import { createServer } from "http";
 import { Server as SocketIOServer, Socket } from "socket.io";
 import { NUM_TILES, TILES, forwardPath, isBuyable } from "./board";
 import { computeRent } from "./rent";
+import {
+  CHANCE_DECK,
+  CC_DECK,
+  CardEffect,
+  DeckId,
+  findNearestTile,
+  getDeck,
+  shuffleIndices,
+} from "./cards";
 
 const PORT = Number(process.env.PORT ?? 4101);
 const HOST = "127.0.0.1";
@@ -29,6 +43,11 @@ interface Player {
   disconnected?: boolean;
 }
 
+interface JailFreeHand {
+  chance: number;
+  cc: number;
+}
+
 interface GamePlayer {
   socketId: string;
   name: string;
@@ -39,11 +58,13 @@ interface GamePlayer {
   jailTurns: number;
   doublesInARow: number;
   disconnected: boolean;
+  jailFreeCards: JailFreeHand;
 }
 
 type TurnPhase =
   | "awaiting-roll"
   | "animating-move"
+  | "showing-card"
   | "awaiting-buy-decision"
   | "awaiting-end-turn";
 
@@ -68,16 +89,53 @@ interface PendingPurchase {
   price: number;
 }
 
+interface LastCardDrawn {
+  deck: DeckId;
+  cardId: number;
+  text: string;
+  /** Per-game seq so clients can re-trigger the modal animation. */
+  seq: number;
+  /** Name of the player who drew it. */
+  playerName: string;
+  playerSocketId: string;
+}
+
+/**
+ * When set, the next resolveLanding for a buyable tile uses this rent rule
+ * instead of the normal one. Only set by card-driven moves
+ * (move-to-nearest with rentMultiplier).
+ */
+interface CardRentOverride {
+  /** "railroad-x" → multiplier × normal RR rent. */
+  /** "utility-x"  → multiplier × dice sum. */
+  kind: "railroad" | "utility";
+  multiplier: number;
+}
+
 interface GameState {
   players: GamePlayer[];
   currentTurnIdx: number;
   turnPhase: TurnPhase;
   lastRoll: [number, number] | null;
   lastMove: LastMove | null;
-  /** tileIdx -> ownerSocketId. Phase 5. */
+  /** tileIdx -> ownerSocketId. Phase 5+. */
   propertyOwnership: Record<number, string>;
   /** Outstanding buy decision, if turnPhase === 'awaiting-buy-decision'. */
   pendingPurchase: PendingPurchase | null;
+  /** Phase 6: chance + CC deck/discard order, by card index. */
+  chanceDeckOrder: number[];
+  chanceDiscardOrder: number[];
+  ccDeckOrder: number[];
+  ccDiscardOrder: number[];
+  /** The card currently being shown to all clients (turnPhase==='showing-card'). */
+  lastCardDrawn: LastCardDrawn | null;
+  /**
+   * Set during card resolution to suppress recursive card draws on a card-
+   * driven landing. Cleared by finalizeTurn (and on every game:roll).
+   */
+  cardResolutionInProgress: boolean;
+  /** When set, next buyable-landing rent calc uses this multiplier. */
+  cardRentOverride: CardRentOverride | null;
   startedAt: number;
 }
 
@@ -183,6 +241,7 @@ function initGameState(players: Player[]): GameState {
       jailTurns: 0,
       doublesInARow: 0,
       disconnected: false,
+      jailFreeCards: { chance: 0, cc: 0 },
     })),
     currentTurnIdx: 0,
     turnPhase: "awaiting-roll",
@@ -190,19 +249,29 @@ function initGameState(players: Player[]): GameState {
     lastMove: null,
     propertyOwnership: {},
     pendingPurchase: null,
+    chanceDeckOrder: shuffleIndices(CHANCE_DECK.length),
+    chanceDiscardOrder: [],
+    ccDeckOrder: shuffleIndices(CC_DECK.length),
+    ccDiscardOrder: [],
+    lastCardDrawn: null,
+    cardResolutionInProgress: false,
+    cardRentOverride: null,
     startedAt: Date.now(),
   };
 }
 
 let moveSeqCounter = 0;
+let cardSeqCounter = 0;
 
 /**
  * Resolve a dice roll for the current player. Mutates `gs` in place and
- * returns the LastMove animation hint for the client. Phase 5: this no
- * longer decides the post-animation phase — that happens after the move
- * is reported done (handled in the end-turn endpoint).
+ * returns the LastMove animation hint for the client.
  */
 function resolveRoll(gs: GameState): LastMove {
+  // Fresh roll → cardResolutionInProgress is reset; next chance/CC tile draws.
+  gs.cardResolutionInProgress = false;
+  gs.cardRentOverride = null;
+
   const player = gs.players[gs.currentTurnIdx];
   const d1 = rollD6();
   const d2 = rollD6();
@@ -329,13 +398,255 @@ function makeMove(
   };
 }
 
+// ---- Card flow ------------------------------------------------------------
+
+/**
+ * Pop the top card from the given deck. Reshuffles from discard if empty
+ * (the discard becomes the new deck order; classic rules use the same shuffle
+ * as game-start but reshuffling is friendlier for v1).
+ */
+function drawCard(gs: GameState, deck: DeckId): { cardId: number } {
+  const orderKey = deck === "chance" ? "chanceDeckOrder" : "ccDeckOrder";
+  const discardKey = deck === "chance" ? "chanceDiscardOrder" : "ccDiscardOrder";
+  if (gs[orderKey].length === 0) {
+    gs[orderKey] = gs[discardKey];
+    gs[discardKey] = [];
+  }
+  const cardId = gs[orderKey].shift()!;
+  return { cardId };
+}
+
+function discardCard(gs: GameState, deck: DeckId, cardId: number) {
+  if (deck === "chance") gs.chanceDiscardOrder.push(cardId);
+  else gs.ccDiscardOrder.push(cardId);
+}
+
+/**
+ * Begin a card draw: pops the top card, sets lastCardDrawn + turnPhase.
+ * Doesn't apply the effect yet — the client acks with `game:card-acked`,
+ * after which `applyCurrentCardEffect` runs.
+ */
+function beginCardDraw(gs: GameState, deck: DeckId) {
+  const player = gs.players[gs.currentTurnIdx];
+  const { cardId } = drawCard(gs, deck);
+  const card = getDeck(deck)[cardId];
+  cardSeqCounter += 1;
+  gs.lastCardDrawn = {
+    deck,
+    cardId,
+    text: card.text,
+    seq: cardSeqCounter,
+    playerName: player.name,
+    playerSocketId: player.socketId,
+  };
+  gs.turnPhase = "showing-card";
+  if (gs.lastMove) {
+    const label = deck === "chance" ? "Chance" : "Community Chest";
+    gs.lastMove.events.push(`${player.name} drew a ${label} card`);
+  }
+}
+
+/**
+ * Apply the current card effect (popped during beginCardDraw, currently
+ * referenced by gs.lastCardDrawn). Sets turnPhase to whatever comes next.
+ *
+ * Returns true if the turn is fully resolved (caller should finalizeTurn);
+ * false if waiting on something (animating-move for follow-up movement, or
+ * awaiting-buy-decision after a card-driven landing on an unowned property).
+ */
+function applyCurrentCardEffect(gs: GameState): boolean {
+  const drawn = gs.lastCardDrawn;
+  if (!drawn) return true; // safety
+  const card = getDeck(drawn.deck)[drawn.cardId];
+  const effect = card.effect;
+  const player = gs.players[gs.currentTurnIdx];
+  const events = gs.lastMove?.events ?? [];
+
+  // Default: card returns to bottom of discard once applied. Held jail-free
+  // cards are the exception.
+  let keepCard = false;
+
+  switch (effect.kind) {
+    case "pay-bank": {
+      player.money -= effect.amount;
+      events.push(`${player.name} paid $${effect.amount} to the bank`);
+      break;
+    }
+    case "receive-bank": {
+      player.money += effect.amount;
+      events.push(`${player.name} received $${effect.amount} from the bank`);
+      break;
+    }
+    case "pay-each": {
+      let total = 0;
+      for (const other of gs.players) {
+        if (other.socketId === player.socketId) continue;
+        if (other.disconnected) continue;
+        other.money += effect.amount;
+        total += effect.amount;
+      }
+      player.money -= total;
+      events.push(`${player.name} paid $${effect.amount} to each player ($${total} total)`);
+      break;
+    }
+    case "receive-each": {
+      let total = 0;
+      for (const other of gs.players) {
+        if (other.socketId === player.socketId) continue;
+        if (other.disconnected) continue;
+        other.money -= effect.amount;
+        total += effect.amount;
+      }
+      player.money += total;
+      events.push(`${player.name} collected $${effect.amount} from each player ($${total} total)`);
+      break;
+    }
+    case "repairs": {
+      // Phase 6 has no houses or hotels yet. Compute zero & note it.
+      const houses = 0;
+      const hotels = 0;
+      const owed = houses * effect.perHouse + hotels * effect.perHotel;
+      if (owed > 0) {
+        player.money -= owed;
+        events.push(`${player.name} paid $${owed} for repairs`);
+      } else {
+        events.push(`${player.name} owed $0 for repairs (no houses or hotels yet)`);
+      }
+      break;
+    }
+    case "get-out-of-jail-free": {
+      if (drawn.deck === "chance") player.jailFreeCards.chance += 1;
+      else player.jailFreeCards.cc += 1;
+      events.push(`${player.name} kept a Get Out of Jail Free card`);
+      keepCard = true;
+      break;
+    }
+    case "go-to-jail": {
+      // Jump straight to jail tile. No pass-go.
+      player.position = JAIL_TILE;
+      player.inJail = true;
+      player.jailTurns = 0;
+      player.doublesInARow = 0;
+      events.push(`${player.name} was sent to Jail`);
+      // Synthesize a teleport "lastMove" so the client moves the token visibly.
+      const move = synthCardMove(player, [JAIL_TILE], true, false, []);
+      gs.lastMove = move;
+      // Discard the card now (we won't re-enter applyCurrentCardEffect).
+      discardCard(gs, drawn.deck, drawn.cardId);
+      gs.cardResolutionInProgress = true;
+      gs.turnPhase = "animating-move";
+      // Turn is "in flight": end-turn handler will finalize after animation.
+      // The recursion guard means resolveLanding will see jail and just close.
+      return false;
+    }
+    case "move-to-tile": {
+      const oldPos = player.position;
+      const target = effect.tileIdx;
+      const passedGo = effect.allowPassGo && willPassGo(oldPos, target);
+      if (passedGo) {
+        player.money += PASS_GO_AWARD;
+        events.push(`${player.name} passed GO, collected $${PASS_GO_AWARD}`);
+      }
+      player.position = target;
+      const path = forwardPath(oldPos, target);
+      // If the path is empty (target == oldPos), still queue a "no-op" so the
+      // client transitions through animating-move cleanly.
+      const useTeleport = path.length === 0;
+      const move = synthCardMove(player, useTeleport ? [target] : path, useTeleport, passedGo, []);
+      events.push(`${player.name} advanced to ${TILES[target].name}`);
+      gs.lastMove = move;
+      discardCard(gs, drawn.deck, drawn.cardId);
+      gs.cardResolutionInProgress = true;
+      gs.turnPhase = "animating-move";
+      return false;
+    }
+    case "move-relative": {
+      const oldPos = player.position;
+      const target = ((oldPos + effect.delta) % NUM_TILES + NUM_TILES) % NUM_TILES;
+      player.position = target;
+      // Backward move: don't grant pass-GO.
+      const move = synthCardMove(player, [target], true, false, []);
+      events.push(`${player.name} moved ${effect.delta > 0 ? "forward" : "back"} ${Math.abs(effect.delta)} → ${TILES[target].name}`);
+      gs.lastMove = move;
+      discardCard(gs, drawn.deck, drawn.cardId);
+      gs.cardResolutionInProgress = true;
+      gs.turnPhase = "animating-move";
+      return false;
+    }
+    case "move-to-nearest": {
+      const oldPos = player.position;
+      const target = findNearestTile(oldPos, effect.kinds);
+      const passedGo = willPassGo(oldPos, target);
+      if (passedGo) {
+        player.money += PASS_GO_AWARD;
+        events.push(`${player.name} passed GO, collected $${PASS_GO_AWARD}`);
+      }
+      player.position = target;
+      const path = forwardPath(oldPos, target);
+      const useTeleport = path.length === 0;
+      const move = synthCardMove(player, useTeleport ? [target] : path, useTeleport, passedGo, []);
+      events.push(`${player.name} advanced to nearest ${effect.kinds.join("/")} → ${TILES[target].name}`);
+      // Set rent override if multiplier is provided.
+      if (effect.rentMultiplier && effect.kinds.length > 0) {
+        gs.cardRentOverride = {
+          kind: effect.kinds[0],
+          multiplier: effect.rentMultiplier,
+        };
+      }
+      gs.lastMove = move;
+      discardCard(gs, drawn.deck, drawn.cardId);
+      gs.cardResolutionInProgress = true;
+      gs.turnPhase = "animating-move";
+      return false;
+    }
+  }
+
+  // Non-move effects: discard (or keep) and finish.
+  if (!keepCard) discardCard(gs, drawn.deck, drawn.cardId);
+  return true;
+}
+
+function synthCardMove(
+  player: GamePlayer,
+  path: number[],
+  teleportLast: boolean,
+  passedGo: boolean,
+  events: string[],
+): LastMove {
+  moveSeqCounter += 1;
+  return {
+    seq: moveSeqCounter,
+    playerSocketId: player.socketId,
+    d1: 0,
+    d2: 0,
+    isDoubles: false,
+    path,
+    teleportLast,
+    passedGo,
+    events,
+  };
+}
+
+/**
+ * True if a forward advance from oldPos to newPos crosses GO. (Doesn't apply
+ * to oldPos===newPos; that's a no-op.)
+ */
+function willPassGo(oldPos: number, newPos: number): boolean {
+  if (oldPos === newPos) return false;
+  return newPos < oldPos;
+}
+
+// ---- Landing -------------------------------------------------------------
+
 /**
  * After a move animation completes, decide what happens on the landed tile.
  * Mutates `gs` (sets turnPhase, pendingPurchase, transfers money) and
  * appends to the LastMove's events array so clients see new log lines.
  *
  * Returns true if the turn is fully resolved (caller should advance turn);
- * returns false if we're now waiting on a buy decision (turnPhase=='awaiting-buy-decision').
+ * returns false if we're now waiting on:
+ *   - turnPhase==='awaiting-buy-decision' (game:buy / game:skip-buy), or
+ *   - turnPhase==='showing-card' (game:card-acked).
  */
 function resolveLanding(gs: GameState): boolean {
   const player = gs.players[gs.currentTurnIdx];
@@ -344,8 +655,8 @@ function resolveLanding(gs: GameState): boolean {
   const move = gs.lastMove;
   const events = move?.events ?? [];
 
-  // If the player ended up in jail (Go-to-Jail tile, or 3-doubles), the
-  // landing is fully handled by resolveRoll. Just close the turn.
+  // If the player ended up in jail (Go-to-Jail tile, 3-doubles, go-to-jail
+  // card), the landing is fully handled by the move logic. Just close the turn.
   if (player.inJail) {
     return true;
   }
@@ -367,11 +678,22 @@ function resolveLanding(gs: GameState): boolean {
     // Owned by another — collect rent.
     const ownerP = gs.players.find((p) => p.socketId === owner);
     const lastSum = (gs.lastRoll?.[0] ?? 0) + (gs.lastRoll?.[1] ?? 0);
-    const rent = computeRent(tileIdx, owner, gs.propertyOwnership, lastSum);
+    let rent: number;
+    const ovr = gs.cardRentOverride;
+    if (ovr && ovr.kind === "railroad" && tile.kind === "railroad") {
+      const normal = computeRent(tileIdx, owner, gs.propertyOwnership, lastSum);
+      rent = normal * ovr.multiplier;
+    } else if (ovr && ovr.kind === "utility" && tile.kind === "utility") {
+      // Utility card: pay multiplier × dice sum, regardless of count.
+      rent = ovr.multiplier * lastSum;
+    } else {
+      rent = computeRent(tileIdx, owner, gs.propertyOwnership, lastSum);
+    }
     if (ownerP && rent > 0) {
       player.money -= rent;
       ownerP.money += rent;
-      events.push(`${player.name} paid $${rent} rent to ${ownerP.name}`);
+      const tag = ovr ? " (card)" : "";
+      events.push(`${player.name} paid $${rent} rent to ${ownerP.name}${tag}`);
     }
     return true;
   }
@@ -388,10 +710,16 @@ function resolveLanding(gs: GameState): boolean {
     return true;
   }
 
-  // Chance / Community Chest — placeholder for phase 6.
+  // Chance / Community Chest.
   if (tile.kind === "chance" || tile.kind === "community-chest") {
-    events.push(`${player.name} drew a card (cards coming in phase 6)`);
-    return true;
+    // Recursion guard: card-driven moves don't trigger another draw.
+    if (gs.cardResolutionInProgress) {
+      events.push(`${player.name} landed on a card tile (no further draw)`);
+      return true;
+    }
+    const deck: DeckId = tile.kind === "chance" ? "chance" : "cc";
+    beginCardDraw(gs, deck);
+    return false; // turnPhase is now 'showing-card'; wait for ack.
   }
 
   // GO, Jail/Just Visiting, Free Parking, Go-to-Jail (already handled): no-op.
@@ -423,6 +751,9 @@ function removePlayerFromRoom(io: SocketIOServer, socketId: string) {
         room.gameState.currentTurnIdx = nextIdx;
         room.gameState.turnPhase = "awaiting-roll";
         room.gameState.pendingPurchase = null;
+        room.gameState.lastCardDrawn = null;
+        room.gameState.cardResolutionInProgress = false;
+        room.gameState.cardRentOverride = null;
         room.gameState.players[nextIdx].doublesInARow = 0;
       }
     }
@@ -473,6 +804,9 @@ function finalizeTurn(gs: GameState) {
 
   gs.pendingPurchase = null;
   gs.lastMove = null;
+  gs.lastCardDrawn = null;
+  gs.cardResolutionInProgress = false;
+  gs.cardRentOverride = null;
 
   if (stillHasTurn) {
     gs.turnPhase = "awaiting-roll";
@@ -636,12 +970,11 @@ io.on("connection", (socket: Socket) => {
   });
 
   // -------- game:end-turn (alias: game:animation-done) --------
-  // Phase 5: this is now the animation-completion signal. After the move
-  // animation finishes, the server resolves the landing tile (rent / tax /
-  // buy decision) and either:
-  //   - closes the turn (no-op landing, owned-by-self, rent paid, tax paid,
-  //     card placeholder), or
-  //   - parks turnPhase at 'awaiting-buy-decision' for an unowned buyable.
+  // Phase 5+: animation-completion signal. Server resolves the landing tile
+  // (rent / tax / buy decision / card draw) and either:
+  //   - closes the turn (no-op landing, owned-by-self, rent paid, tax paid), or
+  //   - parks turnPhase at 'awaiting-buy-decision', or
+  //   - parks turnPhase at 'showing-card' (waits for game:card-acked).
   const handleEndTurn = (_payload: unknown, ack?: unknown) => {
     const cb = typeof ack === "function" ? ack : () => {};
     const code = playerSockets.get(socket.id);
@@ -658,7 +991,7 @@ io.on("connection", (socket: Socket) => {
     if (turnDone) {
       finalizeTurn(gs);
     }
-    // Else: turnPhase is now 'awaiting-buy-decision', wait for game:buy / game:skip-buy.
+    // Else: turnPhase is now 'awaiting-buy-decision' or 'showing-card'.
 
     cb({ ok: true });
     broadcastRoomState(io, code);
@@ -666,6 +999,71 @@ io.on("connection", (socket: Socket) => {
 
   socket.on("game:end-turn", handleEndTurn);
   socket.on("game:animation-done", handleEndTurn);
+
+  // -------- game:card-acked --------
+  // Active player's client signals the card modal has been seen; server
+  // applies the effect.
+  socket.on("game:card-acked", (_payload, ack) => {
+    const cb = typeof ack === "function" ? ack : () => {};
+    const code = playerSockets.get(socket.id);
+    if (!code) return cb({ ok: false, error: "Not in a room" });
+    const room = rooms.get(code);
+    if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+
+    const gs = room.gameState;
+    if (findActivePlayerSocketId(gs) !== socket.id) return cb({ ok: false, error: "Not your turn" });
+    if (gs.turnPhase !== "showing-card" || !gs.lastCardDrawn) {
+      return cb({ ok: false, error: "Nothing to ack" });
+    }
+
+    const turnDone = applyCurrentCardEffect(gs);
+    if (turnDone) {
+      finalizeTurn(gs);
+    }
+    // else: turnPhase is now 'animating-move' (card-driven move) — client
+    // animates and re-emits game:end-turn. Recursion guard prevents another
+    // card draw.
+
+    cb({ ok: true });
+    broadcastRoomState(io, code);
+  });
+
+  // -------- game:use-jail-free --------
+  socket.on("game:use-jail-free", (payload, ack) => {
+    const cb = typeof ack === "function" ? ack : () => {};
+    const source: DeckId = payload?.source === "cc" ? "cc" : "chance";
+    const code = playerSockets.get(socket.id);
+    if (!code) return cb({ ok: false, error: "Not in a room" });
+    const room = rooms.get(code);
+    if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+
+    const gs = room.gameState;
+    if (findActivePlayerSocketId(gs) !== socket.id) return cb({ ok: false, error: "Not your turn" });
+    if (gs.turnPhase !== "awaiting-roll") return cb({ ok: false, error: "Can only use before rolling" });
+    const player = gs.players[gs.currentTurnIdx];
+    if (!player.inJail) return cb({ ok: false, error: "Not in jail" });
+
+    if (source === "chance") {
+      if (player.jailFreeCards.chance <= 0) return cb({ ok: false, error: "No Chance jail-free card" });
+      player.jailFreeCards.chance -= 1;
+      // Find the held card id (the get-out-of-jail-free card in the chance deck is id 8).
+      const cardId = CHANCE_DECK.findIndex((c) => c.effect.kind === "get-out-of-jail-free");
+      if (cardId >= 0) gs.chanceDiscardOrder.push(cardId);
+    } else {
+      if (player.jailFreeCards.cc <= 0) return cb({ ok: false, error: "No Community Chest jail-free card" });
+      player.jailFreeCards.cc -= 1;
+      const cardId = CC_DECK.findIndex((c) => c.effect.kind === "get-out-of-jail-free");
+      if (cardId >= 0) gs.ccDiscardOrder.push(cardId);
+    }
+    player.inJail = false;
+    player.jailTurns = 0;
+    if (gs.lastMove) {
+      gs.lastMove.events.push(`${player.name} used a Get Out of Jail Free card`);
+    }
+
+    cb({ ok: true });
+    broadcastRoomState(io, code);
+  });
 
   // -------- game:buy --------
   socket.on("game:buy", (_payload, ack) => {
@@ -731,12 +1129,49 @@ io.on("connection", (socket: Socket) => {
     broadcastRoomState(io, code);
   });
 
+  // -------- DEBUG: force position (dev only) --------
+  // Useful for exercising card-tile landings during browser smoke tests.
+  // Disabled in production.
+  if (process.env.NODE_ENV !== "production") {
+    socket.on("debug:set-position", (payload, ack) => {
+      const cb = typeof ack === "function" ? ack : () => {};
+      const code = playerSockets.get(socket.id);
+      if (!code) return cb({ ok: false, error: "Not in a room" });
+      const room = rooms.get(code);
+      if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+      const gs = room.gameState;
+      if (findActivePlayerSocketId(gs) !== socket.id) return cb({ ok: false, error: "Not your turn" });
+      const tile = Number(payload?.tile);
+      if (!Number.isInteger(tile) || tile < 0 || tile >= NUM_TILES) {
+        return cb({ ok: false, error: "Bad tile" });
+      }
+      const player = gs.players[gs.currentTurnIdx];
+      player.position = tile;
+      cb({ ok: true });
+      broadcastRoomState(io, code);
+    });
+  }
+
   socket.on("disconnect", (reason) => {
     console.log(`[socket] disconnected id=${socket.id} reason=${reason}`);
     removePlayerFromRoom(io, socket.id);
   });
 });
 
-httpServer.listen(PORT, HOST, () => {
-  console.log(`[monopoly-server] phase 5 listening on http://${HOST}:${PORT}`);
-});
+if (require.main === module) {
+  httpServer.listen(PORT, HOST, () => {
+    console.log(`[monopoly-server] phase 6 listening on http://${HOST}:${PORT}`);
+  });
+}
+
+// Exports for unit tests (cards.test.ts).
+export {
+  initGameState,
+  applyCurrentCardEffect,
+  beginCardDraw,
+  drawCard,
+  discardCard,
+  resolveLanding,
+  finalizeTurn,
+};
+export type { GameState, GamePlayer, TurnPhase };
