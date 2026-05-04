@@ -448,10 +448,29 @@ export function BuyModal({ tileIdx, price, myMoney, onBuy, onSkip }: BuyModalPro
     bodyText = `Price: $${price}`;
   }
 
+  // Phase 10: art-deco banner SVG when this tile belongs to a color group.
+  // Map "blue" group -> "dark-blue" SVG slug to match the file name.
+  const groupSlug =
+    tile.kind === "property" && tile.group
+      ? tile.group === "blue" ? "dark-blue" : tile.group
+      : null;
+  const bandStyle: React.CSSProperties = groupSlug
+    ? {
+        backgroundImage: `url('/art/banner-${groupSlug}.svg')`,
+        backgroundSize: "cover",
+        backgroundPosition: "center",
+        height: 80,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        textShadow: "0 2px 6px rgba(0,0,0,0.85), 0 0 12px rgba(0,0,0,0.5)",
+      }
+    : { background: bandColor };
+
   return (
     <div className="buy-modal-backdrop">
       <div className="buy-modal">
-        <div className="buy-modal-band" style={{ background: bandColor }}>
+        <div className="buy-modal-band" style={bandStyle}>
           {tile.name}
         </div>
         <div className="buy-modal-body">
@@ -548,12 +567,39 @@ export function CardModal({ card, isActive, onAck, autoDismissMs = 2500 }: CardM
             <div className="card-modal-back-icon">{isChance ? "?" : "⌂"}</div>
             <div className="card-modal-back-deck">{deckLabel}</div>
           </div>
-          {/* Front face */}
-          <div className="card-modal-front">
-            <div className="card-modal-deck">{deckLabel}</div>
-            <div className="card-modal-icon">{isChance ? "?" : "⌂"}</div>
-            <div className="card-modal-text">{card.text}</div>
-            <div className="card-modal-foot">
+          {/* Front face — Phase 10 SVG art background */}
+          <div
+            className="card-modal-front"
+            style={{
+              backgroundImage: `url('/art/card-${isChance ? "chance" : "cc"}.svg')`,
+              backgroundSize: "cover",
+              backgroundPosition: "center",
+              justifyContent: "flex-end",
+            }}
+          >
+            <div className="card-modal-deck" style={{ display: "none" }}>{deckLabel}</div>
+            <div className="card-modal-icon" style={{ display: "none" }}>{isChance ? "?" : "⌂"}</div>
+            <div
+              className="card-modal-text"
+              style={{
+                background:
+                  "linear-gradient(to top, rgba(0,0,0,0.85), rgba(0,0,0,0.55) 60%, transparent)",
+                padding: "24px 14px 16px",
+                borderRadius: 8,
+                color: "#ffffff",
+                textShadow: "0 2px 6px rgba(0,0,0,0.85)",
+                flex: "0 0 auto",
+              }}
+            >{card.text}</div>
+            <div
+              className="card-modal-foot"
+              style={{
+                color: "#ffffff",
+                borderTop: "1px solid rgba(255,255,255,0.35)",
+                background: "rgba(0,0,0,0.55)",
+                padding: "10px 14px",
+              }}
+            >
               <span className="card-modal-drawer">{card.playerName}</span>
               <button className="btn btn-secondary card-modal-ok" onClick={handleOk}>
                 OK
@@ -1011,7 +1057,13 @@ export function GameOverOverlay({ winnerId, players, ownership, building, onBack
   }, []);
 
   return (
-    <div className="gameover-backdrop gameover-backdrop-flyover">
+    <div
+      className="gameover-backdrop gameover-backdrop-flyover"
+      style={{
+        background:
+          "linear-gradient(rgba(5,10,18,0.35), rgba(5,10,18,0.35)), url('/art/win-backdrop.svg') center/cover",
+      }}
+    >
       {/* CSS confetti rain — purely decorative. */}
       <div className="confetti-container" aria-hidden>
         {Array.from({ length: 100 }).map((_, i) => (
