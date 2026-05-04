@@ -24,6 +24,12 @@ export default defineConfig({
     outDir: "dist",
     sourcemap: false,
     target: "es2020",
+    // Phase 27: disable modulePreload links for lazy chunks. By default vite
+    // emits <link rel="modulepreload"> for every chunk in the graph including
+    // lazy ones — that defeats React.lazy because the browser eagerly fetches
+    // three.js / rapier on landing. Disabling globally means the browser only
+    // requests each chunk when the dynamic import actually fires.
+    modulePreload: false,
     cssCodeSplit: true,
     minify: "esbuild",
     chunkSizeWarningLimit: 800,
