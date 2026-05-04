@@ -1,5 +1,10 @@
-// In-game HUD: top bar of player cards, bottom-right dice/roll panel, log strip.
+// In-game HUD: top bar of player cards, bottom-right roll panel, log strip.
 // Pure HTML/CSS overlay on top of the persistent <Canvas>.
+//
+// Phase 4: the dice are rendered as physics objects in the 3D scene now, so
+// the HUD's old big-numeric DiceFace boxes are gone. We keep a small
+// "= sum" readout next to the roll button as a textual confirmation that
+// matches what the dice show after they settle.
 
 import type { GamePlayer, GameState, Player } from "./types";
 
@@ -53,14 +58,6 @@ interface DicePanelProps {
   rolling: boolean;
 }
 
-function DiceFace({ value }: { value: number }) {
-  return (
-    <div className="dice-face">
-      <span>{value}</span>
-    </div>
-  );
-}
-
 export function DicePanel({ gameState, selfId, onRoll, rolling }: DicePanelProps) {
   const me = gameState.players.find((p) => p.socketId === selfId);
   const active = gameState.players[gameState.currentTurnIdx];
@@ -71,11 +68,8 @@ export function DicePanel({ gameState, selfId, onRoll, rolling }: DicePanelProps
   return (
     <div className="dice-panel">
       {gameState.lastRoll && d1 != null && d2 != null && (
-        <div className="dice-row">
-          <DiceFace value={d1} />
-          <span className="dice-plus">+</span>
-          <DiceFace value={d2} />
-          <span className="dice-eq">= {d1 + d2}</span>
+        <div className="dice-row" style={{ justifyContent: "center" }}>
+          <span className="dice-eq">last roll: {d1} + {d2} = {d1 + d2}</span>
           {gameState.lastMove?.isDoubles && <span className="dice-doubles">DOUBLES!</span>}
         </div>
       )}

@@ -1,5 +1,8 @@
 // Phase 3 procedural Monopoly board: dark-green felt base + 40 thin tile
 // boxes with property color bands and name labels. No textures, no GLTFs.
+//
+// Phase 4: tweaked shadows — the board only RECEIVES shadows (so tokens and
+// dice cast crisp shadows onto it). Tiles themselves don't cast.
 
 import { Text } from "@react-three/drei";
 import {
@@ -79,15 +82,15 @@ function BoardTile({ tile }: BoardTileProps) {
 
   return (
     <group>
-      {/* Tile body */}
-      <mesh position={[x, TILE_Y, z]} receiveShadow castShadow>
+      {/* Tile body — receives shadows from tokens/dice but doesn't cast its own. */}
+      <mesh position={[x, TILE_Y, z]} receiveShadow castShadow={false}>
         <boxGeometry args={[width, TILE_THICKNESS, depth]} />
         <meshStandardMaterial color={TILE_BG} roughness={0.85} />
       </mesh>
 
       {/* Color band (property/railroad) */}
       {band && (
-        <mesh position={[bandX, bandH / 2 + TILE_Y - 0.01, bandZ]}>
+        <mesh position={[bandX, bandH / 2 + TILE_Y - 0.01, bandZ]} receiveShadow>
           <boxGeometry args={[bandWidth, 0.012, bandDepth]} />
           <meshStandardMaterial color={band} roughness={0.6} />
         </mesh>
@@ -155,8 +158,8 @@ function labelFontSize(side: SideKind, tile: Tile): number {
 export function Board() {
   return (
     <group>
-      {/* Felt base — extends slightly past the tile ring. */}
-      <mesh position={[0, -BOARD_THICKNESS / 2, 0]} receiveShadow>
+      {/* Felt base — receives shadows from tokens/dice, doesn't cast its own. */}
+      <mesh position={[0, -BOARD_THICKNESS / 2, 0]} receiveShadow castShadow={false}>
         <boxGeometry args={[BOARD_SIZE + 0.4, BOARD_THICKNESS, BOARD_SIZE + 0.4]} />
         <meshStandardMaterial color={FELT} roughness={0.95} />
       </mesh>

@@ -1,12 +1,18 @@
 // Single persistent <Canvas> that swaps content based on the current view.
 // Keeping a single Canvas avoids GL-context teardown when toggling views.
+//
+// Phase 4: in-game scene now wraps its world in <Physics> and renders the
+// physics dice arena alongside the board + tokens. Lighting/shadows bumped
+// so the GLB tokens read with depth.
 
 import { Canvas, useThree } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
+import { Physics } from "@react-three/rapier";
 import { useEffect, useRef } from "react";
 import type { Mesh } from "three";
 import { useFrame } from "@react-three/fiber";
 import { Board } from "./Board";
+import { DiceArena } from "./DiceArena";
 import { Tokens } from "./Tokens";
 import type { GameState } from "./types";
 import { BOARD_SIZE } from "./board";
@@ -60,13 +66,15 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
   return (
     <>
       <CameraSetup position={[0, 14, 11]} />
-      <ambientLight intensity={0.4} />
+      {/* Bumped a touch so tinted GLBs don't go pitch-black on undersides. */}
+      <ambientLight intensity={0.55} />
       <directionalLight
         position={[10, 15, 5]}
-        intensity={1.1}
+        intensity={1.6}
         castShadow
-        shadow-mapSize-width={1024}
-        shadow-mapSize-height={1024}
+        shadow-mapSize-width={2048}
+        shadow-mapSize-height={2048}
+        shadow-bias={-0.0005}
         shadow-camera-near={1}
         shadow-camera-far={40}
         shadow-camera-left={-(BOARD_SIZE / 2 + 2)}
@@ -74,14 +82,17 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
         shadow-camera-top={BOARD_SIZE / 2 + 2}
         shadow-camera-bottom={-(BOARD_SIZE / 2 + 2)}
       />
-      <directionalLight position={[-8, 6, -6]} intensity={0.45} color="#cfd8ff" />
+      <directionalLight position={[-8, 6, -6]} intensity={0.5} color="#cfd8ff" />
 
-      <Board />
-      <Tokens
-        players={gameState.players}
-        lastMove={gameState.lastMove}
-        onMoveComplete={onMoveComplete}
-      />
+      <Physics gravity={[0, -9.81, 0]}>
+        <Board />
+        <Tokens
+          players={gameState.players}
+          lastMove={gameState.lastMove}
+          onMoveComplete={onMoveComplete}
+        />
+        <DiceArena gameState={gameState} />
+      </Physics>
 
       <OrbitControls
         enablePan={false}

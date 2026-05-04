@@ -1,12 +1,18 @@
 // Phase 3 root component. View states: landing -> lobby -> in-game.
 // In-game wires dice + token movement + turn engine; the HUD overlays
 // the persistent <Canvas>.
+//
+// Phase 4: end-turn timer accounts for the new physics-dice phase before the
+// per-tile token hop begins. DICE_PHASE_MS comes from DiceArena so the three
+// places that key off the same delay (App, Tokens, dice arena itself) stay
+// in lockstep.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getSocket } from "./socket";
 import { Landing } from "./Landing";
 import { Lobby } from "./Lobby";
 import { GameCanvas } from "./Scene";
+import { DICE_PHASE_MS } from "./DiceArena";
 import { DicePanel, EventLog, PlayerStrip } from "./HUD";
 import type { Ack, Room } from "./types";
 import { TOKEN_COLORS } from "./types";
@@ -51,6 +57,9 @@ export default function App() {
   // Active-player timer: drive `game:end-turn` from a setTimeout matching the
   // animation duration, decoupled from R3F's useFrame so the turn engine
   // progresses even if the tab is hidden / WebGL is paused.
+  //
+  // Phase 4: the visual sequence is DICE_PHASE_MS (dice physics + snap + hold)
+  // followed by path.length * HOP_MS (per-tile hops). End-turn fires after both.
   const lastMoveSeq = room?.gameState?.lastMove?.seq ?? null;
   useEffect(() => {
     const gs = room?.gameState;
@@ -65,8 +74,9 @@ export default function App() {
     const moverPresent = gs.players.some(
       (p) => p.socketId === move.playerSocketId && !p.disconnected,
     );
-    const fireImmediately = move.path.length === 0 || !moverPresent;
-    const delayMs = fireImmediately ? 0 : move.path.length * HOP_MS + 60;
+    const delayMs = !moverPresent
+      ? 0
+      : DICE_PHASE_MS + move.path.length * HOP_MS + 60;
 
     const seq = move.seq;
     const t = window.setTimeout(() => {
