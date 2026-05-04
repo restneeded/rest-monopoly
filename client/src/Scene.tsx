@@ -22,7 +22,7 @@ import * as THREE from "three";
 import type { Mesh, PerspectiveCamera } from "three";
 import { Board } from "./Board";
 import { DiceArena } from "./DiceArena";
-import { Tokens } from "./Tokens";
+import { Tokens, TokenLandingFX } from "./Tokens";
 import type { GameState } from "./types";
 import { BOARD_SIZE, tileTransform } from "./board";
 import { easeInOutCubic, clamp01, lerp } from "./anim";
@@ -211,6 +211,12 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
           onMoveComplete={onMoveComplete}
           currentTurnIdx={gameState.currentTurnIdx}
           spotlightWinnerId={spotlightWinnerId}
+        />
+        {/* Phase 13: rendered as a separate sibling group so the FX no longer
+            destabilises the main token group (deferred phase-12 fix). */}
+        <TokenLandingFX
+          players={gameState.players}
+          lastMove={gameState.lastMove}
         />
         <DiceArena gameState={gameState} />
       </Physics>

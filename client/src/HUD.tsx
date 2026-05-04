@@ -1,17 +1,20 @@
-// In-game HUD: top bar of player cards, bottom-right roll panel, log strip,
-// buy modal, money-flash pulses.
+// In-game HUD components.
 //
-// Phase 6 additions:
-//   - CardModal: auto-dismissing card draw display, themed for chance/CC.
-//   - PlayerStrip property panel shows jail-free card counts when held.
-//   - DicePanel "Use Jail-Free Card" buttons in the in-jail variant.
-//
-// Phase 8 additions:
-//   - TradeButton + TradeModal (compose / send a trade).
-//   - IncomingTradeModal (target accepts/declines).
-//   - PendingPaymentModal (forced; settle vs declare bankruptcy).
-//   - GameOverOverlay (winner celebration with confetti).
-//   - PlayerStrip greys out bankrupt players + shows BANKRUPT tag.
+// Phase 13 redesign:
+//   - PlayerStrip simplified to a horizontal info row at the top (no inline
+//     property controls — those moved to the right-rail MyPropertiesPanel for
+//     self, and a tiny clickable list for other players).
+//   - DicePanel reskinned as a HUGE bottom action bar (Roll vs Waiting vs
+//     Trade-only) so it's always obvious what to do.
+//   - NEW MyPropertiesPanel: collapsible right-rail with color-grouped
+//     property cards + mortgage / build / sell controls.
+//   - NEW SimpleTradeModal: 3-step partner→offer→confirm flow with big
+//     clickable mini-cards, sliders, and a clear send button.
+//   - IncomingTradeModal restyled with bigger "Accept" / "Decline" buttons +
+//     slide-in animation.
+//   - EventLog widened a touch (last 6 events).
+// Server protocol unchanged — `game:propose-trade` / `game:respond-trade`
+// payload shape is identical.
 
 import { useEffect, useMemo, useState } from "react";
 import type {
@@ -26,6 +29,9 @@ interface Pulse {
   label: string;
 }
 
+// ---------------------------------------------------------------------------
+// PlayerStrip — top horizontal row.
+// ---------------------------------------------------------------------------
 interface PlayerStripProps {
   players: GamePlayer[];
   lobbyPlayers: Player[];
@@ -34,16 +40,11 @@ interface PlayerStripProps {
   ownership: Record<number, string>;
   building: Record<number, BuildingState>;
   moneyPulses: Record<string, Pulse>;
-  onBuildHouse: (tileIdx: number) => void;
-  onSellHouse: (tileIdx: number) => void;
-  onMortgage: (tileIdx: number) => void;
-  onUnmortgage: (tileIdx: number) => void;
 }
 
-export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, ownership, building, moneyPulses, onBuildHouse, onSellHouse, onMortgage, onUnmortgage }: PlayerStripProps) {
+export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, ownership, building, moneyPulses }: PlayerStripProps) {
   const [openOwnerId, setOpenOwnerId] = useState<string | null>(null);
 
-  // Group ownership by ownerSocketId for quick lookup.
   const ownedByPlayer: Record<string, number[]> = {};
   for (const [tileIdxStr, ownerId] of Object.entries(ownership)) {
     const idx = Number(tileIdxStr);
@@ -67,7 +68,7 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
         return (
           <div
             key={p.socketId}
-            className={`pcard ${isActive ? "pcard-active" : ""} ${p.disconnected ? "pcard-off" : ""} ${p.bankrupt ? "pcard-bankrupt" : ""} ${flashClass}`}
+            className={`pcard pcard-v2 ${isActive ? "pcard-active" : ""} ${p.disconnected ? "pcard-off" : ""} ${p.bankrupt ? "pcard-bankrupt" : ""} ${flashClass}`}
             data-pulse-key={pulse?.key}
             data-socket-id={p.socketId}
             style={{ borderTopColor: p.color }}
@@ -97,58 +98,107 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
               )}
               {isActive && <span className="pcard-turn">TURN</span>}
             </div>
-            <button
-              className="pcard-props"
-              onClick={() => setOpenOwnerId(open ? null : p.socketId)}
-              title="Toggle property list"
-            >
-              Properties: <strong>{owned.length}</strong>
-              {jfTotal > 0 && <span className="pcard-jf-tag">🎴 {jfTotal}</span>}
-              <span className="caret">{open ? "▾" : "▸"}</span>
-            </button>
-            {open && (
+            {/* Self never expands here — uses MyPropertiesPanel rail. */}
+            {!isSelf && (
+              <button
+                className="pcard-props"
+                onClick={() => setOpenOwnerId(open ? null : p.socketId)}
+                title="View their properties"
+              >
+                Properties: <strong>{owned.length}</strong>
+                {jfTotal > 0 && <span className="pcard-jf-tag">🎴 {jfTotal}</span>}
+                <span className="caret">{open ? "▾" : "▸"}</span>
+              </button>
+            )}
+            {isSelf && (
+              <div className="pcard-self-summary">
+                Properties: <strong>{owned.length}</strong>
+                {jfTotal > 0 && <span className="pcard-jf-tag">🎴 {jfTotal}</span>}
+              </div>
+            )}
+            {!isSelf && open && (
               <div className="pcard-prop-list">
                 {jfTotal > 0 && (
                   <div className="pcard-prop-jf">
-                    🎴 Jail-free cards: <strong>{jfTotal}</strong>
-                    {" "}({p.jailFreeCards.chance} Chance, {p.jailFreeCards.cc} CC)
+                    🎴 Jail-free: <strong>{jfTotal}</strong>
+                    {" "}({p.jailFreeCards.chance} Ch, {p.jailFreeCards.cc} CC)
                   </div>
                 )}
-                {owned.length > 0 ? (
-                  isSelf ? (
-                    <PropertyControls
-                      owned={owned}
-                      myMoney={p.money}
-                      ownership={ownership}
-                      building={building}
-                      onBuildHouse={onBuildHouse}
-                      onSellHouse={onSellHouse}
-                      onMortgage={onMortgage}
-                      onUnmortgage={onUnmortgage}
-                    />
-                  ) : owned.map((idx) => {
-                    const t = TILES[idx];
-                    const dotColor =
-                      t.kind === "property" && t.group ? COLOR_GROUP_HEX[t.group]
-                      : t.kind === "railroad" ? RAILROAD_HEX
-                      : t.kind === "utility" ? UTILITY_HEX
-                      : "#888";
-                    const b = building[idx];
-                    const housesIcon = b && b.houses === 5 ? " 🏨" : b && b.houses > 0 ? " " + "🏠".repeat(b.houses) : "";
-                    const mort = b?.mortgaged ? " (mortgaged)" : "";
-                    return (
-                      <div key={idx} className="pcard-prop-row">
-                        <span className="prop-dot" style={{ background: dotColor }} />
-                        <span className="prop-name">{t.name}{housesIcon}{mort}</span>
-                      </div>
-                    );
-                  })
-                ) : <div className="pcard-prop-empty">— no properties yet —</div>}
+                {owned.length > 0 ? owned.map((idx) => {
+                  const t = TILES[idx];
+                  const dotColor =
+                    t.kind === "property" && t.group ? COLOR_GROUP_HEX[t.group]
+                    : t.kind === "railroad" ? RAILROAD_HEX
+                    : t.kind === "utility" ? UTILITY_HEX
+                    : "#888";
+                  const b = building[idx];
+                  const housesIcon = b && b.houses === 5 ? " 🏨" : b && b.houses > 0 ? " " + "🏠".repeat(b.houses) : "";
+                  const mort = b?.mortgaged ? " (M)" : "";
+                  return (
+                    <div key={idx} className="pcard-prop-row">
+                      <span className="prop-dot" style={{ background: dotColor }} />
+                      <span className="prop-name">{t.name}{housesIcon}{mort}</span>
+                    </div>
+                  );
+                }) : <div className="pcard-prop-empty">— no properties yet —</div>}
               </div>
             )}
           </div>
         );
       })}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// MyPropertiesPanel — right-rail collapsible panel with mortgage/build/sell.
+// ---------------------------------------------------------------------------
+interface MyPropertiesPanelProps {
+  selfId: string;
+  myMoney: number;
+  ownership: Record<number, string>;
+  building: Record<number, BuildingState>;
+  onBuildHouse: (tileIdx: number) => void;
+  onSellHouse: (tileIdx: number) => void;
+  onMortgage: (tileIdx: number) => void;
+  onUnmortgage: (tileIdx: number) => void;
+}
+
+export function MyPropertiesPanel({ selfId, myMoney, ownership, building, onBuildHouse, onSellHouse, onMortgage, onUnmortgage }: MyPropertiesPanelProps) {
+  const [open, setOpen] = useState(true);
+
+  const owned = useMemo(() => {
+    const o: number[] = [];
+    for (const [k, v] of Object.entries(ownership)) {
+      if (v === selfId) o.push(Number(k));
+    }
+    o.sort((a, b) => a - b);
+    return o;
+  }, [ownership, selfId]);
+
+  return (
+    <div className={`my-props-rail ${open ? "" : "my-props-rail-closed"}`}>
+      <button className="my-props-toggle" onClick={() => setOpen((o) => !o)}>
+        {open ? "▸" : "◂"} My Properties <span className="my-props-count">{owned.length}</span>
+      </button>
+      {open && (
+        <div className="my-props-body">
+          {owned.length === 0 ? (
+            <div className="my-props-empty">No properties yet — buy one when you land on it.</div>
+          ) : (
+            <PropertyControls
+              owned={owned}
+              myMoney={myMoney}
+              ownership={ownership}
+              building={building}
+              onBuildHouse={onBuildHouse}
+              onSellHouse={onSellHouse}
+              onMortgage={onMortgage}
+              onUnmortgage={onUnmortgage}
+            />
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -164,14 +214,7 @@ interface PropertyControlsProps {
   onUnmortgage: (tileIdx: number) => void;
 }
 
-/**
- * Phase 7: list of owned properties, grouped by color group when applicable.
- * For each color group the player fully owns + none mortgaged: shows
- * +House / -House controls per property (with even-build/even-sell state).
- * For all owned properties: shows mortgage / unmortgage toggle.
- */
 function PropertyControls({ owned, myMoney, ownership, building, onBuildHouse, onSellHouse, onMortgage, onUnmortgage }: PropertyControlsProps) {
-  // Partition owned tiles by color group + non-property buyables.
   const propsByGroup: Record<string, number[]> = {};
   const nonPropBuyables: number[] = [];
   for (const idx of owned) {
@@ -195,7 +238,6 @@ function PropertyControls({ owned, myMoney, ownership, building, onBuildHouse, o
     const b = building[idx] ?? { houses: 0, mortgaged: false };
     const houseCost = t.houseCost ?? 0;
 
-    // Even-build: buildable iff this house count <= MIN of others.
     let minOther = Infinity;
     let maxOther = 0;
     for (const i of groupTilesIdxs) {
@@ -205,31 +247,19 @@ function PropertyControls({ owned, myMoney, ownership, building, onBuildHouse, o
       if (c > maxOther) maxOther = c;
     }
     const canBuild =
-      ownAll &&
-      ownsAllInGroup &&
-      !groupHasMortgaged &&
-      b.houses < 5 &&
-      b.houses <= minOther &&
-      myMoney >= houseCost;
+      ownAll && ownsAllInGroup && !groupHasMortgaged &&
+      b.houses < 5 && b.houses <= minOther && myMoney >= houseCost;
 
     const buildTip = !ownAll
       ? "Need full color group"
-      : groupHasMortgaged
-      ? "Cannot build with mortgaged property in group"
-      : b.houses >= 5
-      ? "Already a hotel"
-      : b.houses > minOther
-      ? "Build on smaller properties first (even-build rule)"
-      : myMoney < houseCost
-      ? `Need $${houseCost}`
-      : `Build for $${houseCost}`;
+      : groupHasMortgaged ? "Sell mortgages first"
+      : b.houses >= 5 ? "Already a hotel"
+      : b.houses > minOther ? "Build evenly"
+      : myMoney < houseCost ? `Need $${houseCost}`
+      : `+ House $${houseCost}`;
 
     const canSell = b.houses >= 1 && b.houses >= maxOther;
-    const sellTip = b.houses < 1
-      ? "No houses to sell"
-      : b.houses < maxOther
-      ? "Sell from larger properties first (even-sell rule)"
-      : `Sell for +$${Math.floor(houseCost / 2)}`;
+    const sellTip = b.houses < 1 ? "No houses" : b.houses < maxOther ? "Sell evenly" : `Sell +$${Math.floor(houseCost / 2)}`;
 
     const houseIcon =
       b.houses === 5 ? "🏨" :
@@ -250,40 +280,12 @@ function PropertyControls({ owned, myMoney, ownership, building, onBuildHouse, o
           <span className="prop-houses">{houseIcon}</span>
         </div>
         <div className="prop-row-buttons">
-          <button
-            className="btn-mini btn-build"
-            disabled={!canBuild}
-            title={buildTip}
-            onClick={() => onBuildHouse(idx)}
-          >
-            +🏠 ${houseCost}
-          </button>
-          <button
-            className="btn-mini btn-sell"
-            disabled={!canSell}
-            title={sellTip}
-            onClick={() => onSellHouse(idx)}
-          >
-            −🏠
-          </button>
+          <button className="btn-mini btn-build" disabled={!canBuild} title={buildTip} onClick={() => onBuildHouse(idx)}>+🏠 ${houseCost}</button>
+          <button className="btn-mini btn-sell" disabled={!canSell} title={sellTip} onClick={() => onSellHouse(idx)}>−🏠</button>
           {b.mortgaged ? (
-            <button
-              className="btn-mini btn-unmortgage"
-              disabled={!canUnmortgage}
-              title={canUnmortgage ? `Unmortgage for $${unmortgageCost}` : `Need $${unmortgageCost}`}
-              onClick={() => onUnmortgage(idx)}
-            >
-              Unmortgage ${unmortgageCost}
-            </button>
+            <button className="btn-mini btn-unmortgage" disabled={!canUnmortgage} title={canUnmortgage ? `Unmortgage $${unmortgageCost}` : `Need $${unmortgageCost}`} onClick={() => onUnmortgage(idx)}>Unmortgage ${unmortgageCost}</button>
           ) : (
-            <button
-              className="btn-mini btn-mortgage"
-              disabled={!canMortgage}
-              title={!canMortgage ? "Sell houses in this group first" : `Mortgage for +$${mortgageVal}`}
-              onClick={() => onMortgage(idx)}
-            >
-              Mortgage +${mortgageVal}
-            </button>
+            <button className="btn-mini btn-mortgage" disabled={!canMortgage} title={!canMortgage ? "Sell houses first" : `Mortgage +$${mortgageVal}`} onClick={() => onMortgage(idx)}>Mortgage +${mortgageVal}</button>
           )}
         </div>
       </div>
@@ -305,22 +307,9 @@ function PropertyControls({ owned, myMoney, ownership, building, onBuildHouse, o
         </div>
         <div className="prop-row-buttons">
           {b.mortgaged ? (
-            <button
-              className="btn-mini btn-unmortgage"
-              disabled={!canUnmortgage}
-              title={canUnmortgage ? `Unmortgage for $${unmortgageCost}` : `Need $${unmortgageCost}`}
-              onClick={() => onUnmortgage(idx)}
-            >
-              Unmortgage ${unmortgageCost}
-            </button>
+            <button className="btn-mini btn-unmortgage" disabled={!canUnmortgage} title={canUnmortgage ? `Unmortgage $${unmortgageCost}` : `Need $${unmortgageCost}`} onClick={() => onUnmortgage(idx)}>Unmortgage ${unmortgageCost}</button>
           ) : (
-            <button
-              className="btn-mini btn-mortgage"
-              onClick={() => onMortgage(idx)}
-              title={`Mortgage for +$${mortgageVal}`}
-            >
-              Mortgage +${mortgageVal}
-            </button>
+            <button className="btn-mini btn-mortgage" onClick={() => onMortgage(idx)} title={`Mortgage +$${mortgageVal}`}>Mortgage +${mortgageVal}</button>
           )}
         </div>
       </div>
@@ -350,18 +339,24 @@ function PropertyControls({ owned, myMoney, ownership, building, onBuildHouse, o
   );
 }
 
+// ---------------------------------------------------------------------------
+// DicePanel — bottom-center action bar.
+// ---------------------------------------------------------------------------
 interface DicePanelProps {
   gameState: GameState;
   selfId: string;
   onRoll: () => void;
   rolling: boolean;
   onUseJailFree?: (source: "chance" | "cc") => void;
+  onOpenTrade: () => void;
+  tradeEnabled: boolean;
+  hasIncomingTrade: boolean;
 }
 
-export function DicePanel({ gameState, selfId, onRoll, rolling, onUseJailFree }: DicePanelProps) {
+export function DicePanel({ gameState, selfId, onRoll, rolling, onUseJailFree, onOpenTrade, tradeEnabled, hasIncomingTrade }: DicePanelProps) {
   const me = gameState.players.find((p) => p.socketId === selfId);
   const active = gameState.players[gameState.currentTurnIdx];
-  const isMyTurn = active && active.socketId === selfId;
+  const isMyTurn = !!(active && active.socketId === selfId);
   const canRoll = isMyTurn && gameState.turnPhase === "awaiting-roll" && !rolling && me && !me.disconnected;
   const [d1, d2] = gameState.lastRoll ?? [null, null];
   const inJail = isMyTurn && me?.inJail && gameState.turnPhase === "awaiting-roll";
@@ -369,40 +364,63 @@ export function DicePanel({ gameState, selfId, onRoll, rolling, onUseJailFree }:
   const jfCC = me?.jailFreeCards?.cc ?? 0;
 
   return (
-    <div className="dice-panel">
-      {gameState.lastRoll && d1 != null && d2 != null && (
-        <div className="dice-row" style={{ justifyContent: "center" }}>
-          <span className="dice-eq">last roll: {d1} + {d2} = {d1 + d2}</span>
-          {gameState.lastMove?.isDoubles && <span className="dice-doubles">DOUBLES!</span>}
-        </div>
-      )}
-
-      {inJail && (jfChance > 0 || jfCC > 0) && onUseJailFree && (
-        <div className="jail-free-row">
-          {jfChance > 0 && (
-            <button className="btn btn-secondary jf-btn" onClick={() => onUseJailFree("chance")}>
-              Use Jail Free (Chance · {jfChance})
-            </button>
-          )}
-          {jfCC > 0 && (
-            <button className="btn btn-secondary jf-btn" onClick={() => onUseJailFree("cc")}>
-              Use Jail Free (CC · {jfCC})
-            </button>
-          )}
-        </div>
-      )}
-
-      {isMyTurn ? (
-        <button className="btn btn-primary dice-btn" onClick={onRoll} disabled={!canRoll}>
-          {rolling ? "Rolling…" : gameState.turnPhase === "awaiting-roll" ? "🎲 Roll Dice" : "Animating…"}
+    <div className="action-bar">
+      <div className="action-bar-left">
+        {gameState.lastRoll && d1 != null && d2 != null && (
+          <div className="action-bar-roll">
+            <span className="dice-eq">last: {d1} + {d2} = {d1 + d2}</span>
+            {gameState.lastMove?.isDoubles && <span className="dice-doubles">DOUBLES!</span>}
+          </div>
+        )}
+      </div>
+      <div className="action-bar-center">
+        {inJail && (jfChance > 0 || jfCC > 0) && onUseJailFree && (
+          <div className="jail-free-row">
+            {jfChance > 0 && (
+              <button className="btn btn-secondary jf-btn" onClick={() => onUseJailFree("chance")}>
+                Jail-Free (Ch · {jfChance})
+              </button>
+            )}
+            {jfCC > 0 && (
+              <button className="btn btn-secondary jf-btn" onClick={() => onUseJailFree("cc")}>
+                Jail-Free (CC · {jfCC})
+              </button>
+            )}
+          </div>
+        )}
+        {isMyTurn ? (
+          <button
+            className="action-roll-btn"
+            onClick={onRoll}
+            disabled={!canRoll}
+            title={canRoll ? "Roll the dice" : rolling ? "Rolling…" : "Animating…"}
+          >
+            {rolling ? "Rolling…" : gameState.turnPhase === "awaiting-roll" ? <>🎲<span>Roll Dice</span></> : "Animating…"}
+          </button>
+        ) : (
+          <div className="action-wait">
+            <span className="action-wait-spinner" />
+            Waiting for <strong>{active?.name ?? "…"}</strong>
+          </div>
+        )}
+      </div>
+      <div className="action-bar-right">
+        <button
+          className={`action-trade-btn ${hasIncomingTrade ? "action-trade-btn-incoming" : ""}`}
+          onClick={onOpenTrade}
+          disabled={!tradeEnabled}
+          title="Propose a trade"
+        >
+          🤝 Trade {hasIncomingTrade && <span className="trade-badge">!</span>}
         </button>
-      ) : (
-        <div className="dice-wait">Waiting for {active?.name ?? "…"}</div>
-      )}
+      </div>
     </div>
   );
 }
 
+// ---------------------------------------------------------------------------
+// EventLog
+// ---------------------------------------------------------------------------
 interface EventLogProps {
   events: string[];
 }
@@ -411,13 +429,16 @@ export function EventLog({ events }: EventLogProps) {
   if (!events.length) return null;
   return (
     <div className="event-log">
-      {events.slice(-4).map((e, i) => (
-        <div key={i} className="event-row">{e}</div>
+      {events.slice(-6).map((e, i, arr) => (
+        <div key={i} className="event-row" style={{ opacity: 0.4 + (0.6 * (i + 1)) / arr.length }}>{e}</div>
       ))}
     </div>
   );
 }
 
+// ---------------------------------------------------------------------------
+// BuyModal
+// ---------------------------------------------------------------------------
 interface BuyModalProps {
   tileIdx: number;
   price: number;
@@ -448,8 +469,6 @@ export function BuyModal({ tileIdx, price, myMoney, onBuy, onSkip }: BuyModalPro
     bodyText = `Price: $${price}`;
   }
 
-  // Phase 10: art-deco banner SVG when this tile belongs to a color group.
-  // Map "blue" group -> "dark-blue" SVG slug to match the file name.
   const groupSlug =
     tile.kind === "property" && tile.group
       ? tile.group === "blue" ? "dark-blue" : tile.group
@@ -476,16 +495,10 @@ export function BuyModal({ tileIdx, price, myMoney, onBuy, onSkip }: BuyModalPro
         <div className="buy-modal-body">
           <p className="buy-modal-info">{bodyText}</p>
           <div className="buy-modal-cash">Your cash: <strong>${myMoney.toLocaleString()}</strong></div>
-          {!canAfford && (
-            <div className="buy-modal-warn">Not enough money to buy.</div>
-          )}
+          {!canAfford && <div className="buy-modal-warn">Not enough money to buy.</div>}
           <div className="buy-modal-buttons">
-            <button className="btn btn-primary" onClick={onBuy} disabled={!canAfford}>
-              Buy for ${price}
-            </button>
-            <button className="btn btn-secondary" onClick={onSkip}>
-              Skip
-            </button>
+            <button className="btn btn-primary" onClick={onBuy} disabled={!canAfford}>Buy for ${price}</button>
+            <button className="btn btn-secondary" onClick={onSkip}>Skip</button>
           </div>
         </div>
       </div>
@@ -493,24 +506,16 @@ export function BuyModal({ tileIdx, price, myMoney, onBuy, onSkip }: BuyModalPro
   );
 }
 
+// ---------------------------------------------------------------------------
+// CardModal (unchanged from phase 12)
+// ---------------------------------------------------------------------------
 interface CardModalProps {
   card: LastCardDrawn;
   isActive: boolean;
-  /** Called when the active player's modal auto-dismisses or is OK'd. */
   onAck: () => void;
-  /** ms before auto-dismiss. */
   autoDismissMs?: number;
 }
 
-/**
- * Card-draw modal. Phase 9 polish:
- *   - 3-stage flow: rises from deck (250ms) → flips face up & holds → flips
- *     back & sinks back to deck (500ms).
- *   - Real backface (deck-back design: orange "?" for Chance, blue chest for
- *     CC).
- *   - Drop-shadow lifts as the card rises (card-rise CSS variable).
- *   - Front + back sit in a flipper with backface-visibility:hidden.
- */
 export function CardModal({ card, isActive, onAck, autoDismissMs = 2500 }: CardModalProps) {
   const [acked, setAcked] = useState(false);
   const [phase, setPhase] = useState<"rising" | "open" | "closing">("rising");
@@ -518,18 +523,12 @@ export function CardModal({ card, isActive, onAck, autoDismissMs = 2500 }: CardM
   useEffect(() => {
     setAcked(false);
     setPhase("rising");
-    // 0–250ms: rising from deck, back-face visible.
-    // 250ms: flip starts, front comes up.
-    // 250+700 = 950ms: front fully shown.
-    // After autoDismiss: closing → flip back over 500ms → unmount.
     const tFlip = window.setTimeout(() => setPhase("open"), 250);
     if (!isActive) return () => { window.clearTimeout(tFlip); };
     const tDismiss = window.setTimeout(() => {
       if (!acked) {
         setAcked(true);
         setPhase("closing");
-        // small grace period for closing animation before onAck fires (so the
-        // server transitions while the closing animation plays).
         window.setTimeout(() => onAck(), 500);
       }
     }, autoDismissMs);
@@ -562,12 +561,10 @@ export function CardModal({ card, isActive, onAck, autoDismissMs = 2500 }: CardM
     <div className="card-modal-backdrop">
       <div className={`card-modal ${deckClass} ${phaseClass}`} key={card.seq}>
         <div className="card-modal-flipper">
-          {/* Backface — deck back design */}
           <div className="card-modal-back">
             <div className="card-modal-back-icon">{isChance ? "?" : "⌂"}</div>
             <div className="card-modal-back-deck">{deckLabel}</div>
           </div>
-          {/* Front face — Phase 10 SVG art background */}
           <div
             className="card-modal-front"
             style={{
@@ -582,8 +579,7 @@ export function CardModal({ card, isActive, onAck, autoDismissMs = 2500 }: CardM
             <div
               className="card-modal-text"
               style={{
-                background:
-                  "linear-gradient(to top, rgba(0,0,0,0.85), rgba(0,0,0,0.55) 60%, transparent)",
+                background: "linear-gradient(to top, rgba(0,0,0,0.85), rgba(0,0,0,0.55) 60%, transparent)",
                 padding: "24px 14px 16px",
                 borderRadius: 8,
                 color: "#ffffff",
@@ -601,9 +597,7 @@ export function CardModal({ card, isActive, onAck, autoDismissMs = 2500 }: CardM
               }}
             >
               <span className="card-modal-drawer">{card.playerName}</span>
-              <button className="btn btn-secondary card-modal-ok" onClick={handleOk}>
-                OK
-              </button>
+              <button className="btn btn-secondary card-modal-ok" onClick={handleOk}>OK</button>
             </div>
           </div>
         </div>
@@ -612,34 +606,10 @@ export function CardModal({ card, isActive, onAck, autoDismissMs = 2500 }: CardM
   );
 }
 
-// ============================================================================
-// Phase 8: Trade UI
-// ============================================================================
-
-interface TradeButtonProps {
-  pendingTrade: PendingTrade | null;
-  selfId: string;
-  onOpen: () => void;
-  enabled: boolean;
-}
-
-/** Always-visible Trade button. Badges if there's an incoming offer. */
-export function TradeButton({ pendingTrade, selfId, onOpen, enabled }: TradeButtonProps) {
-  const hasIncoming = pendingTrade != null && pendingTrade.targetId === selfId;
-  return (
-    <button
-      className={`trade-btn ${hasIncoming ? "trade-btn-incoming" : ""}`}
-      onClick={onOpen}
-      disabled={!enabled}
-      title="Propose a trade with another player"
-    >
-      🤝 Trade
-      {hasIncoming && <span className="trade-badge">!</span>}
-    </button>
-  );
-}
-
-interface TradeModalProps {
+// ===========================================================================
+// SimpleTradeModal — phase 13 redesign.
+// ===========================================================================
+interface SimpleTradeModalProps {
   selfId: string;
   players: GamePlayer[];
   ownership: Record<number, string>;
@@ -650,13 +620,84 @@ interface TradeModalProps {
   onClose: () => void;
 }
 
-/** Modal for composing & sending a trade. Self-contained; emits onSend. */
-export function TradeModal(props: TradeModalProps) {
+function tileColor(idx: number): string {
+  const t = TILES[idx];
+  if (t.kind === "property" && t.group) return COLOR_GROUP_HEX[t.group];
+  if (t.kind === "railroad") return RAILROAD_HEX;
+  if (t.kind === "utility") return UTILITY_HEX;
+  return "#888";
+}
+
+interface PropMiniCardProps {
+  idx: number;
+  selected: boolean;
+  blocked: boolean;
+  blockedReason: string;
+  onToggle: () => void;
+  building: Record<number, BuildingState>;
+}
+
+function PropMiniCard({ idx, selected, blocked, blockedReason, onToggle, building }: PropMiniCardProps) {
+  const t = TILES[idx];
+  const b = building[idx];
+  const houseIcon = b && b.houses === 5 ? "🏨" : b && b.houses > 0 ? "🏠".repeat(b.houses) : "";
+  const mortgaged = b?.mortgaged;
+  const price = t.price ?? 0;
+  return (
+    <button
+      className={`pmini-card ${selected ? "pmini-on" : ""} ${blocked ? "pmini-blocked" : ""} ${mortgaged ? "pmini-mortgaged" : ""}`}
+      onClick={blocked ? undefined : onToggle}
+      title={blocked ? blockedReason : selected ? "Remove from offer" : "Add to offer"}
+      disabled={blocked}
+    >
+      <div className="pmini-band" style={{ background: tileColor(idx) }} />
+      <div className="pmini-body">
+        <div className="pmini-name">{t.name}</div>
+        <div className="pmini-meta">${price}{houseIcon ? ` · ${houseIcon}` : ""}{mortgaged ? " · M" : ""}</div>
+      </div>
+      {selected && <div className="pmini-check">✓</div>}
+    </button>
+  );
+}
+
+interface MoneySliderProps {
+  label: string;
+  value: number;
+  max: number;
+  onChange: (v: number) => void;
+  color: string;
+}
+
+function MoneySlider({ label, value, max, onChange, color }: MoneySliderProps) {
+  return (
+    <div className="money-slider">
+      <div className="money-slider-row">
+        <span className="money-slider-label">{label}</span>
+        <span className="money-slider-value" style={{ color }}>${value.toLocaleString()}</span>
+      </div>
+      <input
+        type="range"
+        min={0}
+        max={Math.max(max, 0)}
+        step={Math.max(1, Math.floor(Math.max(max, 1) / 100)) || 1}
+        value={Math.min(value, max)}
+        onChange={(e) => onChange(Math.max(0, Math.min(max, Math.floor(Number(e.target.value) || 0))))}
+        className="money-slider-input"
+        style={{ accentColor: color }}
+      />
+      <div className="money-slider-cap">max ${max.toLocaleString()}</div>
+    </div>
+  );
+}
+
+export function SimpleTradeModal(props: SimpleTradeModalProps) {
   const { selfId, players, ownership, building, myMoney, myJailFree, onSend, onClose } = props;
   const candidates = players.filter((p) => p.socketId !== selfId && !p.bankrupt && !p.disconnected);
-  const [targetId, setTargetId] = useState<string>(candidates[0]?.socketId ?? "");
-  const [giveMoney, setGiveMoney] = useState<number>(0);
-  const [wantMoney, setWantMoney] = useState<number>(0);
+  const autoSelectId = candidates.length === 1 ? candidates[0].socketId : "";
+  const [step, setStep] = useState<"partner" | "offer">(autoSelectId ? "offer" : "partner");
+  const [targetId, setTargetId] = useState<string>(autoSelectId);
+  const [giveMoney, setGiveMoney] = useState(0);
+  const [wantMoney, setWantMoney] = useState(0);
   const [giveProps, setGiveProps] = useState<Set<number>>(new Set());
   const [wantProps, setWantProps] = useState<Set<number>>(new Set());
   const [giveJF, setGiveJF] = useState<{ chance: number; cc: number }>({ chance: 0, cc: 0 });
@@ -665,24 +706,25 @@ export function TradeModal(props: TradeModalProps) {
   const target = players.find((p) => p.socketId === targetId) ?? null;
 
   const myProps = useMemo(() => {
-    return Object.entries(ownership)
-      .filter(([, oid]) => oid === selfId)
-      .map(([k]) => Number(k))
-      .sort((a, b) => a - b);
+    const o: number[] = [];
+    for (const [k, v] of Object.entries(ownership)) if (v === selfId) o.push(Number(k));
+    o.sort((a, b) => a - b);
+    return o;
   }, [ownership, selfId]);
 
   const targetSocketId = target?.socketId;
   const targetProps = useMemo(() => {
     if (!targetSocketId) return [];
-    return Object.entries(ownership)
-      .filter(([, oid]) => oid === targetSocketId)
-      .map(([k]) => Number(k))
-      .sort((a, b) => a - b);
+    const o: number[] = [];
+    for (const [k, v] of Object.entries(ownership)) if (v === targetSocketId) o.push(Number(k));
+    o.sort((a, b) => a - b);
+    return o;
   }, [ownership, targetSocketId]);
 
-  // When target changes, drop their props from wantProps.
   useEffect(() => {
     setWantProps(new Set());
+    setWantMoney(0);
+    setWantJF({ chance: 0, cc: 0 });
   }, [targetId]);
 
   function toggleProp(set: Set<number>, idx: number, setter: (s: Set<number>) => void) {
@@ -709,167 +751,113 @@ export function TradeModal(props: TradeModalProps) {
     wantBundle.money === 0 && wantBundle.properties.length === 0 &&
     wantBundle.jailFree.chance === 0 && wantBundle.jailFree.cc === 0;
 
-  const giveMoneyOk = giveMoney <= myMoney;
-  const giveJFOk = giveJF.chance <= myJailFree.chance && giveJF.cc <= myJailFree.cc;
-  const wantMoneyOk = !target || wantMoney <= target.money;
-  const wantJFOk = !target || (wantJF.chance <= target.jailFreeCards.chance && wantJF.cc <= target.jailFreeCards.cc);
-  const valid = !!target && !isEmpty && giveMoneyOk && giveJFOk && wantMoneyOk && wantJFOk;
+  let invalidReason = "";
+  if (!target) invalidReason = "Pick a partner first";
+  else if (isEmpty) invalidReason = "Add something to the offer";
+  else if (giveMoney > myMoney) invalidReason = "You don't have that much cash";
+  else if (target && wantMoney > target.money) invalidReason = `${target.name} doesn't have $${wantMoney}`;
+  else if (giveJF.chance > myJailFree.chance || giveJF.cc > myJailFree.cc) invalidReason = "You don't hold those jail-free cards";
+  else if (target && (wantJF.chance > target.jailFreeCards.chance || wantJF.cc > target.jailFreeCards.cc)) invalidReason = "They don't hold those jail-free cards";
 
-  function tileLine(idx: number): string {
-    const t = TILES[idx];
-    const b = building[idx];
-    const mort = b?.mortgaged ? " (mortgaged)" : "";
-    const houseTag = b && b.houses > 0 ? " ⚠ buildings" : "";
-    return `${t.name}${mort}${houseTag}`;
-  }
-  function tileColor(idx: number): string {
-    const t = TILES[idx];
-    if (t.kind === "property" && t.group) return COLOR_GROUP_HEX[t.group];
-    if (t.kind === "railroad") return RAILROAD_HEX;
-    if (t.kind === "utility") return UTILITY_HEX;
-    return "#888";
+  const valid = !invalidReason;
+
+  const ownedByPlayer: Record<string, number[]> = {};
+  for (const [k, v] of Object.entries(ownership)) (ownedByPlayer[v] ||= []).push(Number(k));
+
+  // ---------------- Step 1: Pick partner -----------------
+  if (step === "partner") {
+    return (
+      <div className="trade-v2-backdrop" onClick={onClose}>
+        <div className="trade-v2-modal" onClick={(e) => e.stopPropagation()}>
+          <div className="trade-v2-header">
+            <h2>Trade with…</h2>
+            <button className="btn-icon" onClick={onClose}>✕</button>
+          </div>
+          <div className="trade-v2-partner-list">
+            {candidates.length === 0 ? (
+              <div className="trade-v2-empty">No eligible partners.</div>
+            ) : candidates.map((p) => {
+              const tokens = (ownedByPlayer[p.socketId] ?? []).length;
+              return (
+                <button
+                  key={p.socketId}
+                  className="trade-v2-partner"
+                  onClick={() => { setTargetId(p.socketId); setStep("offer"); }}
+                  style={{ borderLeftColor: p.color }}
+                >
+                  <span className="trade-v2-partner-dot" style={{ background: p.color }} />
+                  <div className="trade-v2-partner-info">
+                    <div className="trade-v2-partner-name">{p.name}</div>
+                    <div className="trade-v2-partner-meta">
+                      ${p.money.toLocaleString()} · {tokens} {tokens === 1 ? "property" : "properties"}
+                    </div>
+                  </div>
+                  <span className="trade-v2-partner-arrow">→</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
   }
 
+  // ---------------- Step 2: Compose offer -----------------
   return (
-    <div className="trade-modal-backdrop" onClick={onClose}>
-      <div className="trade-modal" onClick={(e) => e.stopPropagation()}>
-        <div className="trade-modal-header">
-          <h2>Propose Trade</h2>
+    <div className="trade-v2-backdrop" onClick={onClose}>
+      <div className="trade-v2-modal trade-v2-modal-offer" onClick={(e) => e.stopPropagation()}>
+        <div className="trade-v2-header">
+          {candidates.length > 1 && (
+            <button className="btn-icon trade-v2-back" onClick={() => setStep("partner")} title="Back">← Back</button>
+          )}
+          <h2>
+            Trade with{" "}
+            <span className="trade-v2-target">
+              <span className="dot" style={{ background: target?.color ?? "#888" }} />
+              {target?.name ?? "?"}
+            </span>
+          </h2>
           <button className="btn-icon" onClick={onClose}>✕</button>
         </div>
-
-        <div className="trade-modal-target">
-          <label>Trade with:</label>
-          <select value={targetId} onChange={(e) => setTargetId(e.target.value)}>
-            {candidates.length === 0 && <option value="">No eligible players</option>}
-            {candidates.map((p) => (
-              <option key={p.socketId} value={p.socketId}>
-                {p.name} (${p.money.toLocaleString()})
-              </option>
-            ))}
-          </select>
+        <div className="trade-v2-body">
+          <TradeColumn
+            heading="You give"
+            color="#ff7a6c"
+            props={myProps}
+            selected={giveProps}
+            onToggleProp={(idx) => toggleProp(giveProps, idx, setGiveProps)}
+            building={building}
+            money={giveMoney}
+            onMoney={setGiveMoney}
+            maxMoney={myMoney}
+            jailFree={giveJF}
+            availableJF={myJailFree}
+            onJailFree={setGiveJF}
+          />
+          <div className="trade-v2-arrows">⇄</div>
+          <TradeColumn
+            heading="You get"
+            color="#7be0a4"
+            props={targetProps}
+            selected={wantProps}
+            onToggleProp={(idx) => toggleProp(wantProps, idx, setWantProps)}
+            building={building}
+            money={wantMoney}
+            onMoney={setWantMoney}
+            maxMoney={target?.money ?? 0}
+            jailFree={wantJF}
+            availableJF={target?.jailFreeCards ?? { chance: 0, cc: 0 }}
+            onJailFree={setWantJF}
+          />
         </div>
-
-        <div className="trade-modal-body">
-          <div className="trade-pane">
-            <div className="trade-pane-header">You give</div>
-            <div className="trade-pane-row">
-              <label>$</label>
-              <input
-                type="number"
-                min={0}
-                max={myMoney}
-                value={giveMoney}
-                onChange={(e) => setGiveMoney(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
-              />
-              <span className={`trade-cap ${giveMoneyOk ? "" : "trade-cap-bad"}`}>cash: ${myMoney.toLocaleString()}</span>
-            </div>
-            <div className="trade-pane-row">
-              <label>Chance JF</label>
-              <input
-                type="number"
-                min={0}
-                max={myJailFree.chance}
-                value={giveJF.chance}
-                onChange={(e) => setGiveJF({ ...giveJF, chance: Math.max(0, Math.floor(Number(e.target.value) || 0)) })}
-              />
-              <label>CC JF</label>
-              <input
-                type="number"
-                min={0}
-                max={myJailFree.cc}
-                value={giveJF.cc}
-                onChange={(e) => setGiveJF({ ...giveJF, cc: Math.max(0, Math.floor(Number(e.target.value) || 0)) })}
-              />
-              <span className={`trade-cap ${giveJFOk ? "" : "trade-cap-bad"}`}>have: {myJailFree.chance}c/{myJailFree.cc}cc</span>
-            </div>
-            <div className="trade-pane-list">
-              {myProps.length === 0 && <div className="trade-empty">— no properties —</div>}
-              {myProps.map((idx) => {
-                const checked = giveProps.has(idx);
-                const b = building[idx];
-                const blocked = !!(b && b.houses > 0);
-                return (
-                  <label key={idx} className={`trade-prop ${checked ? "trade-prop-on" : ""} ${blocked ? "trade-prop-blocked" : ""}`} title={blocked ? "Sell buildings before trading" : ""}>
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={blocked}
-                      onChange={() => toggleProp(giveProps, idx, setGiveProps)}
-                    />
-                    <span className="trade-prop-dot" style={{ background: tileColor(idx) }} />
-                    <span>{tileLine(idx)}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="trade-divider">⇄</div>
-
-          <div className="trade-pane">
-            <div className="trade-pane-header">You get</div>
-            <div className="trade-pane-row">
-              <label>$</label>
-              <input
-                type="number"
-                min={0}
-                max={target?.money ?? 0}
-                value={wantMoney}
-                onChange={(e) => setWantMoney(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
-              />
-              <span className={`trade-cap ${wantMoneyOk ? "" : "trade-cap-bad"}`}>cash: ${(target?.money ?? 0).toLocaleString()}</span>
-            </div>
-            <div className="trade-pane-row">
-              <label>Chance JF</label>
-              <input
-                type="number"
-                min={0}
-                max={target?.jailFreeCards.chance ?? 0}
-                value={wantJF.chance}
-                onChange={(e) => setWantJF({ ...wantJF, chance: Math.max(0, Math.floor(Number(e.target.value) || 0)) })}
-              />
-              <label>CC JF</label>
-              <input
-                type="number"
-                min={0}
-                max={target?.jailFreeCards.cc ?? 0}
-                value={wantJF.cc}
-                onChange={(e) => setWantJF({ ...wantJF, cc: Math.max(0, Math.floor(Number(e.target.value) || 0)) })}
-              />
-              <span className={`trade-cap ${wantJFOk ? "" : "trade-cap-bad"}`}>have: {target?.jailFreeCards.chance ?? 0}c/{target?.jailFreeCards.cc ?? 0}cc</span>
-            </div>
-            <div className="trade-pane-list">
-              {targetProps.length === 0 && <div className="trade-empty">— no properties —</div>}
-              {targetProps.map((idx) => {
-                const checked = wantProps.has(idx);
-                const b = building[idx];
-                const blocked = !!(b && b.houses > 0);
-                return (
-                  <label key={idx} className={`trade-prop ${checked ? "trade-prop-on" : ""} ${blocked ? "trade-prop-blocked" : ""}`} title={blocked ? "Sell buildings before trading" : ""}>
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={blocked}
-                      onChange={() => toggleProp(wantProps, idx, setWantProps)}
-                    />
-                    <span className="trade-prop-dot" style={{ background: tileColor(idx) }} />
-                    <span>{tileLine(idx)}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-
-        <div className="trade-modal-footer">
-          <button className="btn btn-secondary" onClick={onClose}>Cancel</button>
+        <div className="trade-v2-footer">
+          {!valid && <div className="trade-v2-reason">{invalidReason}</div>}
           <button
-            className="btn btn-primary"
+            className="trade-v2-send"
             disabled={!valid}
             onClick={() => target && onSend(target.socketId, giveBundle, wantBundle)}
           >
-            Send Offer
+            Send Trade Offer
           </button>
         </div>
       </div>
@@ -877,6 +865,72 @@ export function TradeModal(props: TradeModalProps) {
   );
 }
 
+interface TradeColumnProps {
+  heading: string;
+  color: string;
+  props: number[];
+  selected: Set<number>;
+  onToggleProp: (idx: number) => void;
+  building: Record<number, BuildingState>;
+  money: number;
+  onMoney: (v: number) => void;
+  maxMoney: number;
+  jailFree: { chance: number; cc: number };
+  availableJF: { chance: number; cc: number };
+  onJailFree: (jf: { chance: number; cc: number }) => void;
+}
+
+function TradeColumn(p: TradeColumnProps) {
+  return (
+    <div className="trade-v2-col">
+      <div className="trade-v2-col-head" style={{ color: p.color }}>{p.heading}</div>
+      <div className="trade-v2-props">
+        {p.props.length === 0 ? (
+          <div className="trade-v2-empty-mini">— no properties —</div>
+        ) : p.props.map((idx) => {
+          const b = p.building[idx];
+          const blocked = !!(b && b.houses > 0);
+          return (
+            <PropMiniCard
+              key={idx}
+              idx={idx}
+              selected={p.selected.has(idx)}
+              blocked={blocked}
+              blockedReason={blocked ? "Sell buildings before trading" : ""}
+              onToggle={() => p.onToggleProp(idx)}
+              building={p.building}
+            />
+          );
+        })}
+      </div>
+      <MoneySlider label="Cash" value={p.money} max={p.maxMoney} onChange={p.onMoney} color={p.color} />
+      <div className="trade-v2-jf-row">
+        {p.availableJF.chance > 0 && (
+          <button
+            className={`trade-v2-jf-btn ${p.jailFree.chance > 0 ? "on" : ""}`}
+            onClick={() => p.onJailFree({ ...p.jailFree, chance: p.jailFree.chance > 0 ? 0 : 1 })}
+            title="Toggle Chance Get Out of Jail Free card"
+          >
+            🎴 Chance Jail-Free {p.jailFree.chance > 0 ? "✓" : ""}
+          </button>
+        )}
+        {p.availableJF.cc > 0 && (
+          <button
+            className={`trade-v2-jf-btn ${p.jailFree.cc > 0 ? "on" : ""}`}
+            onClick={() => p.onJailFree({ ...p.jailFree, cc: p.jailFree.cc > 0 ? 0 : 1 })}
+            title="Toggle Community Chest Get Out of Jail Free card"
+          >
+            🎴 CC Jail-Free {p.jailFree.cc > 0 ? "✓" : ""}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ===========================================================================
+// IncomingTradeModal — clean accept/decline with slide-in animation.
+// ===========================================================================
 interface IncomingTradeModalProps {
   trade: PendingTrade;
   proposer: GamePlayer | null;
@@ -885,49 +939,50 @@ interface IncomingTradeModalProps {
   onDecline: () => void;
 }
 
-/** Shown to the target when a trade arrives. */
 export function IncomingTradeModal({ trade, proposer, target: _target, onAccept, onDecline }: IncomingTradeModalProps) {
   function describe(b: TradeBundle): string {
     const parts: string[] = [];
-    if (b.money > 0) parts.push(`$${b.money}`);
+    if (b.money > 0) parts.push(`$${b.money.toLocaleString()}`);
     for (const p of b.properties) parts.push(TILES[p]?.name ?? `Tile ${p}`);
     if (b.jailFree.chance > 0) parts.push(`${b.jailFree.chance}× Chance JF`);
     if (b.jailFree.cc > 0) parts.push(`${b.jailFree.cc}× CC JF`);
-    return parts.length ? parts.join(" · ") : "(nothing)";
+    return parts.length ? parts.join(" + ") : "(nothing)";
   }
   return (
-    <div className="trade-modal-backdrop">
-      <div className="trade-incoming-modal" onClick={(e) => e.stopPropagation()}>
-        <h2>Trade Offer</h2>
-        <p className="trade-incoming-from">
-          From <span className="dot" style={{ background: proposer?.color ?? "#888" }} /> <strong>{proposer?.name ?? "?"}</strong>
-        </p>
-        <div className="trade-incoming-body">
-          <div className="trade-incoming-row">
-            <span className="trade-incoming-label">They give you:</span>
-            <span className="trade-incoming-val">{describe(trade.give)}</span>
+    <div className="trade-v2-backdrop">
+      <div className="trade-v2-incoming" onClick={(e) => e.stopPropagation()}>
+        <div className="trade-v2-incoming-head" style={{ borderTopColor: proposer?.color ?? "#888" }}>
+          <span className="dot" style={{ background: proposer?.color ?? "#888" }} />
+          <span><strong>{proposer?.name ?? "?"}</strong> wants to trade!</span>
+        </div>
+        <div className="trade-v2-incoming-body">
+          <div className="trade-v2-incoming-row">
+            <span className="trade-v2-incoming-tag" style={{ color: "#7be0a4" }}>They give:</span>
+            <span className="trade-v2-incoming-val">{describe(trade.give)}</span>
           </div>
-          <div className="trade-incoming-row">
-            <span className="trade-incoming-label">You give them:</span>
-            <span className="trade-incoming-val">{describe(trade.want)}</span>
+          <div className="trade-v2-incoming-row">
+            <span className="trade-v2-incoming-tag" style={{ color: "#ff7a6c" }}>You give:</span>
+            <span className="trade-v2-incoming-val">{describe(trade.want)}</span>
           </div>
         </div>
-        <div className="trade-incoming-buttons">
-          <button className="btn btn-secondary" onClick={onDecline}>Decline</button>
-          <button className="btn btn-primary" onClick={onAccept}>Accept</button>
+        <div className="trade-v2-incoming-buttons">
+          <button className="trade-v2-decline" onClick={onDecline}>Decline</button>
+          <button className="trade-v2-accept" onClick={onAccept}>Accept</button>
         </div>
       </div>
     </div>
   );
 }
 
+// ===========================================================================
+// OutgoingTradeIndicator
+// ===========================================================================
 interface OutgoingTradeIndicatorProps {
   trade: PendingTrade;
   target: GamePlayer | null;
   onCancel: () => void;
 }
 
-/** Shown to the proposer while waiting for response. */
 export function OutgoingTradeIndicator({ trade: _trade, target, onCancel }: OutgoingTradeIndicatorProps) {
   return (
     <div className="trade-outgoing-indicator">
@@ -938,10 +993,9 @@ export function OutgoingTradeIndicator({ trade: _trade, target, onCancel }: Outg
   );
 }
 
-// ============================================================================
-// Phase 8: Pending payment / bankruptcy modal
-// ============================================================================
-
+// ===========================================================================
+// PendingPaymentModal
+// ===========================================================================
 interface PendingPaymentModalProps {
   amount: number;
   reason: string;
@@ -965,22 +1019,15 @@ export function PendingPaymentModal({ amount, reason, creditorName, myMoney, onS
           </div>
           {!canSettle && (
             <div className="payment-modal-help">
-              Open your properties panel above to <strong>sell houses</strong> or <strong>mortgage</strong> properties to raise cash, or declare bankruptcy.
+              Open <strong>My Properties</strong> to <strong>sell houses</strong> or <strong>mortgage</strong> properties to raise cash, or declare bankruptcy.
             </div>
           )}
         </div>
         <div className="payment-modal-buttons">
-          <button
-            className="btn btn-primary"
-            disabled={!canSettle}
-            onClick={onSettle}
-            title={canSettle ? `Pay $${amount}` : `Need $${amount - myMoney} more`}
-          >
+          <button className="btn btn-primary" disabled={!canSettle} onClick={onSettle} title={canSettle ? `Pay $${amount}` : `Need $${amount - myMoney} more`}>
             Settle ${amount.toLocaleString()}
           </button>
-          <button className="btn btn-danger" onClick={onBankrupt}>
-            Declare Bankruptcy
-          </button>
+          <button className="btn btn-danger" onClick={onBankrupt}>Declare Bankruptcy</button>
         </div>
       </div>
     </div>
@@ -1000,10 +1047,9 @@ export function OtherSettlingIndicator({ debtorName, amount }: OtherSettlingIndi
   );
 }
 
-// ============================================================================
-// Phase 8: Game-over overlay (winner celebration)
-// ============================================================================
-
+// ===========================================================================
+// GameOverOverlay
+// ===========================================================================
 interface GameOverOverlayProps {
   winnerId: string | null;
   players: GamePlayer[];
@@ -1012,7 +1058,6 @@ interface GameOverOverlayProps {
   onBackToLobby: () => void;
 }
 
-/** Compute net worth = cash + property values - mortgage cost. */
 function netWorth(p: GamePlayer, ownership: Record<number, string>, building: Record<number, BuildingState>): number {
   if (p.bankrupt) return 0;
   let net = p.money;
@@ -1022,13 +1067,8 @@ function netWorth(p: GamePlayer, ownership: Record<number, string>, building: Re
     const tile = TILES[idx];
     const price = tile.price ?? 0;
     const b = building[idx];
-    // Mortgaged: tile worth is half (mortgage value); else full price.
-    if (b?.mortgaged) {
-      net += Math.floor(price / 2);
-    } else {
-      net += price;
-    }
-    // Houses contribute their refund value (half cost).
+    if (b?.mortgaged) net += Math.floor(price / 2);
+    else net += price;
     if (b && b.houses > 0 && tile.kind === "property") {
       const houseCost = tile.houseCost ?? 0;
       net += Math.floor((b.houses * houseCost) / 2);
@@ -1037,15 +1077,6 @@ function netWorth(p: GamePlayer, ownership: Record<number, string>, building: Re
   return net;
 }
 
-/**
- * Phase 9 win celebration:
- *   - Top: "ALICE WINS!" big bouncy entrance text (overlay above board).
- *   - Camera flyover handled in Scene.tsx (driven by gameState.phase ===
- *     "finished").
- *   - Bottom-center: scoreboard card with delayed "Back to lobby" button
- *     (appears at 3.5s into the celebration).
- *   - Confetti rain stays.
- */
 export function GameOverOverlay({ winnerId, players, ownership, building, onBackToLobby }: GameOverOverlayProps) {
   const winner = players.find((p) => p.socketId === winnerId) ?? null;
   const sorted = [...players].sort((a, b) => netWorth(b, ownership, building) - netWorth(a, ownership, building));
@@ -1060,11 +1091,9 @@ export function GameOverOverlay({ winnerId, players, ownership, building, onBack
     <div
       className="gameover-backdrop gameover-backdrop-flyover"
       style={{
-        background:
-          "linear-gradient(rgba(5,10,18,0.35), rgba(5,10,18,0.35)), url('/art/win-backdrop.svg') center/cover",
+        background: "linear-gradient(rgba(5,10,18,0.35), rgba(5,10,18,0.35)), url('/art/win-backdrop.svg') center/cover",
       }}
     >
-      {/* CSS confetti rain — purely decorative. */}
       <div className="confetti-container" aria-hidden>
         {Array.from({ length: 100 }).map((_, i) => (
           <span
@@ -1079,35 +1108,22 @@ export function GameOverOverlay({ winnerId, players, ownership, building, onBack
           />
         ))}
       </div>
-
-      {/* Phase 9: big animated WINS text */}
       {winner && (
         <div className="gameover-bigtext">
-          <div className="gameover-bigtext-name" style={{ color: winner.color }}>
-            {winner.name.toUpperCase()}
-          </div>
+          <div className="gameover-bigtext-name" style={{ color: winner.color }}>{winner.name.toUpperCase()}</div>
           <div className="gameover-bigtext-wins">WINS!</div>
         </div>
       )}
-
       <div className="gameover-card gameover-card-bottom">
-        <div className="gameover-band" style={{ background: winner?.color ?? "#888" }}>
-          🏆 Final Scoreboard
-        </div>
+        <div className="gameover-band" style={{ background: winner?.color ?? "#888" }}>🏆 Final Scoreboard</div>
         <div className="gameover-body">
           <table className="scoreboard">
-            <thead>
-              <tr>
-                <th>#</th><th>Player</th><th>Net worth</th><th>Status</th>
-              </tr>
-            </thead>
+            <thead><tr><th>#</th><th>Player</th><th>Net worth</th><th>Status</th></tr></thead>
             <tbody>
               {sorted.map((p, i) => (
                 <tr key={p.socketId} className={p.socketId === winnerId ? "scoreboard-winner" : ""}>
                   <td>{i + 1}</td>
-                  <td>
-                    <span className="dot" style={{ background: p.color }} /> {p.name}
-                  </td>
+                  <td><span className="dot" style={{ background: p.color }} /> {p.name}</td>
                   <td>${netWorth(p, ownership, building).toLocaleString()}</td>
                   <td>{p.bankrupt ? "BANKRUPT" : p.socketId === winnerId ? "WINNER" : "Survived"}</td>
                 </tr>
@@ -1115,9 +1131,7 @@ export function GameOverOverlay({ winnerId, players, ownership, building, onBack
             </tbody>
           </table>
           {showButton ? (
-            <button className="btn btn-primary gameover-back-btn" onClick={onBackToLobby}>
-              Back to lobby
-            </button>
+            <button className="btn btn-primary gameover-back-btn" onClick={onBackToLobby}>Back to lobby</button>
           ) : (
             <div className="gameover-back-pending">Celebrating…</div>
           )}

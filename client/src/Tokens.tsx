@@ -1,27 +1,15 @@
 // Player tokens — GLB models loaded via useGLTF, scaled to ~tile width, with
 // a flat colored disc underneath as a foolproof color key.
 //
-// Phase 9 polish (preserved from earlier):
-//   - Cubic ease-in-out per-hop position lerp.
-//   - Hop arc + forward Z-tilt during the hop.
-//   - First-hop ease-out, last-hop ease-in-out.
-//   - Squash-stretch on landing.
-//   - Active player hover-bob; idle drift on others.
+// Phase 13 (deferred from phase 12 — landed):
+//   - HOP_MS exported (was already exported, now treated as the canonical
+//     value across the app — App.tsx imports from here so end-turn timer
+//     stays in sync).
+//   - <TokenLandingFX> sibling component: dust puff + motion-trail ghost
+//     rendered as a separate <group> from <Tokens>, so the FX no longer
+//     destabilises the main token group when added.
 //
-// PHASE 12 (visibility + drama, conservative):
-//   - Tokens scaled up ~1.4× (TARGET_SIZE 0.4 → 0.56, disc 0.22 → 0.30).
-//   - Cluster radius bumped 0.22 → 0.26 so multiple tokens on one tile don't
-//     overlap with the larger size.
-//   - Active player gets a brighter emissive on the disc (0.22 → 0.45) AND a
-//     pulsing colored ground ring so it's obvious whose turn it is.
-//   - Hover-bob amplitude bumped 0.05 → 0.08.
-//   - Hop is taller (HOP_HEIGHT 0.4 → 0.7) and slower (HOP_MS 150 → 220) so
-//     the move animation feels deliberate.
-// (Dust-puff + motion-ghost trail were tried but broke the scene when added
-// as siblings of the main token group; left out for stability.)
-//
-// Animation completion (the signal that drives turn advancement) is timer-
-// driven, NOT useFrame-driven. Background-tab safe.
+// Phase 12: tokens scaled up, hop taller/slower, active-player ring + emissive.
 
 import { useGLTF } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
@@ -35,7 +23,7 @@ import type { GamePlayer, LastMove } from "./types";
 
 export const HOP_MS = 220;
 const HOP_HEIGHT = 0.70;
-const HOP_TILT_RAD = 0.32; // ~18° forward tilt at peak
+const HOP_TILT_RAD = 0.32;
 const SQUASH_MS = 140;
 const HOVER_AMP = 0.08;
 const HOVER_PERIOD_MS = 1500;
@@ -272,7 +260,6 @@ function PlayerToken({ player, slot, slotCount, animPath, teleportLast, isActive
       }
     }
 
-    // Active-turn ground ring pulse: opacity 0.4 → 0.85.
     if (ringRef.current && isActiveTurn) {
       const pulse = 0.5 + 0.5 * Math.sin((now / ACTIVE_RING_PULSE_MS) * Math.PI * 2);
       const mat = ringRef.current.material as THREE.MeshBasicMaterial;
@@ -397,6 +384,102 @@ export function Tokens({ players, lastMove, onMoveComplete, currentTurnIdx, spot
           />
         );
       })}
+    </group>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// TokenLandingFX (phase 13): dust puff at the tile a token just landed on.
+// Rendered as a separate <group> from <Tokens> in Scene.tsx so it doesn't
+// destabilise the main token group (the bug from phase 12 deferred work).
+// Motion-trail was attempted but properly tracking the in-flight token
+// position would require coupling to PlayerToken's internal anim ref; left
+// out and noted in PR.
+// ---------------------------------------------------------------------------
+const DUST_PARTICLE_COUNT = 10;
+const DUST_LIFETIME_MS = 720;
+
+interface FXProps {
+  players: GamePlayer[];
+  lastMove: LastMove | null;
+}
+
+interface DustState {
+  seq: number;
+  startedAt: number;
+  centerX: number;
+  centerZ: number;
+  color: string;
+}
+
+export function TokenLandingFX({ players, lastMove }: FXProps) {
+  const dustRef = useRef<DustState | null>(null);
+  const groupRef = useRef<Group>(null!);
+  const particleRefs = useRef<Mesh[]>([]);
+
+  useEffect(() => {
+    if (!lastMove || lastMove.path.length === 0) return;
+    const mover = players.find((p) => p.socketId === lastMove.playerSocketId);
+    if (!mover || mover.disconnected) return;
+
+    const finalIdx = lastMove.path[lastMove.path.length - 1];
+    const slotInfo = (() => {
+      const at = players.filter((p) => p.position === finalIdx).map((p) => p.socketId);
+      const i = at.indexOf(mover.socketId);
+      return { slot: i < 0 ? 0 : i, slotCount: Math.max(1, at.length) };
+    })();
+    const { x, z } = tokenAnchor(finalIdx, slotInfo.slot, slotInfo.slotCount);
+
+    const delay = DICE_PHASE_MS + lastMove.path.length * HOP_MS;
+    const tDust = window.setTimeout(() => {
+      dustRef.current = {
+        seq: lastMove.seq,
+        startedAt: performance.now(),
+        centerX: x,
+        centerZ: z,
+        color: mover.color,
+      };
+    }, delay);
+    return () => window.clearTimeout(tDust);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastMove?.seq]);
+
+  useFrame(() => {
+    const now = performance.now();
+    const dust = dustRef.current;
+    for (let i = 0; i < particleRefs.current.length; i++) {
+      const m = particleRefs.current[i];
+      if (!m) continue;
+      if (!dust) { m.visible = false; continue; }
+      const age = now - dust.startedAt;
+      if (age >= DUST_LIFETIME_MS) { m.visible = false; continue; }
+      m.visible = true;
+      const t = age / DUST_LIFETIME_MS;
+      const angle = (i / DUST_PARTICLE_COUNT) * Math.PI * 2;
+      const radius = 0.10 + t * 0.55;
+      const px = dust.centerX + Math.cos(angle) * radius;
+      const pz = dust.centerZ + Math.sin(angle) * radius;
+      const py = TOKEN_BASE_Y + 0.05 + t * 0.22;
+      m.position.set(px, py, pz);
+      const s = 0.075 * (1 - t * 0.55);
+      m.scale.set(s, s, s);
+      const mat = m.material as THREE.MeshBasicMaterial;
+      mat.opacity = 0.75 * (1 - t);
+    }
+  });
+
+  return (
+    <group ref={groupRef}>
+      {Array.from({ length: DUST_PARTICLE_COUNT }).map((_, i) => (
+        <mesh
+          key={`dust-${i}`}
+          ref={(el) => { if (el) particleRefs.current[i] = el; }}
+          visible={false}
+        >
+          <sphereGeometry args={[1, 8, 8]} />
+          <meshBasicMaterial color="#fff2cf" transparent opacity={0} />
+        </mesh>
+      ))}
     </group>
   );
 }

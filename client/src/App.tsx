@@ -1,17 +1,13 @@
-// Phase 6 root component. View states: landing -> lobby -> in-game.
-// In-game wires dice + token movement + turn engine + property buying & rent
-// + Chance/CC card drawing.
+// Phase 13 root component. View states: landing -> lobby -> in-game.
+// HUD reorganized: top-row player cards, big bottom action bar with
+// integrated Roll/Trade/Wait, right-rail My Properties, left-bottom event log.
 //
-// Phase 6 changes vs phase 5:
-//   - When server enters turnPhase='showing-card', show a CardModal on every
-//     client. Active player's client auto-acks (game:card-acked) after the
-//     modal auto-dismisses, which kicks the server's effect resolver.
-//   - Card-driven moves come back as a fresh lastMove with a new seq; the
-//     existing end-turn auto-ack hook handles re-emitting game:end-turn after
-//     animation. Server's recursion guard prevents another card draw on the
-//     follow-up landing.
-//   - In-jail HUD: when the active player holds a Get Out of Jail Free card,
-//     show "Use Jail Free" buttons that emit game:use-jail-free.
+// Phase 13 changes:
+//   - HOP_MS imported from ./Tokens (single source of truth — was 150 here,
+//     220 in Tokens, causing end-turn timer to drift).
+//   - MyPropertiesPanel rendered as right rail.
+//   - DicePanel hosts the Trade button (replaces the floating top-right one).
+//   - SimpleTradeModal replaces TradeModal.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getSocket } from "./socket";
@@ -19,9 +15,11 @@ import { Landing } from "./Landing";
 import { Lobby } from "./Lobby";
 import { GameCanvas } from "./Scene";
 import { DICE_PHASE_MS } from "./DiceArena";
+import { HOP_MS } from "./Tokens";
 import {
   BuyModal, CardModal, DicePanel, EventLog, PlayerStrip,
-  TradeButton, TradeModal, IncomingTradeModal, OutgoingTradeIndicator,
+  MyPropertiesPanel,
+  SimpleTradeModal, IncomingTradeModal, OutgoingTradeIndicator,
   PendingPaymentModal, OtherSettlingIndicator, GameOverOverlay,
 } from "./HUD";
 import { MoneyFlow } from "./MoneyFlow";
@@ -77,10 +75,8 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [rolling, setRolling] = useState(false);
-  // Phase 8: trade modal open/close (separate from incoming trade modal).
   const [tradeModalOpen, setTradeModalOpen] = useState(false);
 
-  // Pulse state per socketId — incrementing "key" forces a re-trigger.
   const [moneyPulses, setMoneyPulses] = useState<Record<string, { delta: number; key: number; label: string }>>({});
 
   const initialName = loadInitialName();
@@ -90,7 +86,6 @@ export default function App() {
   const ackedCardSeqRef = useRef<number | null>(null);
   const prevMoneyRef = useRef<Record<string, number>>({});
 
-  // Money diff detection across broadcasts for flash animations.
   useEffect(() => {
     const gs = room?.gameState;
     if (!gs) {
@@ -127,11 +122,9 @@ export default function App() {
     if (ackedSeqRef.current === move.seq) return;
     if (gs.turnPhase !== "animating-move") return;
 
-    const HOP_MS = 150;
     const moverPresent = gs.players.some(
       (p) => p.socketId === move.playerSocketId && !p.disconnected,
     );
-    // Card-driven moves use d1=d2=0; skip the dice phase delay in that case.
     const isCardMove = move.d1 === 0 && move.d2 === 0;
     const baseDelay = isCardMove ? 100 : DICE_PHASE_MS;
     const delayMs = !moverPresent
@@ -322,7 +315,6 @@ export default function App() {
     });
   };
 
-  // ---- Phase 8 handlers ----
   const onProposeTrade = (targetPlayerId: string, give: TradeBundle, want: TradeBundle) => {
     setError(null);
     getSocket().emit(
@@ -387,13 +379,10 @@ export default function App() {
     showingCard &&
     gs.players[gs.currentTurnIdx]?.socketId === selfId;
 
-  // Phase 8: derived state.
   const me = gs?.players.find((p) => p.socketId === selfId) ?? null;
   const incomingTrade = gs?.pendingTrade && gs.pendingTrade.targetId === selfId ? gs.pendingTrade : null;
   const outgoingTrade = gs?.pendingTrade && gs.pendingTrade.proposerId === selfId ? gs.pendingTrade : null;
 
-  // Auto-close trade compose modal if a new pendingTrade arrives that targets
-  // me (we shouldn't have both open at once — incoming wins).
   useEffect(() => {
     if (incomingTrade && tradeModalOpen) setTradeModalOpen(false);
   }, [incomingTrade, tradeModalOpen]);
@@ -445,14 +434,12 @@ export default function App() {
 
       {view === "in-game" && room && room.gameState && (
         <>
-          {/* Phase 9: HUD-overlay money particle effect (renders nothing
-              when no transfers in flight). */}
           <MoneyFlow gameState={room.gameState} />
 
-          <div className="game-code-corner">
-            <span style={{ color: "#8a9ab0", fontSize: 12 }}>code</span>{" "}
-            <span className="mono" style={{ fontSize: 16 }}>{room.code}</span>
-            <button className="btn btn-ghost" onClick={onLeave} style={{ marginLeft: 12 }}>Leave</button>
+          <div className="game-code-corner game-code-corner-v2">
+            <span style={{ color: "#8a9ab0", fontSize: 11 }}>code</span>{" "}
+            <span className="mono" style={{ fontSize: 14 }}>{room.code}</span>
+            <button className="btn btn-ghost btn-leave-mini" onClick={onLeave}>Leave</button>
           </div>
 
           <PlayerStrip
@@ -463,18 +450,40 @@ export default function App() {
             ownership={room.gameState.propertyOwnership}
             building={room.gameState.building ?? {}}
             moneyPulses={moneyPulses}
-            onBuildHouse={onBuildHouse}
-            onSellHouse={onSellHouse}
-            onMortgage={onMortgage}
-            onUnmortgage={onUnmortgage}
           />
 
+          {/* Right rail: My Properties (collapsible) */}
+          {me && !me.bankrupt && (
+            <MyPropertiesPanel
+              selfId={selfId}
+              myMoney={me.money}
+              ownership={room.gameState.propertyOwnership}
+              building={room.gameState.building ?? {}}
+              onBuildHouse={onBuildHouse}
+              onSellHouse={onSellHouse}
+              onMortgage={onMortgage}
+              onUnmortgage={onUnmortgage}
+            />
+          )}
+
+          {/* Bottom action bar — Roll / Wait + Trade button. */}
           <DicePanel
             gameState={room.gameState}
             selfId={selfId}
             onRoll={onRoll}
             rolling={rolling}
             onUseJailFree={onUseJailFree}
+            onOpenTrade={() => {
+              if (incomingTrade) return;
+              setTradeModalOpen(true);
+            }}
+            tradeEnabled={
+              gs?.phase === "playing" &&
+              !!me &&
+              !me.bankrupt &&
+              (!gs.pendingTrade || gs.pendingTrade.targetId === selfId)
+            }
+            hasIncomingTrade={!!incomingTrade}
           />
 
           <EventLog events={inGameLog} />
@@ -505,26 +514,8 @@ export default function App() {
             />
           )}
 
-          {/* ---- Phase 8: trade button (always visible while playing) ---- */}
-          {gs && gs.phase === "playing" && me && !me.bankrupt && (
-            <TradeButton
-              pendingTrade={gs.pendingTrade}
-              selfId={selfId}
-              enabled={!gs.pendingTrade || gs.pendingTrade.targetId === selfId}
-              onOpen={() => {
-                if (incomingTrade) {
-                  // Already-incoming trade: nothing to do — modal renders
-                  // independently. Click is a no-op (still feels OK because
-                  // the modal is already on top).
-                  return;
-                }
-                setTradeModalOpen(true);
-              }}
-            />
-          )}
-
           {tradeModalOpen && gs && me && (
-            <TradeModal
+            <SimpleTradeModal
               selfId={selfId}
               players={gs.players}
               ownership={gs.propertyOwnership}
@@ -554,7 +545,6 @@ export default function App() {
             />
           )}
 
-          {/* ---- Phase 8: pending payment ---- */}
           {gs && gs.pendingPayment && gs.pendingPayment.debtorId === selfId && (
             <PendingPaymentModal
               amount={gs.pendingPayment.amount}
@@ -576,7 +566,6 @@ export default function App() {
             />
           )}
 
-          {/* ---- Phase 8: game over ---- */}
           {gs && gs.phase === "finished" && (
             <GameOverOverlay
               winnerId={gs.winnerId}
