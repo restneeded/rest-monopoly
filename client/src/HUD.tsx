@@ -475,7 +475,7 @@ export function BuyModal({ tileIdx, price, myMoney, onBuy, onSkip }: BuyModalPro
       : null;
   const bandStyle: React.CSSProperties = groupSlug
     ? {
-        backgroundImage: `url('/art/banner-${groupSlug}.svg')`,
+        backgroundImage: `url('/art/banner-${groupSlug}.png')`,
         backgroundSize: "cover",
         backgroundPosition: "center",
         height: 80,
@@ -568,7 +568,7 @@ export function CardModal({ card, isActive, onAck, autoDismissMs = 2500 }: CardM
           <div
             className="card-modal-front"
             style={{
-              backgroundImage: `url('/art/card-${isChance ? "chance" : "cc"}.svg')`,
+              backgroundImage: `url('/art/card-${isChance ? "chance" : "cc"}.png')`,
               backgroundSize: "cover",
               backgroundPosition: "center",
               justifyContent: "flex-end",
@@ -1091,7 +1091,7 @@ export function GameOverOverlay({ winnerId, players, ownership, building, onBack
     <div
       className="gameover-backdrop gameover-backdrop-flyover"
       style={{
-        background: "linear-gradient(rgba(5,10,18,0.35), rgba(5,10,18,0.35)), url('/art/win-backdrop.svg') center/cover",
+        background: "linear-gradient(rgba(5,10,18,0.35), rgba(5,10,18,0.35)), url('/art/win-backdrop.png') center/cover",
       }}
     >
       <div className="confetti-container" aria-hidden>

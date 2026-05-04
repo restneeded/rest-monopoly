@@ -404,7 +404,7 @@ export default function App() {
         <div
           className="overlay"
           style={{
-            background: "linear-gradient(rgba(10,22,40,0.55), rgba(10,22,40,0.55)), url('/art/title.svg') center/cover, #0a1628",
+            background: "linear-gradient(rgba(10,22,40,0.55), rgba(10,22,40,0.55)), url('/art/title.png') center/cover, #0a1628",
           }}
         >
           <Landing
