@@ -1,10 +1,15 @@
-// Lobby-idle 3D scene. Pre-game decorative view.
-// Designed to be guaranteed-visible: fixed camera, big mesh at origin,
-// strong directional + ambient light, slow auto-rotation.
+// Single persistent <Canvas> that swaps content based on the current view.
+// Keeping a single Canvas avoids GL-context teardown when toggling views.
 
-import { Canvas, useFrame } from "@react-three/fiber";
-import { useRef } from "react";
+import { Canvas, useThree } from "@react-three/fiber";
+import { OrbitControls } from "@react-three/drei";
+import { useEffect, useRef } from "react";
 import type { Mesh } from "three";
+import { useFrame } from "@react-three/fiber";
+import { Board } from "./Board";
+import { Tokens } from "./Tokens";
+import type { GameState } from "./types";
+import { BOARD_SIZE } from "./board";
 
 function SpinningKnot() {
   const ref = useRef<Mesh>(null!);
@@ -14,20 +19,11 @@ function SpinningKnot() {
   });
   return (
     <mesh ref={ref} position={[0, 0, 0]} castShadow>
-      {/* radius=1.4, tube=0.45, tubularSegs=128, radialSegs=24, p=2, q=3 */}
       <torusKnotGeometry args={[1.4, 0.45, 128, 24, 2, 3]} />
       <meshStandardMaterial color="#3498db" roughness={0.3} metalness={0.4} />
     </mesh>
   );
 }
-
-// Canvas helper: explicitly aim the camera at origin on mount.
-// R3F's default camera looks down -Z but doesn't lookAt(0,0,0) — when the
-// camera is elevated, geometry near origin ends up below the frustum.
-// (This is why the phase 1 green plane was invisible.)
-const lookAtOrigin = ({ camera }: { camera: { lookAt: (x: number, y: number, z: number) => void } }) => {
-  camera.lookAt(0, 0, 0);
-};
 
 function LobbyContent() {
   return (
@@ -40,37 +36,88 @@ function LobbyContent() {
   );
 }
 
-function InGameContent() {
+/**
+ * Camera + controls are owned by InGameContent (not the parent <Canvas>) because
+ * we need to switch the camera when the view changes. The lobby view used a
+ * default-positioned camera at [0,3,8]; in-game we want a tilted top-down.
+ */
+function CameraSetup({ position, lookAt = [0, 0, 0] as [number, number, number] }: { position: [number, number, number]; lookAt?: [number, number, number] }) {
+  const { camera } = useThree();
+  useEffect(() => {
+    camera.position.set(...position);
+    camera.lookAt(...lookAt);
+    camera.updateProjectionMatrix();
+  }, [camera, position, lookAt]);
+  return null;
+}
+
+interface InGameProps {
+  gameState: GameState;
+  onMoveComplete: (seq: number) => void;
+}
+
+function InGameContent({ gameState, onMoveComplete }: InGameProps) {
   return (
     <>
-      <ambientLight intensity={0.6} />
-      <directionalLight position={[6, 10, 6]} intensity={1.4} />
-      {/* Big tilted plane to suggest a board, plus a marker cube on top. */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.5, 0]}>
-        <planeGeometry args={[14, 14]} />
-        <meshStandardMaterial color="#2d6a4f" />
-      </mesh>
-      <mesh position={[0, 0.5, 0]}>
-        <boxGeometry args={[1.6, 1.6, 1.6]} />
-        <meshStandardMaterial color="#f1c40f" />
-      </mesh>
+      <CameraSetup position={[0, 14, 11]} />
+      <ambientLight intensity={0.4} />
+      <directionalLight
+        position={[10, 15, 5]}
+        intensity={1.1}
+        castShadow
+        shadow-mapSize-width={1024}
+        shadow-mapSize-height={1024}
+        shadow-camera-near={1}
+        shadow-camera-far={40}
+        shadow-camera-left={-(BOARD_SIZE / 2 + 2)}
+        shadow-camera-right={BOARD_SIZE / 2 + 2}
+        shadow-camera-top={BOARD_SIZE / 2 + 2}
+        shadow-camera-bottom={-(BOARD_SIZE / 2 + 2)}
+      />
+      <directionalLight position={[-8, 6, -6]} intensity={0.45} color="#cfd8ff" />
+
+      <Board />
+      <Tokens
+        players={gameState.players}
+        lastMove={gameState.lastMove}
+        onMoveComplete={onMoveComplete}
+      />
+
+      <OrbitControls
+        enablePan={false}
+        minDistance={8}
+        maxDistance={28}
+        // Constrain pitch so the camera never flips upside-down or sits flat with the board.
+        minPolarAngle={0.2}
+        maxPolarAngle={Math.PI / 2 - 0.05}
+        target={[0, 0, 0]}
+      />
     </>
   );
 }
 
-// Single Canvas that swaps its content based on view. Avoids GL-context
-// teardown when toggling between lobby and in-game (which was causing
-// "WebGLRenderer: Context Lost" + a blank scene on transition).
-export function GameCanvas({ view }: { view: "lobby" | "in-game" }) {
+export function GameCanvas({
+  view,
+  gameState,
+  onMoveComplete,
+}: {
+  view: "lobby" | "in-game";
+  gameState: GameState | null;
+  onMoveComplete: (seq: number) => void;
+}) {
   return (
     <Canvas
       style={{ position: "fixed", inset: 0, zIndex: 0 }}
       camera={{ position: [0, 3, 8], fov: 50 }}
       dpr={[1, 2]}
-      onCreated={lookAtOrigin}
+      shadows
     >
       <color attach="background" args={["#0a1628"]} />
-      {view === "in-game" ? <InGameContent /> : <LobbyContent />}
+      {view === "in-game" && gameState ? (
+        <InGameContent gameState={gameState} onMoveComplete={onMoveComplete} />
+      ) : (
+        <LobbyContent />
+      )}
     </Canvas>
   );
 }

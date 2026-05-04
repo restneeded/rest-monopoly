@@ -1,5 +1,5 @@
 // Types shared between client and server.
-// KEEP IN SYNC with server/src/index.ts (Player + Room).
+// KEEP IN SYNC with server/src/index.ts (Player + Room + GameState).
 
 export type Phase = "lobby" | "in-game";
 
@@ -8,6 +8,42 @@ export interface Player {
   name: string;
   color: string;
   isHost: boolean;
+  disconnected?: boolean;
+}
+
+export interface GamePlayer {
+  socketId: string;
+  name: string;
+  color: string;
+  position: number;
+  money: number;
+  inJail: boolean;
+  jailTurns: number;
+  doublesInARow: number;
+  disconnected: boolean;
+}
+
+export type TurnPhase = "awaiting-roll" | "animating-move" | "awaiting-end-turn";
+
+export interface LastMove {
+  seq: number;
+  playerSocketId: string;
+  d1: number;
+  d2: number;
+  isDoubles: boolean;
+  path: number[];
+  teleportLast: boolean;
+  passedGo: boolean;
+  events: string[];
+}
+
+export interface GameState {
+  players: GamePlayer[];
+  currentTurnIdx: number;
+  turnPhase: TurnPhase;
+  lastRoll: [number, number] | null;
+  lastMove: LastMove | null;
+  startedAt: number;
 }
 
 export interface Room {
@@ -15,6 +51,7 @@ export interface Room {
   players: Player[];
   phase: Phase;
   createdAt: number;
+  gameState: GameState | null;
 }
 
 export const TOKEN_COLORS = [

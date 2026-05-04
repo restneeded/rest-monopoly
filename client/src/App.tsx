@@ -1,11 +1,13 @@
-// Phase 2 root component. View states: landing -> lobby -> in-game.
-// Refresh kicks back to landing (reconnect-into-room is deferred).
+// Phase 3 root component. View states: landing -> lobby -> in-game.
+// In-game wires dice + token movement + turn engine; the HUD overlays
+// the persistent <Canvas>.
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { getSocket } from "./socket";
 import { Landing } from "./Landing";
 import { Lobby } from "./Lobby";
 import { GameCanvas } from "./Scene";
+import { DicePanel, EventLog, PlayerStrip } from "./HUD";
 import type { Ack, Room } from "./types";
 import { TOKEN_COLORS } from "./types";
 
@@ -37,11 +39,50 @@ export default function App() {
   const [transport, setTransport] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [rolling, setRolling] = useState(false);
 
   const initialName = loadInitialName();
   const initialColor = loadInitialColor();
 
-  // Wire socket once.
+  // Track the seq number of the most recent move we've already
+  // signaled "animation done" for, so we don't double-emit.
+  const ackedSeqRef = useRef<number | null>(null);
+
+  // Active-player timer: drive `game:end-turn` from a setTimeout matching the
+  // animation duration, decoupled from R3F's useFrame so the turn engine
+  // progresses even if the tab is hidden / WebGL is paused.
+  const lastMoveSeq = room?.gameState?.lastMove?.seq ?? null;
+  useEffect(() => {
+    const gs = room?.gameState;
+    const move = gs?.lastMove;
+    if (!gs || !move) return;
+    const active = gs.players[gs.currentTurnIdx];
+    if (!active || active.socketId !== selfId) return;
+    if (ackedSeqRef.current === move.seq) return;
+    if (gs.turnPhase !== "animating-move") return;
+
+    const HOP_MS = 150;
+    const moverPresent = gs.players.some(
+      (p) => p.socketId === move.playerSocketId && !p.disconnected,
+    );
+    const fireImmediately = move.path.length === 0 || !moverPresent;
+    const delayMs = fireImmediately ? 0 : move.path.length * HOP_MS + 60;
+
+    const seq = move.seq;
+    const t = window.setTimeout(() => {
+      if (ackedSeqRef.current === seq) return;
+      ackedSeqRef.current = seq;
+      getSocket().emit("game:end-turn", {}, (ack: Ack) => {
+        if (!ack?.ok) {
+          ackedSeqRef.current = null;
+          setError(ack?.error ?? "End-turn failed");
+        }
+      });
+    }, delayMs);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastMoveSeq, selfId]);
+
   useEffect(() => {
     const socket = getSocket();
     const onConnect = () => {
@@ -72,6 +113,11 @@ export default function App() {
       socket.off("lobby:state", onState);
     };
   }, []);
+
+  // When a brand-new lastMove arrives we reset rolling so the button stops spinning.
+  useEffect(() => {
+    if (room?.gameState?.lastMove) setRolling(false);
+  }, [room?.gameState?.lastMove?.seq]);
 
   const persistIdentity = (name: string, color: string) => {
     try {
@@ -137,9 +183,34 @@ export default function App() {
     });
   };
 
+  const onRoll = () => {
+    setError(null);
+    setRolling(true);
+    getSocket().emit("game:roll", {}, (ack: Ack) => {
+      if (!ack?.ok) {
+        setRolling(false);
+        setError(ack?.error ?? "Could not roll");
+      }
+      // success: rolling stays true until the next state arrives with lastMove
+    });
+  };
+
+  // The R3F Tokens component still fires onMoveComplete from its useFrame
+  // visual hop, but the authoritative end-turn timer lives above (in pure
+  // React) so it works regardless of whether the canvas is rendering.
+  const onMoveComplete = (_seq: number) => {
+    // No-op (kept so the Tokens component prop interface stays clean).
+  };
+
+  const inGameLog = useMemo(() => room?.gameState?.lastMove?.events ?? [], [room?.gameState?.lastMove?.seq]);
+
   return (
     <>
-      <GameCanvas view={view === "in-game" ? "in-game" : "lobby"} />
+      <GameCanvas
+        view={view === "in-game" ? "in-game" : "lobby"}
+        gameState={view === "in-game" ? room?.gameState ?? null : null}
+        onMoveComplete={onMoveComplete}
+      />
 
       <div className="status-pill">
         <span className={`led ${connected ? "led-on" : "led-off"}`} />
@@ -173,21 +244,33 @@ export default function App() {
         </div>
       )}
 
-      {view === "in-game" && room && (
+      {view === "in-game" && room && room.gameState && (
         <>
           <div className="game-code-corner">
             <span style={{ color: "#8a9ab0", fontSize: 12 }}>code</span>{" "}
             <span className="mono" style={{ fontSize: 16 }}>{room.code}</span>
+            <button className="btn btn-ghost" onClick={onLeave} style={{ marginLeft: 12 }}>Leave</button>
           </div>
-          <div className="hero">
-            <h1 style={{ margin: 0 }}>🎲 Game started</h1>
-            <p style={{ margin: "8px 0 0", color: "#8a9ab0" }}>
-              Phase 3 will bring the actual board.
-            </p>
-            <button className="btn btn-ghost" style={{ marginTop: 18 }} onClick={onLeave}>
-              Leave
-            </button>
-          </div>
+
+          <PlayerStrip
+            players={room.gameState.players}
+            lobbyPlayers={room.players}
+            currentTurnIdx={room.gameState.currentTurnIdx}
+            selfId={selfId}
+          />
+
+          <DicePanel
+            gameState={room.gameState}
+            selfId={selfId}
+            onRoll={onRoll}
+            rolling={rolling}
+          />
+
+          <EventLog events={inGameLog} />
+
+          {error && (
+            <div className="game-error">{error}</div>
+          )}
         </>
       )}
     </>
