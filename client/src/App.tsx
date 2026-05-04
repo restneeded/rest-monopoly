@@ -17,11 +17,10 @@ import { HudTintBridge } from "./HudTintBridge";
 //   - DicePanel hosts the Trade button (replaces the floating top-right one).
 //   - SimpleTradeModal replaces TradeModal.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
 import { getSocket } from "./socket";
 import { Landing } from "./Landing";
 import { Lobby } from "./Lobby";
-import { GameCanvas } from "./Scene";
 import { DICE_PHASE_MS } from "./DiceArena";
 import { HOP_MS } from "./Tokens";
 import {
@@ -30,17 +29,26 @@ import {
   SimpleTradeModal, IncomingTradeModal, OutgoingTradeIndicator,
   PendingPaymentModal, OtherSettlingIndicator,
 } from "./HUD";
-import { WinCelebration } from "./WinCelebration";
 import { isWinSimEnabled, getSimRoom } from "./winSim";
-import {
-  ChatPanel, StatsPanel, AchievementToasts,
-  useChat, useAchievements,
-  type PlayerStats,
-} from "./Phase15Panels";
-import { MoneyFlow } from "./MoneyFlow";
+import { useChat, useAchievements, type PlayerStats } from "./Phase15Panels";
 import type { Ack, GamePlayer, Room, TradeBundle } from "./types";
 import { TILES } from "./board";
 import { TOKEN_COLORS } from "./types";
+
+// Phase 27: lazy-load heavy 3D + celebration code.
+//   - GameCanvas pulls in three / @react-three/fiber / drei / rapier and the
+//     canvas-rendered tile textures. The landing + lobby don't need any of it.
+//   - WinCelebration pulls the 5-act orchestrator + scoreboard reveal —
+//     only needed once per session, on win.
+//   - The Phase15Panels chat / stats / toast UI doesn't run until the player
+//     joins a game; we lazy-load the runtime panels but keep the type/hook
+//     imports static (above) so React state lives in the always-loaded App.
+const GameCanvas = lazy(() => import("./Scene").then((m) => ({ default: m.GameCanvas })));
+const WinCelebration = lazy(() => import("./WinCelebration").then((m) => ({ default: m.WinCelebration })));
+const ChatPanel = lazy(() => import("./Phase15Panels").then((m) => ({ default: m.ChatPanel })));
+const StatsPanel = lazy(() => import("./Phase15Panels").then((m) => ({ default: m.StatsPanel })));
+const AchievementToasts = lazy(() => import("./Phase15Panels").then((m) => ({ default: m.AchievementToasts })));
+const MoneyFlow = lazy(() => import("./MoneyFlow").then((m) => ({ default: m.MoneyFlow })));
 
 type View = "landing" | "lobby" | "in-game";
 
@@ -464,11 +472,15 @@ export default function App() {
 
   return (
     <>
-      <GameCanvas
-        view={view === "in-game" ? "in-game" : "lobby"}
-        gameState={view === "in-game" ? room?.gameState ?? null : null}
-        onMoveComplete={onMoveComplete}
-      />
+      {/* Phase 27: GameCanvas is lazy — wrap in Suspense with a static
+          background so the landing/lobby renders before three.js downloads. */}
+      <Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: 0, background: "#0a1422" }} />}>
+        <GameCanvas
+          view={view === "in-game" ? "in-game" : "lobby"}
+          gameState={view === "in-game" ? room?.gameState ?? null : null}
+          onMoveComplete={onMoveComplete}
+        />
+      </Suspense>
 
       {(view !== "in-game" || !connected) && (
         <div className="status-pill">
@@ -511,7 +523,7 @@ export default function App() {
 
       {view === "in-game" && room && room.gameState && (
         <>
-          <MoneyFlow gameState={room.gameState} />
+          <Suspense fallback={null}><MoneyFlow gameState={room.gameState} /></Suspense>
 
           <HudTintBridge />
           <SfxToggle />
@@ -650,6 +662,7 @@ export default function App() {
           )}
 
           {gs && gs.phase === "finished" && (
+            <Suspense fallback={null}>
             <WinCelebration
               winnerId={gs.winnerId}
               players={gs.players}
@@ -661,27 +674,27 @@ export default function App() {
               }
               onBackToLobby={onLeave}
             />
+            </Suspense>
           )}
 
-          {/* Phase 15: chat panel (bottom-left, above event log) */}
-          <ChatPanel
-            messages={chatMessages}
-            onSend={sendChat}
-            selfName={me?.name ?? ""}
-          />
-
-          {/* Phase 15: stats panel (right rail, slide-out toggle) */}
-          <StatsPanel
-            players={room.gameState.players}
-            stats={playerStats}
-            ownership={room.gameState.propertyOwnership}
-          />
-
-          {/* Phase 15: achievement toasts (top-right) */}
-          <AchievementToasts
-            unlocks={achievementUnlocks}
-            onDismiss={dismissAchievement}
-          />
+          {/* Phase 15 / 27: chat + stats + toasts share one Suspense boundary so
+              they all stream in together once the in-game chunk loads. */}
+          <Suspense fallback={null}>
+            <ChatPanel
+              messages={chatMessages}
+              onSend={sendChat}
+              selfName={me?.name ?? ""}
+            />
+            <StatsPanel
+              players={room.gameState.players}
+              stats={playerStats}
+              ownership={room.gameState.propertyOwnership}
+            />
+            <AchievementToasts
+              unlocks={achievementUnlocks}
+              onDismiss={dismissAchievement}
+            />
+          </Suspense>
 
           {error && (
             <div className="game-error">{error}</div>

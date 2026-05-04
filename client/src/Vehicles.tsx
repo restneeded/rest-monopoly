@@ -21,6 +21,24 @@ import { useFrame } from "@react-three/fiber";
 import { useMemo, useRef } from "react";
 import * as THREE from "three";
 import { tileTransform, TILE_THICKNESS, RAILROAD_TILES } from "./board";
+import { makeThrottle } from "./perf";
+
+// Phase 27: shared geometries. Before, every wheel/body/cab/window cycled
+// THREE.BoxGeometry/CylinderGeometry through GC at construction; we now hoist
+// them to module scope so all 4 vehicles share the same VBO/IBO uploads. The
+// puff sphere material was also re-created per vehicle — the only per-vehicle
+// state on it is opacity, which is mutated in useFrame anyway.
+const _wheelGeo = new THREE.CylinderGeometry(0.04, 0.04, 0.025, 12);
+const _wheelMat = new THREE.MeshStandardMaterial({ color: "#0d0d0d", roughness: 0.7, metalness: 0.5 });
+const _bodyGeo = new THREE.BoxGeometry(0.40, 0.12, 0.18);
+const _cabGeoTrain = new THREE.BoxGeometry(0.20, 0.09, 0.16);
+const _cabGeoCar = new THREE.BoxGeometry(0.22, 0.09, 0.16);
+const _windowGeoTrain = new THREE.BoxGeometry(0.15, 0.05, 0.005);
+const _windowGeoCar = new THREE.BoxGeometry(0.17, 0.05, 0.005);
+const _windowMat = new THREE.MeshStandardMaterial({ color: "#fff5b0", emissive: "#ffd060", emissiveIntensity: 1.1 });
+const _smokestackGeo = new THREE.CylinderGeometry(0.022, 0.030, 0.10, 10);
+const _smokestackMat = new THREE.MeshStandardMaterial({ color: "#1a1a1a", roughness: 0.7, metalness: 0.4 });
+const _puffGeo = new THREE.SphereGeometry(0.06, 10, 8);
 
 const VEHICLE_Y = TILE_THICKNESS + 0.06;
 // Distance covered = roughly one tile-length (= SIDE_TILE_WIDTH ≈ 0.889) per
@@ -64,7 +82,11 @@ function Vehicle({ tileIdx, isTrain, bodyColor, phase }: VehicleProps) {
   const cfg = useMemo(() => railroadConfig(tileIdx), [tileIdx]);
   const tile = useMemo(() => tileTransform(tileIdx), [tileIdx]);
 
+  // Phase 27: pause work when tab is hidden. Vehicles also tolerate a 30Hz
+  // animation budget without visible stutter.
+  const _throttle = makeThrottle(33);
   useFrame(({ clock }) => {
+    if (!_throttle()) return;
     const t = clock.getElapsedTime();
     // u: 0..1 looping
     const u = ((t / TRAVEL_SECONDS) + phase) % 1;
@@ -96,53 +118,33 @@ function Vehicle({ tileIdx, isTrain, bodyColor, phase }: VehicleProps) {
   // Body local geometry — long axis along X by default; bodyRotY rotates to Z.
   return (
     <group ref={groupRef} rotation={[0, cfg.bodyRotY, 0]}>
-      {/* Body */}
-      <mesh castShadow position={[0, 0, 0]}>
-        <boxGeometry args={[0.40, 0.12, 0.18]} />
+      {/* Body — shared geometry, per-instance material so colours stay distinct. */}
+      <mesh castShadow position={[0, 0, 0]} geometry={_bodyGeo}>
         <meshStandardMaterial color={bodyColor} roughness={0.55} metalness={0.25} />
       </mesh>
       {/* Cab / roof */}
-      <mesh castShadow position={[isTrain ? -0.06 : 0.04, 0.10, 0]}>
-        <boxGeometry args={[isTrain ? 0.20 : 0.22, 0.09, 0.16]} />
+      <mesh
+        castShadow
+        position={[isTrain ? -0.06 : 0.04, 0.10, 0]}
+        geometry={isTrain ? _cabGeoTrain : _cabGeoCar}
+      >
         <meshStandardMaterial color={bodyColor} roughness={0.55} metalness={0.30} />
       </mesh>
-      {/* Window strip — emissive yellow */}
-      <mesh position={[isTrain ? -0.06 : 0.04, 0.105, 0.082]}>
-        <boxGeometry args={[isTrain ? 0.15 : 0.17, 0.05, 0.005]} />
-        <meshStandardMaterial color="#fff5b0" emissive="#ffd060" emissiveIntensity={1.1} />
-      </mesh>
-      <mesh position={[isTrain ? -0.06 : 0.04, 0.105, -0.082]}>
-        <boxGeometry args={[isTrain ? 0.15 : 0.17, 0.05, 0.005]} />
-        <meshStandardMaterial color="#fff5b0" emissive="#ffd060" emissiveIntensity={1.1} />
-      </mesh>
-      {/* Wheels — small cylinders rotated to roll on Z axis */}
-      <mesh ref={wheel1Ref} castShadow position={[-0.13, -0.04, 0.10]} rotation={[0, 0, Math.PI / 2]}>
-        <cylinderGeometry args={[0.04, 0.04, 0.025, 12]} />
-        <meshStandardMaterial color="#0d0d0d" roughness={0.7} metalness={0.5} />
-      </mesh>
-      <mesh ref={wheel2Ref} castShadow position={[0.13, -0.04, 0.10]} rotation={[0, 0, Math.PI / 2]}>
-        <cylinderGeometry args={[0.04, 0.04, 0.025, 12]} />
-        <meshStandardMaterial color="#0d0d0d" roughness={0.7} metalness={0.5} />
-      </mesh>
-      <mesh ref={wheel1Ref} castShadow position={[-0.13, -0.04, -0.10]} rotation={[0, 0, Math.PI / 2]}>
-        <cylinderGeometry args={[0.04, 0.04, 0.025, 12]} />
-        <meshStandardMaterial color="#0d0d0d" roughness={0.7} metalness={0.5} />
-      </mesh>
-      <mesh ref={wheel2Ref} castShadow position={[0.13, -0.04, -0.10]} rotation={[0, 0, Math.PI / 2]}>
-        <cylinderGeometry args={[0.04, 0.04, 0.025, 12]} />
-        <meshStandardMaterial color="#0d0d0d" roughness={0.7} metalness={0.5} />
-      </mesh>
+      {/* Window strips — shared geometry + shared material. */}
+      <mesh position={[isTrain ? -0.06 : 0.04, 0.105, 0.082]} geometry={isTrain ? _windowGeoTrain : _windowGeoCar} material={_windowMat} />
+      <mesh position={[isTrain ? -0.06 : 0.04, 0.105, -0.082]} geometry={isTrain ? _windowGeoTrain : _windowGeoCar} material={_windowMat} />
+      {/* Wheels — small cylinders rotated to roll on Z axis. Shared geo + mat. */}
+      <mesh ref={wheel1Ref} castShadow position={[-0.13, -0.04, 0.10]} rotation={[0, 0, Math.PI / 2]} geometry={_wheelGeo} material={_wheelMat} />
+      <mesh ref={wheel2Ref} castShadow position={[0.13, -0.04, 0.10]} rotation={[0, 0, Math.PI / 2]} geometry={_wheelGeo} material={_wheelMat} />
+      <mesh castShadow position={[-0.13, -0.04, -0.10]} rotation={[0, 0, Math.PI / 2]} geometry={_wheelGeo} material={_wheelMat} />
+      <mesh castShadow position={[0.13, -0.04, -0.10]} rotation={[0, 0, Math.PI / 2]} geometry={_wheelGeo} material={_wheelMat} />
 
       {isTrain && (
         <>
-          {/* Smokestack — a thin cylinder atop body front */}
-          <mesh castShadow position={[0.13, 0.20, 0]}>
-            <cylinderGeometry args={[0.022, 0.030, 0.10, 10]} />
-            <meshStandardMaterial color="#1a1a1a" roughness={0.7} metalness={0.4} />
-          </mesh>
-          {/* Steam puff */}
-          <mesh ref={puffRef} position={[0.13, 0.30, 0]}>
-            <sphereGeometry args={[0.06, 10, 8]} />
+          {/* Smokestack — shared geo + material across all trains. */}
+          <mesh castShadow position={[0.13, 0.20, 0]} geometry={_smokestackGeo} material={_smokestackMat} />
+          {/* Steam puff — shared geo, per-vehicle material because we mutate opacity. */}
+          <mesh ref={puffRef} position={[0.13, 0.30, 0]} geometry={_puffGeo}>
             <meshStandardMaterial
               color="#ffffff"
               emissive="#ffffff"

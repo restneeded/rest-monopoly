@@ -627,7 +627,7 @@ export function BuyModal({ tileIdx, price, myMoney, onBuy, onSkip }: BuyModalPro
       : null;
   const bandStyle: React.CSSProperties = groupSlug
     ? {
-        backgroundImage: `linear-gradient(180deg, rgba(0,0,0,0.0) 0%, rgba(0,0,0,0.45) 100%), url('/art/banner-${groupSlug}.png')`,
+        backgroundImage: `linear-gradient(180deg, rgba(0,0,0,0.0) 0%, rgba(0,0,0,0.45) 100%), url('/art/banner-${groupSlug}.svg')`,
         backgroundSize: "cover",
         backgroundPosition: "center",
         ["--band-color" as string]: bandColor,

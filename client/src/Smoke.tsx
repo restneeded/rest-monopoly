@@ -11,6 +11,7 @@ import { useFrame } from "@react-three/fiber";
 import { useMemo, useRef } from "react";
 import * as THREE from "three";
 import { tileTransform, TILE_THICKNESS } from "./board";
+import { isVisible } from "./perf";
 import type { BuildingState } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -84,6 +85,8 @@ function SmokePool({
   const matRef = useRef<THREE.MeshStandardMaterial>(null!);
 
   useFrame((_, delta) => {
+    // Phase 27: skip particle evolution when the tab is backgrounded.
+    if (!isVisible()) return;
     // Tick existing puffs
     for (let i = 0; i < puffs.length; i++) {
       const p = puffs[i];

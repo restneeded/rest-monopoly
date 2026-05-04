@@ -17,6 +17,7 @@
 // flow, but in 3D world space rather than screen overlay.
 
 import { useFrame } from "@react-three/fiber";
+import { isVisible } from "./perf";
 import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 
@@ -196,6 +197,7 @@ export function Fireworks({ active, winnerColor }: FireworksProps) {
 
   useFrame((_, delta) => {
     if (!active) return;
+    if (!isVisible()) return; // Phase 27: freeze celebrations in background tabs.
     const now = performance.now();
 
     // Spawn cadence: ~2 bursts/second, with a small jitter and a kickoff salvo.

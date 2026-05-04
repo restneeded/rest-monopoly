@@ -34,6 +34,7 @@
 //   toggle next to the SFX mute button.
 
 import { useEffect, useRef, useState } from "react";
+import { isVisible, makeThrottle } from "./perf";
 import { useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import { BOARD_SIZE } from "./board";
@@ -261,11 +262,17 @@ function DayNightDriver({ sunRef, moonRef, ambientRef }: DayNightDriverProps) {
     }
   }, [scene]);
 
+  // Phase 27: 30Hz cadence — at an 8-minute cycle, t advances by ~7e-6 per
+  // 1/60s frame, well below per-pixel discriminability. We still tick the
+  // Time singleton every frame so other systems see fresh t/nightFactor; only
+  // the heavy color/light writes are throttled.
+  const _shouldHeavy = makeThrottle(33);
   useFrame(() => {
     Time.tick(performance.now());
     const t = Time.t;
     dayNightShared.t = t;
     dayNightShared.nightFactor = nightFactor(t);
+    if (!_shouldHeavy()) return;
 
     if (scene.background instanceof THREE.Color) {
       skyColor(t, _skyColor);
@@ -330,7 +337,10 @@ function NightStars() {
     geom.current = g;
   }
 
+  // Phase 27: opacity tied to slow-changing nightFactor — 5Hz is plenty.
+  const _starsThrottle = makeThrottle(200);
   useFrame(() => {
+    if (!_starsThrottle()) return;
     const m = matRef.current;
     if (!m) return;
     const nf = dayNightShared.nightFactor;
@@ -373,8 +383,8 @@ export function DayNightLights() {
         intensity={1.45}
         color="#fff2dc"
         castShadow
-        shadow-mapSize-width={3072}
-        shadow-mapSize-height={3072}
+        shadow-mapSize-width={2048}
+        shadow-mapSize-height={2048}
         shadow-radius={6}
         shadow-bias={-0.0004}
         shadow-camera-near={1}
@@ -466,3 +476,6 @@ export function DayNightIndicator() {
     </button>
   );
 }
+
+// reserved for future use; suppresses noUnusedLocals.
+void isVisible;

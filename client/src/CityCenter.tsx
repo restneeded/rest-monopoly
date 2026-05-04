@@ -40,6 +40,7 @@ import { useFrame } from "@react-three/fiber";
 import { useMemo, useRef } from "react";
 import * as THREE from "three";
 import { dayNightShared } from "./DayNightCycle";
+import { makeThrottle } from "./perf";
 
 // ---------------------------------------------------------------------------
 // Texture helpers — one canvas per (palette, density). Cached at module load.
@@ -276,15 +277,20 @@ function pushBase(handle: TwinkleHandle, mat: THREE.MeshStandardMaterial | undef
 }
 
 function TwinkleDriver({ handle }: { handle: TwinkleHandle }) {
+  // Phase 27: split into slow / fast updates. The "base" breathing is a 7s
+  // sin wave with ±0.08 amplitude and runs at 30Hz (the eye cannot resolve
+  // sub-frame differences at that envelope). The "fast" flickers — 3.2s
+  // period, ±0.18 amplitude — keep a full 60Hz cadence so they read as a
+  // proper twinkle. nightFactor is read fresh each frame either way.
+  const _baseThrottle = makeThrottle(33);
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime();
-    // Phase 21: multiply by global nightFactor — windows are dark during day,
-    // ramp on at twilight, full glow during night. ONE shared scalar fed from
-    // DayNightCycle/dayNightShared, applied to all registered materials.
     const nf = dayNightShared.nightFactor;
-    const slow = (0.85 + Math.sin(t * (Math.PI * 2 / 7)) * 0.08) * nf;
-    for (const m of handle.base) {
-      m.emissiveIntensity = slow;
+    if (_baseThrottle()) {
+      const slow = (0.85 + Math.sin(t * (Math.PI * 2 / 7)) * 0.08) * nf;
+      for (const m of handle.base) {
+        m.emissiveIntensity = slow;
+      }
     }
     for (let i = 0; i < handle.fast.length; i++) {
       const m = handle.fast[i];
@@ -590,7 +596,12 @@ function StreetlampDriver({ bulbs, lights }: {
   bulbs: React.MutableRefObject<(THREE.MeshStandardMaterial | null)[]>;
   lights: React.MutableRefObject<(THREE.PointLight | null)[]>;
 }) {
+  // Phase 27: streetlamps follow nightFactor (which itself only ramps over
+  // ~30s of an 8-minute cycle). 5Hz is indistinguishable from 60Hz to the eye
+  // and saves roughly a dozen material/light writes per frame.
+  const _throttle = makeThrottle(200);
   useFrame(() => {
+    if (!_throttle()) return;
     const nf = dayNightShared.nightFactor;
     const bulbI = 1.5 * nf;
     const lightI = 0.18 * nf;
@@ -626,7 +637,10 @@ function RoadStrip({
 function WarmthDriver({ lights }: { lights: React.MutableRefObject<(THREE.PointLight | null)[]> }) {
   // Per-light max intensities (matches the original static values).
   const maxI = [0.40, 0.35, 0.25, 0.25, 0.25, 0.25];
+  // Phase 27: nightFactor-driven only — 5Hz is plenty.
+  const _throttle = makeThrottle(200);
   useFrame(() => {
+    if (!_throttle()) return;
     const nf = dayNightShared.nightFactor;
     for (let i = 0; i < lights.current.length; i++) {
       const l = lights.current[i];

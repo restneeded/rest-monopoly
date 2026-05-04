@@ -9,6 +9,12 @@ import { useFrame } from "@react-three/fiber";
 import { useMemo, useRef } from "react";
 import * as THREE from "three";
 import { tileTransform, TILE_THICKNESS } from "./board";
+import { makeThrottle } from "./perf";
+
+// Phase 27: shared geo+material for all peds. Was creating one of each per
+// pedestrian (~10 of them) — now a single VBO upload services them all.
+const _pedGeo = new THREE.SphereGeometry(0.04, 10, 8);
+const _pedMat = new THREE.MeshStandardMaterial({ color: "#1a1a1a", roughness: 0.7, metalness: 0.05 });
 
 const PED_TILES = [26, 27, 29, 37, 39] as const;
 const RADIUS = 0.04;
@@ -59,7 +65,10 @@ function SinglePed({ tileIdx, seed }: SinglePedProps) {
   const halfX = (tile.width / 2) - RADIUS - 0.02;
   const halfZ = (tile.depth / 2) - RADIUS - 0.02;
 
+  // Phase 27: 30Hz is more than enough for a ~10cm/s wander.
+  const _throttle = makeThrottle(33);
   useFrame((_, delta) => {
+    if (!_throttle()) return;
     const s = state.current;
     s.nextTurnAt -= delta;
     if (s.nextTurnAt <= 0) {
@@ -81,12 +90,7 @@ function SinglePed({ tileIdx, seed }: SinglePedProps) {
     meshRef.current.position.set(tile.x + s.x, y, tile.z + s.z);
   });
 
-  return (
-    <mesh ref={meshRef} castShadow>
-      <sphereGeometry args={[RADIUS, 10, 8]} />
-      <meshStandardMaterial color="#1a1a1a" roughness={0.7} metalness={0.05} />
-    </mesh>
-  );
+  return <mesh ref={meshRef} castShadow geometry={_pedGeo} material={_pedMat} />;
 }
 
 export function Pedestrians() {
