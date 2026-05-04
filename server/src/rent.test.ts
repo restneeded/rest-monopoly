@@ -81,5 +81,53 @@ function assertEq(label: string, got: number, want: number) {
   assertEq("Park Place base when bob holds Boardwalk", computeRent(37, "alice", own, 0), 35);
 }
 
+// ---- Phase 7: houses & hotel ----
+{
+  // Light blue full set, 1 house on Oriental → 30.
+  const own: Record<number, string> = { 6: "alice", 8: "alice", 9: "alice" };
+  const b = { 6: { houses: 1, mortgaged: false } };
+  assertEq("Oriental h1 rent", computeRent(6, "alice", own, 0, b), 30);
+}
+{
+  // 4 houses on Oriental → 400.
+  const own: Record<number, string> = { 6: "alice", 8: "alice", 9: "alice" };
+  const b = { 6: { houses: 4, mortgaged: false } };
+  assertEq("Oriental h4 rent", computeRent(6, "alice", own, 0, b), 400);
+}
+{
+  // Hotel on Boardwalk → 2000.
+  const own: Record<number, string> = { 37: "alice", 39: "alice" };
+  const b = { 39: { houses: 5, mortgaged: false } };
+  assertEq("Boardwalk hotel rent", computeRent(39, "alice", own, 0, b), 2000);
+}
+
+// ---- Phase 7: mortgage zeroes rent ----
+{
+  // Mortgaged property pays 0.
+  const own: Record<number, string> = { 6: "alice", 8: "alice", 9: "alice" };
+  const b = { 6: { houses: 0, mortgaged: true } };
+  assertEq("mortgaged Oriental rent = 0", computeRent(6, "alice", own, 0, b), 0);
+}
+{
+  // Mortgaged tile in group → others lose monopoly doubling.
+  // Light blue: Vermont mortgaged, Oriental rent should be base $6, not $12.
+  const own: Record<number, string> = { 6: "alice", 8: "alice", 9: "alice" };
+  const b = { 8: { houses: 0, mortgaged: true } };
+  assertEq("Oriental base rent when Vermont mortgaged", computeRent(6, "alice", own, 0, b), 6);
+}
+{
+  // Mortgaged railroad doesn't count.
+  // Alice has Reading + Penn but Reading mortgaged. Penn rent should be x1 = 25.
+  const own: Record<number, string> = { 5: "alice", 15: "alice" };
+  const b = { 5: { houses: 0, mortgaged: true } };
+  assertEq("Penn rent when Reading mortgaged", computeRent(15, "alice", own, 0, b), 25);
+}
+{
+  // Mortgaged utility pays 0.
+  const own: Record<number, string> = { 12: "alice" };
+  const b = { 12: { houses: 0, mortgaged: true } };
+  assertEq("mortgaged utility rent = 0", computeRent(12, "alice", own, 7, b), 0);
+}
+
 console.log(`\n${passes} passed, ${failures} failed`);
 if (failures > 0) process.exit(1);

@@ -7,8 +7,8 @@
 //   - DicePanel "Use Jail-Free Card" buttons in the in-jail variant.
 
 import { useEffect, useState } from "react";
-import type { GamePlayer, GameState, LastCardDrawn, Player } from "./types";
-import { TILES, COLOR_GROUP_HEX, RAILROAD_HEX, UTILITY_HEX } from "./board";
+import type { BuildingState, GamePlayer, GameState, LastCardDrawn, Player } from "./types";
+import { TILES, COLOR_GROUP_HEX, RAILROAD_HEX, UTILITY_HEX, colorGroupTiles, type ColorGroup } from "./board";
 
 interface Pulse {
   delta: number;
@@ -22,10 +22,15 @@ interface PlayerStripProps {
   currentTurnIdx: number;
   selfId: string;
   ownership: Record<number, string>;
+  building: Record<number, BuildingState>;
   moneyPulses: Record<string, Pulse>;
+  onBuildHouse: (tileIdx: number) => void;
+  onSellHouse: (tileIdx: number) => void;
+  onMortgage: (tileIdx: number) => void;
+  onUnmortgage: (tileIdx: number) => void;
 }
 
-export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, ownership, moneyPulses }: PlayerStripProps) {
+export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, ownership, building, moneyPulses, onBuildHouse, onSellHouse, onMortgage, onUnmortgage }: PlayerStripProps) {
   const [openOwnerId, setOpenOwnerId] = useState<string | null>(null);
 
   // Group ownership by ownerSocketId for quick lookup.
@@ -97,25 +102,238 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
                     {" "}({p.jailFreeCards.chance} Chance, {p.jailFreeCards.cc} CC)
                   </div>
                 )}
-                {owned.length > 0 ? owned.map((idx) => {
-                  const t = TILES[idx];
-                  const dotColor =
-                    t.kind === "property" && t.group ? COLOR_GROUP_HEX[t.group]
-                    : t.kind === "railroad" ? RAILROAD_HEX
-                    : t.kind === "utility" ? UTILITY_HEX
-                    : "#888";
-                  return (
-                    <div key={idx} className="pcard-prop-row">
-                      <span className="prop-dot" style={{ background: dotColor }} />
-                      <span className="prop-name">{t.name}</span>
-                    </div>
-                  );
-                }) : <div className="pcard-prop-empty">— no properties yet —</div>}
+                {owned.length > 0 ? (
+                  isSelf ? (
+                    <PropertyControls
+                      owned={owned}
+                      myMoney={p.money}
+                      ownership={ownership}
+                      building={building}
+                      onBuildHouse={onBuildHouse}
+                      onSellHouse={onSellHouse}
+                      onMortgage={onMortgage}
+                      onUnmortgage={onUnmortgage}
+                    />
+                  ) : owned.map((idx) => {
+                    const t = TILES[idx];
+                    const dotColor =
+                      t.kind === "property" && t.group ? COLOR_GROUP_HEX[t.group]
+                      : t.kind === "railroad" ? RAILROAD_HEX
+                      : t.kind === "utility" ? UTILITY_HEX
+                      : "#888";
+                    const b = building[idx];
+                    const housesIcon = b && b.houses === 5 ? " 🏨" : b && b.houses > 0 ? " " + "🏠".repeat(b.houses) : "";
+                    const mort = b?.mortgaged ? " (mortgaged)" : "";
+                    return (
+                      <div key={idx} className="pcard-prop-row">
+                        <span className="prop-dot" style={{ background: dotColor }} />
+                        <span className="prop-name">{t.name}{housesIcon}{mort}</span>
+                      </div>
+                    );
+                  })
+                ) : <div className="pcard-prop-empty">— no properties yet —</div>}
               </div>
             )}
           </div>
         );
       })}
+    </div>
+  );
+}
+
+interface PropertyControlsProps {
+  owned: number[];
+  myMoney: number;
+  ownership: Record<number, string>;
+  building: Record<number, BuildingState>;
+  onBuildHouse: (tileIdx: number) => void;
+  onSellHouse: (tileIdx: number) => void;
+  onMortgage: (tileIdx: number) => void;
+  onUnmortgage: (tileIdx: number) => void;
+}
+
+/**
+ * Phase 7: list of owned properties, grouped by color group when applicable.
+ * For each color group the player fully owns + none mortgaged: shows
+ * +House / -House controls per property (with even-build/even-sell state).
+ * For all owned properties: shows mortgage / unmortgage toggle.
+ */
+function PropertyControls({ owned, myMoney, ownership, building, onBuildHouse, onSellHouse, onMortgage, onUnmortgage }: PropertyControlsProps) {
+  // Partition owned tiles by color group + non-property buyables.
+  const propsByGroup: Record<string, number[]> = {};
+  const nonPropBuyables: number[] = [];
+  for (const idx of owned) {
+    const t = TILES[idx];
+    if (t.kind === "property" && t.group) {
+      (propsByGroup[t.group] ||= []).push(idx);
+    } else {
+      nonPropBuyables.push(idx);
+    }
+  }
+
+  const groups = Object.keys(propsByGroup) as ColorGroup[];
+
+  function renderProperty(idx: number) {
+    const t = TILES[idx];
+    if (t.kind !== "property" || !t.group) return null;
+    const groupTilesIdxs = colorGroupTiles(t.group);
+    const ownsAllInGroup = groupTilesIdxs.every((i) => ownership[i] !== undefined);
+    const ownAll = groupTilesIdxs.every((i) => ownership[i] === ownership[idx]);
+    const groupHasMortgaged = groupTilesIdxs.some((i) => building[i]?.mortgaged);
+    const b = building[idx] ?? { houses: 0, mortgaged: false };
+    const houseCost = t.houseCost ?? 0;
+
+    // Even-build: buildable iff this house count <= MIN of others.
+    let minOther = Infinity;
+    let maxOther = 0;
+    for (const i of groupTilesIdxs) {
+      if (i === idx) continue;
+      const c = building[i]?.houses ?? 0;
+      if (c < minOther) minOther = c;
+      if (c > maxOther) maxOther = c;
+    }
+    const canBuild =
+      ownAll &&
+      ownsAllInGroup &&
+      !groupHasMortgaged &&
+      b.houses < 5 &&
+      b.houses <= minOther &&
+      myMoney >= houseCost;
+
+    const buildTip = !ownAll
+      ? "Need full color group"
+      : groupHasMortgaged
+      ? "Cannot build with mortgaged property in group"
+      : b.houses >= 5
+      ? "Already a hotel"
+      : b.houses > minOther
+      ? "Build on smaller properties first (even-build rule)"
+      : myMoney < houseCost
+      ? `Need $${houseCost}`
+      : `Build for $${houseCost}`;
+
+    const canSell = b.houses >= 1 && b.houses >= maxOther;
+    const sellTip = b.houses < 1
+      ? "No houses to sell"
+      : b.houses < maxOther
+      ? "Sell from larger properties first (even-sell rule)"
+      : `Sell for +$${Math.floor(houseCost / 2)}`;
+
+    const houseIcon =
+      b.houses === 5 ? "🏨" :
+      b.houses > 0 ? "🏠".repeat(b.houses) :
+      "";
+    const dotColor = COLOR_GROUP_HEX[t.group];
+    const groupHasHouses = groupTilesIdxs.some((i) => (building[i]?.houses ?? 0) > 0);
+    const canMortgage = !b.mortgaged && !groupHasHouses;
+    const mortgageVal = Math.floor((t.price ?? 0) / 2);
+    const unmortgageCost = Math.ceil(((t.price ?? 0) * 11) / 20);
+    const canUnmortgage = b.mortgaged && myMoney >= unmortgageCost;
+
+    return (
+      <div key={idx} className={`pcard-prop-row prop-row-buildings ${b.mortgaged ? "prop-row-mortgaged" : ""}`}>
+        <div className="prop-row-top">
+          <span className="prop-dot" style={{ background: dotColor }} />
+          <span className="prop-name">{t.name}</span>
+          <span className="prop-houses">{houseIcon}</span>
+        </div>
+        <div className="prop-row-buttons">
+          <button
+            className="btn-mini btn-build"
+            disabled={!canBuild}
+            title={buildTip}
+            onClick={() => onBuildHouse(idx)}
+          >
+            +🏠 ${houseCost}
+          </button>
+          <button
+            className="btn-mini btn-sell"
+            disabled={!canSell}
+            title={sellTip}
+            onClick={() => onSellHouse(idx)}
+          >
+            −🏠
+          </button>
+          {b.mortgaged ? (
+            <button
+              className="btn-mini btn-unmortgage"
+              disabled={!canUnmortgage}
+              title={canUnmortgage ? `Unmortgage for $${unmortgageCost}` : `Need $${unmortgageCost}`}
+              onClick={() => onUnmortgage(idx)}
+            >
+              Unmortgage ${unmortgageCost}
+            </button>
+          ) : (
+            <button
+              className="btn-mini btn-mortgage"
+              disabled={!canMortgage}
+              title={!canMortgage ? "Sell houses in this group first" : `Mortgage for +$${mortgageVal}`}
+              onClick={() => onMortgage(idx)}
+            >
+              Mortgage +${mortgageVal}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  function renderNonProperty(idx: number) {
+    const t = TILES[idx];
+    const b = building[idx] ?? { houses: 0, mortgaged: false };
+    const dotColor = t.kind === "railroad" ? RAILROAD_HEX : UTILITY_HEX;
+    const mortgageVal = Math.floor((t.price ?? 0) / 2);
+    const unmortgageCost = Math.ceil(((t.price ?? 0) * 11) / 20);
+    const canUnmortgage = b.mortgaged && myMoney >= unmortgageCost;
+    return (
+      <div key={idx} className={`pcard-prop-row prop-row-buildings ${b.mortgaged ? "prop-row-mortgaged" : ""}`}>
+        <div className="prop-row-top">
+          <span className="prop-dot" style={{ background: dotColor }} />
+          <span className="prop-name">{t.name}</span>
+        </div>
+        <div className="prop-row-buttons">
+          {b.mortgaged ? (
+            <button
+              className="btn-mini btn-unmortgage"
+              disabled={!canUnmortgage}
+              title={canUnmortgage ? `Unmortgage for $${unmortgageCost}` : `Need $${unmortgageCost}`}
+              onClick={() => onUnmortgage(idx)}
+            >
+              Unmortgage ${unmortgageCost}
+            </button>
+          ) : (
+            <button
+              className="btn-mini btn-mortgage"
+              onClick={() => onMortgage(idx)}
+              title={`Mortgage for +$${mortgageVal}`}
+            >
+              Mortgage +${mortgageVal}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="property-controls">
+      {groups.map((g) => (
+        <div key={g} className="prop-group">
+          <div className="prop-group-header">
+            <span className="prop-group-dot" style={{ background: COLOR_GROUP_HEX[g] }} />
+            <span className="prop-group-name">{g}</span>
+          </div>
+          {propsByGroup[g].sort((a, b) => a - b).map((idx) => renderProperty(idx))}
+        </div>
+      ))}
+      {nonPropBuyables.length > 0 && (
+        <div className="prop-group">
+          <div className="prop-group-header">
+            <span className="prop-group-name">Other</span>
+          </div>
+          {nonPropBuyables.sort((a, b) => a - b).map((idx) => renderNonProperty(idx))}
+        </div>
+      )}
     </div>
   );
 }

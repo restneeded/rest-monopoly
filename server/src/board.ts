@@ -37,8 +37,10 @@ export interface Tile {
   baseRent?: number;
   /** Rent doubled when owner holds the full color group. Phase 5. */
   rentWithMonopoly?: number;
-  /** Per-house rent ladder. Phase 7 will populate; phase 5 leaves zeroed. */
+  /** Per-house rent ladder [h1, h2, h3, h4, hotel]. Phase 7 populates. */
   houseRents?: [number, number, number, number, number];
+  /** Cost per house/hotel for this color group. Phase 7. */
+  houseCost?: number;
 }
 
 export const COLOR_GROUP_HEX: Record<ColorGroup, string> = {
@@ -57,49 +59,59 @@ export const UTILITY_HEX = "#cccccc";
 export const TAX_HEX = "#cccccc";
 export const SPECIAL_HEX = "#cccccc";
 
-const Z5: [number, number, number, number, number] = [0, 0, 0, 0, 0];
+// Phase 7 building costs per color group.
+export const HOUSE_COST_BY_GROUP: Record<ColorGroup, number> = {
+  "brown": 50,
+  "light-blue": 50,
+  "pink": 100,
+  "orange": 100,
+  "red": 150,
+  "yellow": 150,
+  "green": 200,
+  "blue": 200,
+};
 
 export const TILES: Tile[] = [
   { index: 0, name: "GO", kind: "go" },
-  { index: 1, name: "Mediterranean Ave", kind: "property", group: "brown", price: 60, baseRent: 2, rentWithMonopoly: 4, houseRents: Z5 },
+  { index: 1, name: "Mediterranean Ave", kind: "property", group: "brown", price: 60, baseRent: 2, rentWithMonopoly: 4, houseRents: [10, 30, 90, 160, 250], houseCost: 50 },
   { index: 2, name: "Community Chest", kind: "community-chest" },
-  { index: 3, name: "Baltic Ave", kind: "property", group: "brown", price: 60, baseRent: 4, rentWithMonopoly: 8, houseRents: Z5 },
+  { index: 3, name: "Baltic Ave", kind: "property", group: "brown", price: 60, baseRent: 4, rentWithMonopoly: 8, houseRents: [20, 60, 180, 320, 450], houseCost: 50 },
   { index: 4, name: "Income Tax", kind: "tax" },
   { index: 5, name: "Reading Railroad", kind: "railroad", price: 200 },
-  { index: 6, name: "Oriental Ave", kind: "property", group: "light-blue", price: 100, baseRent: 6, rentWithMonopoly: 12, houseRents: Z5 },
+  { index: 6, name: "Oriental Ave", kind: "property", group: "light-blue", price: 100, baseRent: 6, rentWithMonopoly: 12, houseRents: [30, 90, 270, 400, 550], houseCost: 50 },
   { index: 7, name: "Chance", kind: "chance" },
-  { index: 8, name: "Vermont Ave", kind: "property", group: "light-blue", price: 100, baseRent: 6, rentWithMonopoly: 12, houseRents: Z5 },
-  { index: 9, name: "Connecticut Ave", kind: "property", group: "light-blue", price: 120, baseRent: 8, rentWithMonopoly: 16, houseRents: Z5 },
+  { index: 8, name: "Vermont Ave", kind: "property", group: "light-blue", price: 100, baseRent: 6, rentWithMonopoly: 12, houseRents: [30, 90, 270, 400, 550], houseCost: 50 },
+  { index: 9, name: "Connecticut Ave", kind: "property", group: "light-blue", price: 120, baseRent: 8, rentWithMonopoly: 16, houseRents: [40, 100, 300, 450, 600], houseCost: 50 },
   { index: 10, name: "Just Visiting / Jail", kind: "jail" },
-  { index: 11, name: "St. Charles Place", kind: "property", group: "pink", price: 140, baseRent: 10, rentWithMonopoly: 20, houseRents: Z5 },
+  { index: 11, name: "St. Charles Place", kind: "property", group: "pink", price: 140, baseRent: 10, rentWithMonopoly: 20, houseRents: [50, 150, 450, 625, 750], houseCost: 100 },
   { index: 12, name: "Electric Company", kind: "utility", price: 150 },
-  { index: 13, name: "States Ave", kind: "property", group: "pink", price: 140, baseRent: 10, rentWithMonopoly: 20, houseRents: Z5 },
-  { index: 14, name: "Virginia Ave", kind: "property", group: "pink", price: 160, baseRent: 12, rentWithMonopoly: 24, houseRents: Z5 },
+  { index: 13, name: "States Ave", kind: "property", group: "pink", price: 140, baseRent: 10, rentWithMonopoly: 20, houseRents: [50, 150, 450, 625, 750], houseCost: 100 },
+  { index: 14, name: "Virginia Ave", kind: "property", group: "pink", price: 160, baseRent: 12, rentWithMonopoly: 24, houseRents: [60, 180, 500, 700, 900], houseCost: 100 },
   { index: 15, name: "Pennsylvania RR", kind: "railroad", price: 200 },
-  { index: 16, name: "St. James Place", kind: "property", group: "orange", price: 180, baseRent: 14, rentWithMonopoly: 28, houseRents: Z5 },
+  { index: 16, name: "St. James Place", kind: "property", group: "orange", price: 180, baseRent: 14, rentWithMonopoly: 28, houseRents: [70, 200, 550, 750, 950], houseCost: 100 },
   { index: 17, name: "Community Chest", kind: "community-chest" },
-  { index: 18, name: "Tennessee Ave", kind: "property", group: "orange", price: 180, baseRent: 14, rentWithMonopoly: 28, houseRents: Z5 },
-  { index: 19, name: "New York Ave", kind: "property", group: "orange", price: 200, baseRent: 16, rentWithMonopoly: 32, houseRents: Z5 },
+  { index: 18, name: "Tennessee Ave", kind: "property", group: "orange", price: 180, baseRent: 14, rentWithMonopoly: 28, houseRents: [70, 200, 550, 750, 950], houseCost: 100 },
+  { index: 19, name: "New York Ave", kind: "property", group: "orange", price: 200, baseRent: 16, rentWithMonopoly: 32, houseRents: [80, 220, 600, 800, 1000], houseCost: 100 },
   { index: 20, name: "Free Parking", kind: "free-parking" },
-  { index: 21, name: "Kentucky Ave", kind: "property", group: "red", price: 220, baseRent: 18, rentWithMonopoly: 36, houseRents: Z5 },
+  { index: 21, name: "Kentucky Ave", kind: "property", group: "red", price: 220, baseRent: 18, rentWithMonopoly: 36, houseRents: [90, 250, 700, 875, 1050], houseCost: 150 },
   { index: 22, name: "Chance", kind: "chance" },
-  { index: 23, name: "Indiana Ave", kind: "property", group: "red", price: 220, baseRent: 18, rentWithMonopoly: 36, houseRents: Z5 },
-  { index: 24, name: "Illinois Ave", kind: "property", group: "red", price: 240, baseRent: 20, rentWithMonopoly: 40, houseRents: Z5 },
+  { index: 23, name: "Indiana Ave", kind: "property", group: "red", price: 220, baseRent: 18, rentWithMonopoly: 36, houseRents: [90, 250, 700, 875, 1050], houseCost: 150 },
+  { index: 24, name: "Illinois Ave", kind: "property", group: "red", price: 240, baseRent: 20, rentWithMonopoly: 40, houseRents: [100, 300, 750, 925, 1100], houseCost: 150 },
   { index: 25, name: "B&O Railroad", kind: "railroad", price: 200 },
-  { index: 26, name: "Atlantic Ave", kind: "property", group: "yellow", price: 260, baseRent: 22, rentWithMonopoly: 44, houseRents: Z5 },
-  { index: 27, name: "Ventnor Ave", kind: "property", group: "yellow", price: 260, baseRent: 22, rentWithMonopoly: 44, houseRents: Z5 },
+  { index: 26, name: "Atlantic Ave", kind: "property", group: "yellow", price: 260, baseRent: 22, rentWithMonopoly: 44, houseRents: [110, 330, 800, 975, 1150], houseCost: 150 },
+  { index: 27, name: "Ventnor Ave", kind: "property", group: "yellow", price: 260, baseRent: 22, rentWithMonopoly: 44, houseRents: [110, 330, 800, 975, 1150], houseCost: 150 },
   { index: 28, name: "Water Works", kind: "utility", price: 150 },
-  { index: 29, name: "Marvin Gardens", kind: "property", group: "yellow", price: 280, baseRent: 24, rentWithMonopoly: 48, houseRents: Z5 },
+  { index: 29, name: "Marvin Gardens", kind: "property", group: "yellow", price: 280, baseRent: 24, rentWithMonopoly: 48, houseRents: [120, 360, 850, 1025, 1200], houseCost: 150 },
   { index: 30, name: "Go To Jail", kind: "go-to-jail" },
-  { index: 31, name: "Pacific Ave", kind: "property", group: "green", price: 300, baseRent: 26, rentWithMonopoly: 52, houseRents: Z5 },
-  { index: 32, name: "North Carolina Ave", kind: "property", group: "green", price: 300, baseRent: 26, rentWithMonopoly: 52, houseRents: Z5 },
+  { index: 31, name: "Pacific Ave", kind: "property", group: "green", price: 300, baseRent: 26, rentWithMonopoly: 52, houseRents: [130, 390, 900, 1100, 1275], houseCost: 200 },
+  { index: 32, name: "North Carolina Ave", kind: "property", group: "green", price: 300, baseRent: 26, rentWithMonopoly: 52, houseRents: [130, 390, 900, 1100, 1275], houseCost: 200 },
   { index: 33, name: "Community Chest", kind: "community-chest" },
-  { index: 34, name: "Pennsylvania Ave", kind: "property", group: "green", price: 320, baseRent: 28, rentWithMonopoly: 56, houseRents: Z5 },
+  { index: 34, name: "Pennsylvania Ave", kind: "property", group: "green", price: 320, baseRent: 28, rentWithMonopoly: 56, houseRents: [150, 450, 1000, 1200, 1400], houseCost: 200 },
   { index: 35, name: "Short Line", kind: "railroad", price: 200 },
   { index: 36, name: "Chance", kind: "chance" },
-  { index: 37, name: "Park Place", kind: "property", group: "blue", price: 350, baseRent: 35, rentWithMonopoly: 70, houseRents: Z5 },
+  { index: 37, name: "Park Place", kind: "property", group: "blue", price: 350, baseRent: 35, rentWithMonopoly: 70, houseRents: [175, 500, 1100, 1300, 1500], houseCost: 200 },
   { index: 38, name: "Luxury Tax", kind: "tax" },
-  { index: 39, name: "Boardwalk", kind: "property", group: "blue", price: 400, baseRent: 50, rentWithMonopoly: 100, houseRents: Z5 },
+  { index: 39, name: "Boardwalk", kind: "property", group: "blue", price: 400, baseRent: 50, rentWithMonopoly: 100, houseRents: [200, 600, 1400, 1700, 2000], houseCost: 200 },
 ];
 
 export const RAILROAD_TILES = [5, 15, 25, 35] as const;
@@ -108,6 +120,11 @@ export const UTILITY_TILES = [12, 28] as const;
 /** True if this tile can be owned by a player. */
 export function isBuyable(t: Tile): boolean {
   return t.kind === "property" || t.kind === "railroad" || t.kind === "utility";
+}
+
+/** All property tile indices in the same color group. Phase 7. */
+export function colorGroupTiles(group: ColorGroup): number[] {
+  return TILES.filter((t) => t.kind === "property" && t.group === group).map((t) => t.index);
 }
 
 // ---- Geometry constants ----

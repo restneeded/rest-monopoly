@@ -54,6 +54,13 @@ export interface PendingPurchase {
   price: number;
 }
 
+/** Phase 7: per-tile building state. */
+export interface BuildingState {
+  /** 0..4 = number of houses, 5 = hotel. */
+  houses: number;
+  mortgaged: boolean;
+}
+
 export type DeckId = "chance" | "cc";
 
 export interface LastCardDrawn {
@@ -78,6 +85,8 @@ export interface GameState {
   lastMove: LastMove | null;
   /** tileIdx -> ownerSocketId. Phase 5+. */
   propertyOwnership: Record<number, string>;
+  /** Phase 7: tileIdx -> { houses, mortgaged }. */
+  building: Record<number, BuildingState>;
   pendingPurchase: PendingPurchase | null;
   /** Phase 6 deck/discard order arrays. */
   chanceDeckOrder: number[];

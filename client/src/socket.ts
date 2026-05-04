@@ -13,5 +13,10 @@ export function getSocket(): Socket {
     upgrade: false,
     reconnection: true,
   });
+  // Phase 7: expose for debug-endpoint browser tests. Server gates the
+  // actual debug:* events on NODE_ENV !== 'production'.
+  try {
+    (window as unknown as { __monopolySocket?: Socket }).__monopolySocket = _socket;
+  } catch { /* ignore */ }
   return _socket;
 }

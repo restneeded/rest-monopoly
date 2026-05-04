@@ -290,6 +290,31 @@ export default function App() {
     });
   };
 
+  const onBuildHouse = (tileIdx: number) => {
+    setError(null);
+    getSocket().emit("game:build-house", { tileIdx }, (ack: Ack) => {
+      if (!ack?.ok) setError(ack?.error ?? "Could not build");
+    });
+  };
+  const onSellHouse = (tileIdx: number) => {
+    setError(null);
+    getSocket().emit("game:sell-house", { tileIdx }, (ack: Ack) => {
+      if (!ack?.ok) setError(ack?.error ?? "Could not sell");
+    });
+  };
+  const onMortgage = (tileIdx: number) => {
+    setError(null);
+    getSocket().emit("game:mortgage", { tileIdx }, (ack: Ack) => {
+      if (!ack?.ok) setError(ack?.error ?? "Could not mortgage");
+    });
+  };
+  const onUnmortgage = (tileIdx: number) => {
+    setError(null);
+    getSocket().emit("game:unmortgage", { tileIdx }, (ack: Ack) => {
+      if (!ack?.ok) setError(ack?.error ?? "Could not unmortgage");
+    });
+  };
+
   const onMoveComplete = (_seq: number) => {};
 
   const inGameLog = useMemo(() => room?.gameState?.lastMove?.events ?? [], [room?.gameState?.lastMove?.seq, room?.gameState?.lastMove?.events?.length]);
@@ -371,7 +396,12 @@ export default function App() {
             currentTurnIdx={room.gameState.currentTurnIdx}
             selfId={selfId}
             ownership={room.gameState.propertyOwnership}
+            building={room.gameState.building ?? {}}
             moneyPulses={moneyPulses}
+            onBuildHouse={onBuildHouse}
+            onSellHouse={onSellHouse}
+            onMortgage={onMortgage}
+            onUnmortgage={onUnmortgage}
           />
 
           <DicePanel

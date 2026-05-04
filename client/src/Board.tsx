@@ -22,7 +22,7 @@ import {
   tileBandColor,
   tileTransform,
 } from "./board";
-import type { GamePlayer } from "./types";
+import type { BuildingState, GamePlayer } from "./types";
 
 const TILE_BG = "#f5e8d0";
 const FELT = "#0d3a1f";
@@ -39,9 +39,10 @@ const MARKER_Y = TILE_THICKNESS + MARKER_HEIGHT / 2 + 0.001;
 interface BoardTileProps {
   tile: Tile;
   ownerColor?: string;
+  building?: BuildingState;
 }
 
-function BoardTile({ tile, ownerColor }: BoardTileProps) {
+function BoardTile({ tile, ownerColor, building }: BoardTileProps) {
   const { x, z, side, width, depth } = tileTransform(tile.index);
   const band = tileBandColor(tile);
 
@@ -125,7 +126,13 @@ function BoardTile({ tile, ownerColor }: BoardTileProps) {
         <group>
           <mesh position={[markerX, MARKER_Y, markerZ]} castShadow receiveShadow>
             <cylinderGeometry args={[MARKER_RADIUS, MARKER_RADIUS, MARKER_HEIGHT, 24]} />
-            <meshStandardMaterial color={ownerColor} roughness={0.45} metalness={0.15} />
+            <meshStandardMaterial
+              color={ownerColor}
+              roughness={0.45}
+              metalness={0.15}
+              opacity={building?.mortgaged ? 0.45 : 1.0}
+              transparent={!!building?.mortgaged}
+            />
           </mesh>
           {/* Subtle dark inner ring for contrast */}
           <mesh position={[markerX, MARKER_Y + MARKER_HEIGHT / 2 + 0.001, markerZ]} rotation={[-Math.PI / 2, 0, 0]}>
@@ -134,7 +141,102 @@ function BoardTile({ tile, ownerColor }: BoardTileProps) {
           </mesh>
         </group>
       )}
+
+      {/* Phase 7: houses (1-4) or hotel (5). */}
+      {building && building.houses > 0 && building.houses < 5 && (
+        <Houses count={building.houses} side={side} cx={x} cz={z} width={width} depth={depth} />
+      )}
+      {building && building.houses === 5 && (
+        <Hotel side={side} cx={x} cz={z} width={width} depth={depth} />
+      )}
+
+      {/* Phase 7: mortgaged label — a small "MORTGAGED" tag on the tile. */}
+      {building?.mortgaged && (
+        <Text
+          position={[x + textInner.x * 0.4, TILE_Y + TILE_THICKNESS / 2 + 0.02, z + textInner.z * 0.4]}
+          rotation={[-Math.PI / 2, textRotY, 0]}
+          fontSize={0.085}
+          color="#aa1111"
+          anchorX="center"
+          anchorY="middle"
+          outlineWidth={0.005}
+          outlineColor="#fff"
+        >
+          MORTGAGED
+        </Text>
+      )}
     </group>
+  );
+}
+
+interface HousesProps {
+  count: number;
+  side: SideKind;
+  cx: number;
+  cz: number;
+  width: number;
+  depth: number;
+}
+
+const HOUSE_W = 0.15;
+const HOUSE_H = 0.18;
+const HOUSE_D = 0.15;
+const HOTEL_W = 0.3;
+const HOTEL_H = 0.3;
+const HOTEL_D = 0.25;
+
+/**
+ * Houses sit on the inner edge of the tile (toward board center), lined up
+ * along the tile's long axis. Side determines which axis is "long".
+ */
+function Houses({ count, side, cx, cz, width, depth }: HousesProps) {
+  const houseY = TILE_THICKNESS + HOUSE_H / 2 + 0.001;
+  const inner = innerOffset(side, width, depth, 0.32);
+  const baseX = cx + inner.x;
+  const baseZ = cz + inner.z;
+  // Long axis = the axis perpendicular to the inward direction.
+  const horizontal = side === "bottom" || side === "top";
+  const span = horizontal ? width * 0.7 : depth * 0.7;
+  const step = count > 1 ? span / (count - 1) : 0;
+  const half = span / 2;
+  const offsets: number[] = [];
+  for (let i = 0; i < count; i++) {
+    offsets.push(count === 1 ? 0 : -half + i * step);
+  }
+  return (
+    <group>
+      {offsets.map((o, i) => {
+        const px = horizontal ? baseX + o : baseX;
+        const pz = horizontal ? baseZ : baseZ + o;
+        return (
+          <mesh key={i} position={[px, houseY, pz]} castShadow receiveShadow>
+            <boxGeometry args={[HOUSE_W, HOUSE_H, HOUSE_D]} />
+            <meshStandardMaterial color="#1fb25a" roughness={0.6} />
+          </mesh>
+        );
+      })}
+    </group>
+  );
+}
+
+interface HotelProps {
+  side: SideKind;
+  cx: number;
+  cz: number;
+  width: number;
+  depth: number;
+}
+
+function Hotel({ side, cx, cz, width, depth }: HotelProps) {
+  const hotelY = TILE_THICKNESS + HOTEL_H / 2 + 0.001;
+  const inner = innerOffset(side, width, depth, 0.32);
+  const px = cx + inner.x;
+  const pz = cz + inner.z;
+  return (
+    <mesh position={[px, hotelY, pz]} castShadow receiveShadow>
+      <boxGeometry args={[HOTEL_W, HOTEL_H, HOTEL_D]} />
+      <meshStandardMaterial color="#cc2929" roughness={0.5} />
+    </mesh>
   );
 }
 
@@ -178,9 +280,10 @@ function labelFontSize(side: SideKind, tile: Tile): number {
 interface BoardProps {
   ownership?: Record<number, string>;
   players?: GamePlayer[];
+  building?: Record<number, BuildingState>;
 }
 
-export function Board({ ownership, players }: BoardProps = {}) {
+export function Board({ ownership, players, building }: BoardProps = {}) {
   // Build a quick socketId -> color map so each tile lookup is O(1).
   const colorBySocketId: Record<string, string> = {};
   if (players) for (const p of players) colorBySocketId[p.socketId] = p.color;
@@ -202,7 +305,8 @@ export function Board({ ownership, players }: BoardProps = {}) {
       {TILES.map((t) => {
         const ownerSocketId = ownership?.[t.index];
         const ownerColor = ownerSocketId ? colorBySocketId[ownerSocketId] : undefined;
-        return <BoardTile key={t.index} tile={t} ownerColor={ownerColor} />;
+        const b = building?.[t.index];
+        return <BoardTile key={t.index} tile={t} ownerColor={ownerColor} building={b} />;
       })}
     </group>
   );

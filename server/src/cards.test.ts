@@ -248,7 +248,7 @@ console.log("\n== bank-error-in-favor (CC #1) credits $200 ==");
   assertEq("bank error", gs.players[0].money, 1500 + 200);
 }
 
-console.log("\n== repairs is $0 in phase 6 (no houses/hotels) ==");
+console.log("\n== repairs is $0 with no houses/hotels ==");
 {
   const gs = initGameState(mkPlayers(2));
   gs.players[0].position = 7;
@@ -256,6 +256,62 @@ console.log("\n== repairs is $0 in phase 6 (no houses/hotels) ==");
   beginCardDraw(gs, "chance");
   applyCurrentCardEffect(gs);
   assertEq("repairs no-op", gs.players[0].money, 1500);
+}
+
+console.log("\n== Phase 7: repairs cards deduct based on houses/hotels ==");
+{
+  // Player 0 has 3 houses + 1 hotel on owned properties.
+  const gs = initGameState(mkPlayers(2));
+  // Stake claim on light-blue tiles owned by player 0.
+  gs.propertyOwnership[6] = gs.players[0].socketId;
+  gs.propertyOwnership[8] = gs.players[0].socketId;
+  gs.propertyOwnership[9] = gs.players[0].socketId;
+  gs.building[6] = { houses: 5, mortgaged: false }; // hotel
+  gs.building[8] = { houses: 2, mortgaged: false };
+  gs.building[9] = { houses: 1, mortgaged: false };
+  // 3 houses + 1 hotel.
+  // Chance "general repairs": $25/house + $100/hotel = 75 + 100 = 175.
+  gs.players[0].position = 7;
+  forceNextChance(gs, 12);
+  beginCardDraw(gs, "chance");
+  applyCurrentCardEffect(gs);
+  assertEq("Chance repairs: 75 + 100", gs.players[0].money, 1500 - 175);
+}
+{
+  // Same setup, CC street repairs: $40/house + $115/hotel = 120 + 115 = 235.
+  const gs = initGameState(mkPlayers(2));
+  gs.propertyOwnership[6] = gs.players[0].socketId;
+  gs.propertyOwnership[8] = gs.players[0].socketId;
+  gs.propertyOwnership[9] = gs.players[0].socketId;
+  gs.building[6] = { houses: 5, mortgaged: false };
+  gs.building[8] = { houses: 2, mortgaged: false };
+  gs.building[9] = { houses: 1, mortgaged: false };
+  gs.players[0].position = 2;
+  forceNextCC(gs, 14); // street repairs
+  beginCardDraw(gs, "cc");
+  applyCurrentCardEffect(gs);
+  assertEq("CC repairs: 120 + 115", gs.players[0].money, 1500 - 235);
+}
+{
+  // Player owns properties of someone else in addition — repairs only count own.
+  const gs = initGameState(mkPlayers(2));
+  // Player 0 has Mediterranean only (1 house). Player 1 owns Boardwalk hotel.
+  gs.propertyOwnership[1] = gs.players[0].socketId;
+  gs.building[1] = { houses: 1, mortgaged: false };
+  gs.propertyOwnership[39] = gs.players[1].socketId;
+  gs.building[39] = { houses: 5, mortgaged: false };
+  // Active player = 0. Chance repairs: 25*1 + 100*0 = 25.
+  gs.players[0].position = 7;
+  forceNextChance(gs, 12);
+  beginCardDraw(gs, "chance");
+  applyCurrentCardEffect(gs);
+  assertEq("repairs only own: -$25", gs.players[0].money, 1500 - 25);
+}
+
+console.log("\n== Phase 7: building gameState defaults ==");
+{
+  const gs = initGameState(mkPlayers(2));
+  assertEq("building map starts empty", JSON.stringify(gs.building), "{}");
 }
 
 // Sanity check: deck definitions are length 16.

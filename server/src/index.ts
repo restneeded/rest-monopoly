@@ -15,8 +15,14 @@
 import express from "express";
 import { createServer } from "http";
 import { Server as SocketIOServer, Socket } from "socket.io";
-import { NUM_TILES, TILES, forwardPath, isBuyable } from "./board";
+import { NUM_TILES, TILES, forwardPath, isBuyable, colorGroupTiles, type ColorGroup } from "./board";
 import { computeRent } from "./rent";
+import {
+  tryBuildHouse,
+  trySellHouse,
+  tryMortgage,
+  tryUnmortgage,
+} from "./building";
 import {
   CHANCE_DECK,
   CC_DECK,
@@ -89,6 +95,16 @@ interface PendingPurchase {
   price: number;
 }
 
+/**
+ * Phase 7: house/hotel/mortgage state per tile.
+ * houses: 0..4 = number of houses, 5 = hotel.
+ * mortgaged: true if mortgaged (rent=0, doesn't count for monopoly).
+ */
+interface BuildingState {
+  houses: number;
+  mortgaged: boolean;
+}
+
 interface LastCardDrawn {
   deck: DeckId;
   cardId: number;
@@ -120,6 +136,8 @@ interface GameState {
   lastMove: LastMove | null;
   /** tileIdx -> ownerSocketId. Phase 5+. */
   propertyOwnership: Record<number, string>;
+  /** Phase 7: tileIdx -> { houses, mortgaged }. Absent = no houses, not mortgaged. */
+  building: Record<number, BuildingState>;
   /** Outstanding buy decision, if turnPhase === 'awaiting-buy-decision'. */
   pendingPurchase: PendingPurchase | null;
   /** Phase 6: chance + CC deck/discard order, by card index. */
@@ -248,6 +266,7 @@ function initGameState(players: Player[]): GameState {
     lastRoll: null,
     lastMove: null,
     propertyOwnership: {},
+    building: {},
     pendingPurchase: null,
     chanceDeckOrder: shuffleIndices(CHANCE_DECK.length),
     chanceDiscardOrder: [],
@@ -502,15 +521,23 @@ function applyCurrentCardEffect(gs: GameState): boolean {
       break;
     }
     case "repairs": {
-      // Phase 6 has no houses or hotels yet. Compute zero & note it.
-      const houses = 0;
-      const hotels = 0;
+      // Phase 7: count houses/hotels on properties owned by current player.
+      let houses = 0;
+      let hotels = 0;
+      for (const [tileIdxStr, ownerId] of Object.entries(gs.propertyOwnership)) {
+        if (ownerId !== player.socketId) continue;
+        const idx = Number(tileIdxStr);
+        const b = gs.building[idx];
+        if (!b) continue;
+        if (b.houses >= 1 && b.houses <= 4) houses += b.houses;
+        else if (b.houses === 5) hotels += 1;
+      }
       const owed = houses * effect.perHouse + hotels * effect.perHotel;
       if (owed > 0) {
         player.money -= owed;
-        events.push(`${player.name} paid $${owed} for repairs`);
+        events.push(`${player.name} paid $${owed} for repairs (${houses} houses, ${hotels} hotels)`);
       } else {
-        events.push(`${player.name} owed $0 for repairs (no houses or hotels yet)`);
+        events.push(`${player.name} owed $0 for repairs (no houses or hotels)`);
       }
       break;
     }
@@ -680,14 +707,17 @@ function resolveLanding(gs: GameState): boolean {
     const lastSum = (gs.lastRoll?.[0] ?? 0) + (gs.lastRoll?.[1] ?? 0);
     let rent: number;
     const ovr = gs.cardRentOverride;
+    // Mortgaged tile pays no rent (computeRent returns 0).
     if (ovr && ovr.kind === "railroad" && tile.kind === "railroad") {
-      const normal = computeRent(tileIdx, owner, gs.propertyOwnership, lastSum);
+      const normal = computeRent(tileIdx, owner, gs.propertyOwnership, lastSum, gs.building);
       rent = normal * ovr.multiplier;
     } else if (ovr && ovr.kind === "utility" && tile.kind === "utility") {
-      // Utility card: pay multiplier × dice sum, regardless of count.
-      rent = ovr.multiplier * lastSum;
+      // Utility card: pay multiplier × dice sum, regardless of count. But
+      // mortgaged utility still pays 0.
+      const mb = gs.building[tileIdx];
+      rent = mb?.mortgaged ? 0 : ovr.multiplier * lastSum;
     } else {
-      rent = computeRent(tileIdx, owner, gs.propertyOwnership, lastSum);
+      rent = computeRent(tileIdx, owner, gs.propertyOwnership, lastSum, gs.building);
     }
     if (ownerP && rent > 0) {
       player.money -= rent;
@@ -1129,6 +1159,129 @@ io.on("connection", (socket: Socket) => {
     broadcastRoomState(io, code);
   });
 
+  // -------- Phase 7: build / sell / mortgage / unmortgage --------
+  // Pure-rule logic lives in building.ts; these are thin socket wrappers.
+  function buildingCtx(gs: GameState) {
+    const player = gs.players.find((p) => p.socketId === socket.id);
+    return player
+      ? { ownership: gs.propertyOwnership, building: gs.building, player }
+      : null;
+  }
+
+  socket.on("game:build-house", (payload, ack) => {
+    const cb = typeof ack === "function" ? ack : () => {};
+    const code = playerSockets.get(socket.id);
+    if (!code) return cb({ ok: false, error: "Not in a room" });
+    const room = rooms.get(code);
+    if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+    const gs = room.gameState;
+    const tileIdx = Number(payload?.tileIdx);
+    if (!Number.isInteger(tileIdx) || tileIdx < 0 || tileIdx >= NUM_TILES) {
+      return cb({ ok: false, error: "Bad tile" });
+    }
+    const ctx = buildingCtx(gs);
+    if (!ctx) return cb({ ok: false, error: "Not in game" });
+
+    const result = tryBuildHouse(ctx, tileIdx);
+    if (!result.ok) return cb(result);
+
+    const tile = TILES[tileIdx];
+    const label = result.newCount === 5 ? "hotel" : `${result.newCount} house${result.newCount === 1 ? "" : "s"}`;
+    if (gs.lastMove) {
+      gs.lastMove.events = [
+        ...gs.lastMove.events,
+        `${ctx.player.name} built on ${tile.name} (now ${label}, -$${result.cost})`,
+      ];
+    }
+    cb({ ok: true });
+    broadcastRoomState(io, code);
+  });
+
+  socket.on("game:sell-house", (payload, ack) => {
+    const cb = typeof ack === "function" ? ack : () => {};
+    const code = playerSockets.get(socket.id);
+    if (!code) return cb({ ok: false, error: "Not in a room" });
+    const room = rooms.get(code);
+    if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+    const gs = room.gameState;
+    const tileIdx = Number(payload?.tileIdx);
+    if (!Number.isInteger(tileIdx) || tileIdx < 0 || tileIdx >= NUM_TILES) {
+      return cb({ ok: false, error: "Bad tile" });
+    }
+    const ctx = buildingCtx(gs);
+    if (!ctx) return cb({ ok: false, error: "Not in game" });
+
+    const result = trySellHouse(ctx, tileIdx);
+    if (!result.ok) return cb(result);
+
+    const tile = TILES[tileIdx];
+    const label = result.newCount === 0 ? "no buildings" : result.newCount === 5 ? "hotel" : `${result.newCount} house${result.newCount === 1 ? "" : "s"}`;
+    if (gs.lastMove) {
+      gs.lastMove.events = [
+        ...gs.lastMove.events,
+        `${ctx.player.name} sold a building on ${tile.name} (now ${label}, +$${result.refund})`,
+      ];
+    }
+    cb({ ok: true });
+    broadcastRoomState(io, code);
+  });
+
+  socket.on("game:mortgage", (payload, ack) => {
+    const cb = typeof ack === "function" ? ack : () => {};
+    const code = playerSockets.get(socket.id);
+    if (!code) return cb({ ok: false, error: "Not in a room" });
+    const room = rooms.get(code);
+    if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+    const gs = room.gameState;
+    const tileIdx = Number(payload?.tileIdx);
+    if (!Number.isInteger(tileIdx) || tileIdx < 0 || tileIdx >= NUM_TILES) {
+      return cb({ ok: false, error: "Bad tile" });
+    }
+    const ctx = buildingCtx(gs);
+    if (!ctx) return cb({ ok: false, error: "Not in game" });
+
+    const result = tryMortgage(ctx, tileIdx);
+    if (!result.ok) return cb(result);
+
+    const tile = TILES[tileIdx];
+    if (gs.lastMove) {
+      gs.lastMove.events = [
+        ...gs.lastMove.events,
+        `${ctx.player.name} mortgaged ${tile.name} (+$${result.value})`,
+      ];
+    }
+    cb({ ok: true });
+    broadcastRoomState(io, code);
+  });
+
+  socket.on("game:unmortgage", (payload, ack) => {
+    const cb = typeof ack === "function" ? ack : () => {};
+    const code = playerSockets.get(socket.id);
+    if (!code) return cb({ ok: false, error: "Not in a room" });
+    const room = rooms.get(code);
+    if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+    const gs = room.gameState;
+    const tileIdx = Number(payload?.tileIdx);
+    if (!Number.isInteger(tileIdx) || tileIdx < 0 || tileIdx >= NUM_TILES) {
+      return cb({ ok: false, error: "Bad tile" });
+    }
+    const ctx = buildingCtx(gs);
+    if (!ctx) return cb({ ok: false, error: "Not in game" });
+
+    const result = tryUnmortgage(ctx, tileIdx);
+    if (!result.ok) return cb(result);
+
+    const tile = TILES[tileIdx];
+    if (gs.lastMove) {
+      gs.lastMove.events = [
+        ...gs.lastMove.events,
+        `${ctx.player.name} unmortgaged ${tile.name} (-$${result.cost})`,
+      ];
+    }
+    cb({ ok: true });
+    broadcastRoomState(io, code);
+  });
+
   // -------- DEBUG: force position (dev only) --------
   // Useful for exercising card-tile landings during browser smoke tests.
   // Disabled in production.
@@ -1147,6 +1300,37 @@ io.on("connection", (socket: Socket) => {
       }
       const player = gs.players[gs.currentTurnIdx];
       player.position = tile;
+      cb({ ok: true });
+      broadcastRoomState(io, code);
+    });
+
+    // Phase 7 debug: grant a player full ownership of a color group + bonus money.
+    // payload: { group: ColorGroup, money?: number }
+    socket.on("debug:grant-group", (payload, ack) => {
+      const cb = typeof ack === "function" ? ack : () => {};
+      const code = playerSockets.get(socket.id);
+      if (!code) return cb({ ok: false, error: "Not in a room" });
+      const room = rooms.get(code);
+      if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+      const gs = room.gameState;
+      const player = gs.players.find((p) => p.socketId === socket.id);
+      if (!player) return cb({ ok: false, error: "Not in game" });
+
+      const group = String(payload?.group ?? "") as ColorGroup;
+      const validGroups: ColorGroup[] = ["brown", "light-blue", "pink", "orange", "red", "yellow", "green", "blue"];
+      if (!validGroups.includes(group)) return cb({ ok: false, error: "Bad group" });
+      const groupTiles = colorGroupTiles(group);
+      for (const idx of groupTiles) {
+        gs.propertyOwnership[idx] = socket.id;
+        // Reset any building state so we start clean.
+        gs.building[idx] = { houses: 0, mortgaged: false };
+      }
+
+      const bonus = Number(payload?.money);
+      if (Number.isFinite(bonus) && bonus > 0) {
+        player.money += bonus;
+      }
+
       cb({ ok: true });
       broadcastRoomState(io, code);
     });
