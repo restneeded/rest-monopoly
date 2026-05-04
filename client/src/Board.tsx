@@ -192,6 +192,8 @@ function scaleInner(inner: { x: number; z: number }, factor: number): { x: numbe
 
 interface HousesProps {
   count: number; side: SideKind; cx: number; cz: number; width: number; depth: number;
+  /** Phase 25: tile-group hex used to tint neon sign on the hotel sibling. */
+  groupHex?: string | null;
 }
 
 const HOUSE_W = 0.15;
@@ -200,6 +202,13 @@ const HOUSE_D = 0.15;
 const HOTEL_W = 0.3;
 const HOTEL_H = 0.3;
 const HOTEL_D = 0.25;
+
+// Phase 25: chimney + neon constants. Brick tone matches the established
+// warm palette; neon is emissive, tinted per color group.
+const CHIMNEY_BRICK = "#8a3a2a";
+const CHIMNEY_CAP = "#1d1310";
+const NEON_BACK = "#0d0d18";
+const NEON_FILAMENT = "#fff6e0";
 
 function Houses({ count, side, cx, cz, width, depth }: HousesProps) {
   const houseY = TILE_THICKNESS + HOUSE_H / 2 + 0.001;
@@ -221,30 +230,181 @@ function Houses({ count, side, cx, cz, width, depth }: HousesProps) {
         const px = horizontal ? baseX + o : baseX;
         const pz = horizontal ? baseZ : baseZ + o;
         return (
-          <EmergingBuilding key={`h-${i}-${count}`} position={[px, houseY, pz]} geomArgs={[HOUSE_W, HOUSE_H, HOUSE_D]} color="#1fb25a" roughness={0.6} />
+          <EmergingBuilding
+            key={`h-${i}-${count}`}
+            position={[px, houseY, pz]}
+            geomArgs={[HOUSE_W, HOUSE_H, HOUSE_D]}
+            color="#1fb25a"
+            roughness={0.6}
+            chimney="house"
+          />
         );
       })}
     </group>
   );
 }
 
-function Hotel({ side, cx, cz, width, depth }: { side: SideKind; cx: number; cz: number; width: number; depth: number }) {
+function Hotel({ side, cx, cz, width, depth, groupHex }: { side: SideKind; cx: number; cz: number; width: number; depth: number; groupHex?: string | null }) {
   const hotelY = TILE_THICKNESS + HOTEL_H / 2 + 0.001;
   const inner = innerOffsetVec(side, width, depth);
   const off = scaleInner(inner, 0.45);
   const px = cx + off.x;
   const pz = cz + off.z;
+  // Neon faces toward the OUTER edge of the tile (where the player reads from).
+  // innerOffsetVec returns the *inner* direction, so flip it for outward.
+  const outward = innerOffsetVec(side, width, depth);
+  const facing: [number, number, number] = [-outward.x, 0, -outward.z];
   return (
-    <EmergingBuilding position={[px, hotelY, pz]} geomArgs={[HOTEL_W, HOTEL_H, HOTEL_D]} color="#cc2929" roughness={0.5} />
+    <EmergingBuilding
+      position={[px, hotelY, pz]}
+      geomArgs={[HOTEL_W, HOTEL_H, HOTEL_D]}
+      color="#cc2929"
+      roughness={0.5}
+      chimney="hotel"
+      neonColor={groupHex ?? "#ff5577"}
+      neonFacing={facing}
+    />
   );
 }
 
-interface EmergingBuildingProps { position: [number, number, number]; geomArgs: [number, number, number]; color: string; roughness: number; }
+interface EmergingBuildingProps {
+  position: [number, number, number];
+  geomArgs: [number, number, number];
+  color: string;
+  roughness: number;
+  /** Phase 25: which chimney style to draw on top, if any. */
+  chimney?: "house" | "hotel" | null;
+  /** Phase 25: neon sign tint (only if neonFacing provided). */
+  neonColor?: string;
+  /** Phase 25: outward direction (x,_,z) for neon sign placement. */
+  neonFacing?: [number, number, number];
+}
 
 const EMERGE_MS = 460;
 const EMERGE_OVERSHOOT_K = 3.0;
 
-function EmergingBuilding({ position, geomArgs, color, roughness }: EmergingBuildingProps) {
+// Phase 25: small flicker driver — ref so material updates don't trigger
+// React re-renders. Period in ms; depth is how dim the dim-flicker goes.
+function useNeonFlicker(matRef: React.MutableRefObject<THREE.MeshStandardMaterial | null>, baseIntensity = 1.55) {
+  const startRef = useRef<number>(performance.now());
+  useFrame(() => {
+    const m = matRef.current;
+    if (!m) return;
+    const t = (performance.now() - startRef.current) * 0.001;
+    // Layered noise: slow swell + occasional fast flicker spikes.
+    const swell = 0.85 + 0.15 * Math.sin(t * 0.7);
+    const fast = 0.92 + 0.08 * Math.sin(t * 11.3 + Math.sin(t * 3.1));
+    // Random rare dim moments.
+    const dip = (Math.sin(t * 5.7) > 0.985) ? 0.55 : 1.0;
+    m.emissiveIntensity = baseIntensity * swell * fast * dip;
+  });
+}
+
+function HouseChimney() {
+  // Tiny brick stub on the back-right of the house roof. Sized so it
+  // poke just above the roofline (~0.04u) — chimney smoke positions in
+  // Smoke.tsx already terminate slightly above this.
+  const cw = 0.022;
+  const ch = 0.060;
+  const cx = HOUSE_W * 0.30;
+  const cz = HOUSE_D * 0.22;
+  const cy = HOUSE_H / 2 + ch / 2;
+  return (
+    <group position={[cx, cy, cz]}>
+      <mesh castShadow={false} receiveShadow={false}>
+        <boxGeometry args={[cw, ch, cw]} />
+        <meshStandardMaterial color={CHIMNEY_BRICK} roughness={0.85} metalness={0.02} />
+      </mesh>
+      {/* Cap — slightly wider lip on top */}
+      <mesh position={[0, ch / 2 + 0.005, 0]} castShadow={false}>
+        <boxGeometry args={[cw * 1.35, 0.010, cw * 1.35]} />
+        <meshStandardMaterial color={CHIMNEY_CAP} roughness={0.6} metalness={0.05} />
+      </mesh>
+    </group>
+  );
+}
+
+function HotelChimney() {
+  // Two stacks side-by-side on the hotel roof: nicer silhouette.
+  const cw = 0.030;
+  const ch = 0.090;
+  const cy = HOTEL_H / 2 + ch / 2;
+  const offX = HOTEL_W * 0.22;
+  const offZ = HOTEL_D * 0.20;
+  return (
+    <group>
+      {[-1, 1].map((s) => (
+        <group key={s} position={[offX * s, cy, offZ]}>
+          <mesh castShadow={false}>
+            <boxGeometry args={[cw, ch, cw]} />
+            <meshStandardMaterial color={CHIMNEY_BRICK} roughness={0.85} metalness={0.02} />
+          </mesh>
+          <mesh position={[0, ch / 2 + 0.006, 0]} castShadow={false}>
+            <boxGeometry args={[cw * 1.35, 0.012, cw * 1.35]} />
+            <meshStandardMaterial color={CHIMNEY_CAP} roughness={0.6} metalness={0.05} />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+}
+
+interface NeonSignProps {
+  /** outward unit-ish vector in (x, _, z); the sign is offset along it
+   *  and rotated so its face points along the same axis. */
+  facing: [number, number, number];
+  color: string;
+}
+
+function NeonSign({ facing, color }: NeonSignProps) {
+  const matRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  useNeonFlicker(matRef, 1.65);
+
+  // Sign size + offset from hotel center.
+  const SIGN_W = 0.18;
+  const SIGN_H = 0.075;
+  const SIGN_DEPTH = 0.012;
+  const offMag = 0.155; // a hair past the front face of the hotel box
+  const dx = facing[0];
+  const dz = facing[2];
+  const len = Math.hypot(dx, dz) || 1;
+  const ux = dx / len;
+  const uz = dz / len;
+  const px = ux * offMag;
+  const pz = uz * offMag;
+  // Rotation so the sign's +Z faces 'facing'.
+  const yaw = Math.atan2(ux, uz);
+
+  return (
+    <group position={[px, HOTEL_H * 0.20, pz]} rotation={[0, yaw, 0]}>
+      {/* Dark backing plate */}
+      <mesh castShadow={false}>
+        <boxGeometry args={[SIGN_W, SIGN_H, SIGN_DEPTH]} />
+        <meshStandardMaterial color={NEON_BACK} roughness={0.35} metalness={0.55} />
+      </mesh>
+      {/* Glowing front filament — emissive plane that flickers */}
+      <mesh position={[0, 0, SIGN_DEPTH / 2 + 0.001]}>
+        <planeGeometry args={[SIGN_W * 0.86, SIGN_H * 0.66]} />
+        <meshStandardMaterial
+          ref={(m) => { matRef.current = m; }}
+          color={NEON_FILAMENT}
+          emissive={color}
+          emissiveIntensity={1.6}
+          roughness={0.4}
+          metalness={0.0}
+          toneMapped={false}
+        />
+      </mesh>
+      {/* Tiny halo plane behind the front for fake bloom */}
+      <mesh position={[0, 0, SIGN_DEPTH / 2 + 0.0005]}>
+        <planeGeometry args={[SIGN_W * 1.12, SIGN_H * 0.95]} />
+        <meshBasicMaterial color={color} transparent opacity={0.18} toneMapped={false} />
+      </mesh>
+    </group>
+  );
+}
+
+function EmergingBuilding({ position, geomArgs, color, roughness, chimney, neonColor, neonFacing }: EmergingBuildingProps) {
   const groupRef = useRef<THREE.Group>(null!);
   const mountedAt = useRef<number>(performance.now());
   const [showDust, setShowDust] = useState(true);
@@ -271,6 +431,9 @@ function EmergingBuilding({ position, geomArgs, color, roughness }: EmergingBuil
         <boxGeometry args={geomArgs} />
         <meshStandardMaterial color={color} roughness={roughness} />
       </mesh>
+      {chimney === "house" && <HouseChimney />}
+      {chimney === "hotel" && <HotelChimney />}
+      {neonFacing && neonColor && <NeonSign facing={neonFacing} color={neonColor} />}
       {showDust && (
         <Sparkles
           count={30}
@@ -420,7 +583,14 @@ export function Board({ ownership, players, building, lastMove }: BoardProps = {
               <Houses count={b.houses} side={xform.side} cx={xform.x} cz={xform.z} width={xform.width} depth={xform.depth} />
             )}
             {b && b.houses === 5 && (
-              <Hotel side={xform.side} cx={xform.x} cz={xform.z} width={xform.width} depth={xform.depth} />
+              <Hotel
+                side={xform.side}
+                cx={xform.x}
+                cz={xform.z}
+                width={xform.width}
+                depth={xform.depth}
+                groupHex={t.group ? COLOR_GROUP_HEX[t.group] : undefined}
+              />
             )}
             {b?.mortgaged && (
               <MortgagedBadge x={xform.x} z={xform.z} side={xform.side} width={xform.width} depth={xform.depth} />

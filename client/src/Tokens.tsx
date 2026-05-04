@@ -30,6 +30,135 @@ const HOVER_PERIOD_MS = 1500;
 const IDLE_DRIFT_DEG = 2;
 const ACTIVE_RING_PULSE_MS = 1500;
 
+// Phase 25: idle animation personality per token. Each token gets a tiny
+// signature motion when not actively hopping — top hats tip, race cars rock
+// forward, dogs wag, battleships ride waves. Amplitudes are deliberately
+// modest so the board still feels composed; the goal is "alive, not jittery".
+//
+// Returned offsets are applied AFTER any active-turn hover, in the inner
+// group (so they translate with the disc + emissive ring). Y offsets layer
+// on top of TOKEN_BASE_Y; rotations replace the (pre-existing) idle drift
+// on rotation.y.
+interface IdleOffsets {
+  y: number;
+  rotX: number;
+  rotY: number;
+  rotZ: number;
+  scaleX: number;
+  scaleY: number;
+  scaleZ: number;
+}
+
+const ZERO_IDLE: IdleOffsets = {
+  y: 0, rotX: 0, rotY: 0, rotZ: 0, scaleX: 1, scaleY: 1, scaleZ: 1,
+};
+
+/**
+ * Subtle ambient idle: every token gets a slow breathing scale + tiny float
+ * so even mid-pack pieces feel alive. Layered under per-token personality.
+ * Amplitudes intentionally tiny.
+ */
+function ambientBreath(tMs: number, seed: number): { y: number; s: number } {
+  const tBreath = (tMs * 0.001) + seed;
+  const breath = Math.sin(tBreath * 1.05);
+  return {
+    y: breath * 0.008,            // ~8mm float
+    s: 1 + breath * 0.012,        // ±1.2% scale
+  };
+}
+
+/**
+ * Per-token idle. `tMs` is performance.now(); `seed` is a per-player phase
+ * offset (so two top hats on the same tile don't tip in lockstep).
+ *
+ * `activeFactor` ∈ [0,1] lets the active-turn token keep more of its idle
+ * personality (1) and lets the spotlight winner suppress idle entirely (0).
+ */
+function tokenIdle(tokenName: string, tMs: number, seed: number, activeFactor: number): IdleOffsets {
+  if (activeFactor <= 0) return ZERO_IDLE;
+  const t = tMs * 0.001 + seed;
+  const ab = ambientBreath(tMs, seed);
+  const out: IdleOffsets = {
+    y: ab.y, rotX: 0, rotY: 0, rotZ: 0,
+    scaleX: ab.s, scaleY: ab.s, scaleZ: ab.s,
+  };
+  switch (tokenName) {
+    case "top_hat": {
+      // Tipping forward + tiny levitate. Hats are theatrical.
+      out.rotZ = Math.sin(t * 0.85) * 0.045;
+      out.rotX = Math.cos(t * 0.7) * 0.025;
+      out.y += Math.sin(t * 1.4) * 0.012;
+      break;
+    }
+    case "race_car": {
+      // Idle engine: tiny vertical jitter + nose-bob, wheels imply rocking.
+      const rev = Math.sin(t * 6.2);
+      out.y += rev * 0.004;
+      out.rotX = Math.sin(t * 1.6) * 0.030;     // nose bob
+      out.rotZ = Math.sin(t * 0.9 + 1.7) * 0.015;
+      break;
+    }
+    case "dog": {
+      // Tail wag → fast rot.y wiggle, plus a happy whole-body bob.
+      out.rotY = Math.sin(t * 5.8) * 0.08;
+      out.y += Math.abs(Math.sin(t * 2.1)) * 0.018;
+      out.rotZ = Math.sin(t * 1.6) * 0.025;
+      break;
+    }
+    case "thimble": {
+      // Pure breathing — uniform pulse + a gentle pendulum sway.
+      const pulse = 0.025 * Math.sin(t * 1.7);
+      out.scaleX = ab.s * (1 + pulse);
+      out.scaleY = ab.s * (1 + pulse * 0.8);
+      out.scaleZ = ab.s * (1 + pulse);
+      out.rotZ = Math.sin(t * 0.8) * 0.020;
+      break;
+    }
+    case "iron": {
+      // Heavy rocker — slow forward/back tilt, very little vertical.
+      out.rotX = Math.sin(t * 1.1) * 0.055;
+      out.y += Math.sin(t * 0.9) * 0.006;
+      break;
+    }
+    case "wheelbarrow": {
+      // Front-end nod — tilts as if loaded, cycles back.
+      out.rotX = (Math.sin(t * 1.3) * 0.5 - 0.5) * 0.035; // mostly forward
+      out.rotZ = Math.sin(t * 1.1 + 0.6) * 0.018;
+      out.y += Math.sin(t * 1.5) * 0.008;
+      break;
+    }
+    case "boot": {
+      // Shifting weight ankle-style: rotZ + small tap.
+      out.rotZ = Math.sin(t * 1.25) * 0.045;
+      out.y += Math.max(0, Math.sin(t * 2.4)) * 0.014; // single-ended bounce
+      break;
+    }
+    case "battleship": {
+      // Ocean swell — bigger Y arc, gentle roll on Z.
+      out.y += Math.sin(t * 0.9) * 0.030;
+      out.rotZ = Math.sin(t * 0.9 + 0.4) * 0.04;
+      out.rotX = Math.cos(t * 0.45) * 0.018;
+      break;
+    }
+    default: {
+      // Unknown token — keep just the breath.
+      break;
+    }
+  }
+  // Scale by activeFactor so we can soften the personality on the active
+  // player (whose hover is already strong) or kill it on the winner spotlight.
+  if (activeFactor < 1) {
+    out.y *= activeFactor;
+    out.rotX *= activeFactor;
+    out.rotY *= activeFactor;
+    out.rotZ *= activeFactor;
+    out.scaleX = 1 + (out.scaleX - 1) * activeFactor;
+    out.scaleY = 1 + (out.scaleY - 1) * activeFactor;
+    out.scaleZ = 1 + (out.scaleZ - 1) * activeFactor;
+  }
+  return out;
+}
+
 const TOKEN_BASE_Y = TILE_THICKNESS + 0.02;
 const DISC_RADIUS = 0.30;
 const DISC_HEIGHT = 0.04;
@@ -186,25 +315,51 @@ function PlayerToken({ player, slot, slotCount, animPath, teleportLast, isActive
       }
       ref.current.position.set(x, y, z);
 
-      if (a && a.done && a.landedAt > 0) {
-        const since = now - a.landedAt;
-        if (since < SQUASH_MS) {
-          const sq = since / SQUASH_MS;
-          const compress = 1 - 0.06 * Math.sin(sq * Math.PI);
-          const stretch = 1 / Math.sqrt(compress);
-          innerRef.current.scale.set(stretch, compress, stretch);
-        }
+      // Phase 25: per-token idle personality (bobs, tail wags, ocean swell…).
+      // Disconnected players are frozen — they're already faded out.
+      // Spotlight winner gets the existing celebration spin and disables idle.
+      // Active-player gets a softer idle (0.5×) so it composes with hover.
+      const tokenName = COLOR_TO_TOKEN[player.color] ?? "top_hat";
+      const seed = ((player.socketId.charCodeAt(0) || 0) * 0.713)
+                 + ((player.socketId.charCodeAt(1) || 0) * 0.091);
+
+      const justLanded = a && a.done && a.landedAt > 0 && (now - a.landedAt) < SQUASH_MS;
+
+      let activeFactor = 1.0;
+      if (player.disconnected) activeFactor = 0;
+      else if (isSpotlightWinner) activeFactor = 0;
+      else if (justLanded) activeFactor = 0; // squash gets priority
+      else if (isActiveTurn) activeFactor = 0.55;
+
+      const idle = tokenIdle(tokenName, now, seed, activeFactor);
+
+      // Squash on landing — overrides idle scale for that brief window.
+      if (justLanded) {
+        const since = now - a!.landedAt;
+        const sq = since / SQUASH_MS;
+        const compress = 1 - 0.06 * Math.sin(sq * Math.PI);
+        const stretch = 1 / Math.sqrt(compress);
+        innerRef.current.scale.set(stretch, compress, stretch);
+      } else {
+        innerRef.current.scale.set(idle.scaleX, idle.scaleY, idle.scaleZ);
       }
 
-      if (!isActiveTurn) {
-        const driftRad = (IDLE_DRIFT_DEG * Math.PI) / 180;
-        const seedOff = (player.socketId.charCodeAt(0) || 0) * 7.13;
-        innerRef.current.rotation.y = Math.sin((now + seedOff) / 2200) * driftRad;
-      }
+      // Compose rotation: legacy idle drift around Y is now part of
+      // tokenIdle for tokens that opt-in (dog wag overrides this); for
+      // tokens that don't, keep the gentle Y drift so we never look static.
+      const driftRad = (IDLE_DRIFT_DEG * Math.PI) / 180;
+      const yDrift = Math.sin((now + seed * 1000) / 2200) * driftRad * activeFactor;
+      innerRef.current.rotation.x = idle.rotX;
+      innerRef.current.rotation.y = idle.rotY !== 0 ? idle.rotY : yDrift;
+      innerRef.current.rotation.z = idle.rotZ;
+
+      // Apply Y/scale to position+inner.
+      ref.current.position.y = y + idle.y;
 
       if (isSpotlightWinner) {
-        innerRef.current.rotation.y = (now / 1400) % (Math.PI * 2);
-        ref.current.position.y += 0.08 + Math.sin(now / 500) * 0.04;
+        innerRef.current.rotation.set(0, (now / 1400) % (Math.PI * 2), 0);
+        innerRef.current.scale.set(1, 1, 1);
+        ref.current.position.y = TOKEN_BASE_Y + 0.08 + Math.sin(now / 500) * 0.04;
       }
 
       lastVisibleIdxRef.current = player.position;

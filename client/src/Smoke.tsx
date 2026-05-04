@@ -188,6 +188,20 @@ function innerOffset(side: string, width: number, depth: number): { x: number; z
   }
 }
 
+// Phase 25: keep these in sync with Board.tsx HouseChimney / HotelChimney
+// constants. These offsets place the smoke source on top of the brick stack
+// instead of dead-center over the building.
+const HOUSE_W = 0.15;
+const HOUSE_D = 0.15;
+const HOUSE_CHIMNEY_DX = HOUSE_W * 0.30;
+const HOUSE_CHIMNEY_DZ = HOUSE_D * 0.22;
+const HOUSE_CHIMNEY_TOP = 0.06; // cylinder height — smoke spawns just above
+const HOTEL_W = 0.30;
+const HOTEL_D = 0.25;
+const HOTEL_CHIMNEY_DX = HOTEL_W * 0.22;
+const HOTEL_CHIMNEY_DZ = HOTEL_D * 0.20;
+const HOTEL_CHIMNEY_TOP = 0.09;
+
 function chimneySources(building: Record<number, BuildingState>): { x: number; y: number; z: number }[] {
   const out: { x: number; y: number; z: number }[] = [];
   for (const key of Object.keys(building)) {
@@ -202,8 +216,10 @@ function chimneySources(building: Record<number, BuildingState>): { x: number; y
     const horizontal = tile.side === "bottom" || tile.side === "top";
 
     if (b.houses === 5) {
-      // Hotel
-      out.push({ x: cx, y: TILE_THICKNESS + HOTEL_H + 0.04, z: cz });
+      // Hotel — two chimneys; emit from both for a richer plume.
+      const hy = TILE_THICKNESS + HOTEL_H + HOTEL_CHIMNEY_TOP + 0.02;
+      out.push({ x: cx + HOTEL_CHIMNEY_DX, y: hy, z: cz + HOTEL_CHIMNEY_DZ });
+      out.push({ x: cx - HOTEL_CHIMNEY_DX, y: hy, z: cz + HOTEL_CHIMNEY_DZ });
     } else {
       const span = horizontal ? tile.width * 0.7 : tile.depth * 0.7;
       const step = b.houses > 1 ? span / (b.houses - 1) : 0;
@@ -212,7 +228,11 @@ function chimneySources(building: Record<number, BuildingState>): { x: number; y
         const o = b.houses === 1 ? 0 : -half + i * step;
         const px = horizontal ? cx + o : cx;
         const pz = horizontal ? cz : cz + o;
-        out.push({ x: px, y: TILE_THICKNESS + HOUSE_H + 0.02, z: pz });
+        out.push({
+          x: px + HOUSE_CHIMNEY_DX,
+          y: TILE_THICKNESS + HOUSE_H + HOUSE_CHIMNEY_TOP + 0.01,
+          z: pz + HOUSE_CHIMNEY_DZ,
+        });
       }
     }
   }
