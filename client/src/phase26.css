@@ -69,7 +69,7 @@
 /* ----- Winner headline ----- */
 .winx-headline {
   position: absolute;
-  top: 24vh;
+  top: 9vh;
   left: 0;
   right: 0;
   z-index: 10;
@@ -83,7 +83,7 @@
 .winx-name {
   font-family: "Cinzel", Georgia, serif;
   font-weight: 700;
-  font-size: clamp(56px, 9vw, 128px);
+  font-size: clamp(48px, 8vw, 108px);
   letter-spacing: 0.08em;
   line-height: 1;
   margin: 0;
@@ -124,7 +124,7 @@
 .winx-medals-inline {
   display: flex;
   gap: 12px;
-  padding: 14px 16px 6px;
+  padding: 10px 14px 4px;
   flex-wrap: wrap;
   justify-content: center;
   border-bottom: 1px solid rgba(212, 175, 55, 0.12);
@@ -155,8 +155,8 @@
   100% { opacity: 1; transform: translateY(0) scale(1); }
 }
 .winx-medal-icon {
-  width: 44px;
-  height: 44px;
+  width: 38px;
+  height: 38px;
   object-fit: contain;
   filter: drop-shadow(0 0 8px rgba(212, 175, 55, 0.45));
 }
