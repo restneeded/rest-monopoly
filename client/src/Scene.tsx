@@ -23,6 +23,7 @@ import type { Mesh, PerspectiveCamera } from "three";
 import { Board } from "./Board";
 import { DiceArena } from "./DiceArena";
 import { CardDecks } from "./CardDecks";
+import { CityCenter } from "./CityCenter";
 import { Tokens, TokenLandingFX } from "./Tokens";
 import type { GameState } from "./types";
 import { BOARD_SIZE, tileTransform } from "./board";
@@ -223,6 +224,9 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
         />
         <DiceArena gameState={gameState} />
       </Physics>
+
+      {/* Phase 19: stylized 3D city in the inner board area — purely visual, no physics. */}
+      <CityCenter />
 
       {/* Phase 18: 3D card decks live OUTSIDE physics — they're visual only. */}
       <CardDecks
