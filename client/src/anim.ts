@@ -1,0 +1,65 @@
+// Phase 9: shared easing helpers + tiny animation primitives. Pure math, no
+// React, no Three. Imported by Tokens / DiceArena / Scene / Board / HUD.
+//
+// Why a separate module: the same easing curves get used in 3D position lerps,
+// HUD CSS overlays, and camera moves. Centralizing keeps the feel consistent.
+
+/** Cubic ease in/out. Smooth start, smooth end. */
+export function easeInOutCubic(t: number): number {
+  if (t < 0.5) return 4 * t * t * t;
+  const p = -2 * t + 2;
+  return 1 - (p * p * p) / 2;
+}
+
+/** Cubic ease out — fast start, soft landing. */
+export function easeOutCubic(t: number): number {
+  const p = 1 - t;
+  return 1 - p * p * p;
+}
+
+/** Cubic ease in — slow start, fast end. */
+export function easeInCubic(t: number): number {
+  return t * t * t;
+}
+
+/**
+ * Elastic-like overshoot easing (like Penner's easeOutBack with k=1.5):
+ * starts at 0, overshoots ~1.1 at ~80%, settles to 1.
+ */
+export function easeOutBack(t: number, k = 1.5): number {
+  const c3 = k + 1;
+  const p = t - 1;
+  return 1 + c3 * p * p * p + k * p * p;
+}
+
+/** Damped sine for elastic emergence. */
+export function easeOutElastic(t: number): number {
+  if (t === 0 || t === 1) return t;
+  const c4 = (2 * Math.PI) / 3;
+  return Math.pow(2, -10 * t) * Math.sin((t * 10 - 0.75) * c4) + 1;
+}
+
+/** Linear interpolate. */
+export function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+/** Clamp t to [0,1]. */
+export function clamp01(t: number): number {
+  return t < 0 ? 0 : t > 1 ? 1 : t;
+}
+
+/**
+ * Per-step easing variant for the token hop chain. Index `i` in a path of
+ * length `n` (0-based) gets:
+ *   - first step (i=0): ease-out (anticipation start, fast launch).
+ *   - last step (i=n-1): ease-in-out with longer feel (decel landing).
+ *   - middle steps: ease-in-out (smooth).
+ * Returns the eased t.
+ */
+export function tokenHopEase(t: number, i: number, n: number): number {
+  if (n <= 1) return easeInOutCubic(t);
+  if (i === 0) return easeOutCubic(t);
+  if (i === n - 1) return easeInOutCubic(t);
+  return easeInOutCubic(t);
+}

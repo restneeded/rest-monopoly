@@ -1105,6 +1105,172 @@
         100% { transform: translateY(110vh) rotate(720deg); }
       }
 
+      /* ===== Phase 9: animation polish CSS ===== */
+
+      /* --- Money particle overlay --- */
+      .moneyflow-container {
+        position: fixed;
+        inset: 0;
+        z-index: 25;
+        pointer-events: none;
+        overflow: hidden;
+      }
+      .moneyflow-particle {
+        position: absolute;
+        font-family: "JetBrains Mono", ui-monospace, monospace;
+        font-size: 22px;
+        font-weight: 800;
+        text-shadow: 0 1px 4px rgba(0,0,0,0.55), 0 0 10px currentColor;
+        will-change: transform, opacity;
+        animation-name: moneyflow-arc;
+        animation-timing-function: cubic-bezier(0.33, 0.0, 0.4, 1.0);
+        animation-fill-mode: forwards;
+        animation-iteration-count: 1;
+      }
+      @keyframes moneyflow-arc {
+        0%   { transform: translate(0,0)                                               scale(0.6); opacity: 0; }
+        12%  { transform: translate(calc(var(--mf-dx) * 0.12), calc(var(--mf-dy) * 0.12 + var(--mf-arcY) * 0.4))   scale(1.0); opacity: 1; }
+        50%  { transform: translate(calc(var(--mf-dx) * 0.5),  calc(var(--mf-dy) * 0.5  + var(--mf-arcY)))         scale(1.05); opacity: 1; }
+        85%  { transform: translate(calc(var(--mf-dx) * 0.85), calc(var(--mf-dy) * 0.85 + var(--mf-arcY) * 0.25))  scale(0.95); opacity: 1; }
+        100% { transform: translate(var(--mf-dx),               var(--mf-dy))                                      scale(0.4); opacity: 0; }
+      }
+
+      /* --- Card flip polish --- */
+      /* Override the phase-6 card-flip keyframe + flipper rule so we can
+         drive flip via phase classes instead of one-shot animation. */
+      .card-modal-flipper {
+        animation: none !important;
+        transition: transform 0.7s cubic-bezier(.2,.85,.25,1.05),
+                    box-shadow 0.7s ease,
+                    filter 0.7s ease;
+        transform-origin: center;
+        transform-style: preserve-3d;
+      }
+      .card-modal {
+        position: relative;
+        transition: transform 0.7s cubic-bezier(.2,.85,.25,1.05),
+                    opacity 0.5s ease,
+                    box-shadow 0.5s ease;
+        transform-origin: center bottom;
+      }
+      /* Rising: shows back face, sits low/small with weak shadow.  */
+      .card-phase-rising .card-modal-flipper { transform: rotateY(180deg); }
+      .card-phase-rising { transform: translateY(60vh) scale(0.5); opacity: 0.85; box-shadow: 0 6px 18px rgba(0,0,0,0.4); }
+      /* Open: front face, lifted, big shadow. */
+      .card-phase-open .card-modal-flipper { transform: rotateY(0deg); }
+      .card-phase-open { transform: translateY(0) scale(1); opacity: 1; box-shadow: 0 30px 80px rgba(0,0,0,0.65), 0 0 0 1px rgba(255,255,255,0.06); }
+      /* Closing: flips back over and sinks to deck position. */
+      .card-phase-closing .card-modal-flipper { transform: rotateY(-180deg); }
+      .card-phase-closing { transform: translateY(60vh) scale(0.5); opacity: 0; box-shadow: 0 6px 12px rgba(0,0,0,0.3); }
+
+      .card-modal-back {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        backface-visibility: hidden;
+        transform: rotateY(180deg);
+        border-radius: 14px;
+        gap: 18px;
+        background-image: repeating-linear-gradient(45deg, rgba(0,0,0,0.06) 0 12px, rgba(255,255,255,0.04) 12px 24px);
+      }
+      .card-modal-chance .card-modal-back { background-color: #c97206; color: #2a1500; }
+      .card-modal-cc .card-modal-back { background-color: #2a78aa; color: #052238; }
+      .card-modal-back-icon {
+        font-size: 130px;
+        line-height: 1;
+        font-weight: 900;
+        text-shadow: 0 6px 20px rgba(0,0,0,0.3);
+        opacity: 0.92;
+      }
+      .card-modal-back-deck {
+        font-size: 16px;
+        font-weight: 800;
+        letter-spacing: 0.18em;
+        opacity: 0.85;
+      }
+      .card-modal-front {
+        backface-visibility: hidden;
+      }
+
+      /* --- Win celebration upgrade --- */
+      .gameover-backdrop-flyover {
+        background: rgba(2, 6, 14, 0.42); /* lighter so the camera flyover is visible */
+        backdrop-filter: blur(0.5px);
+      }
+      .gameover-bigtext {
+        position: fixed;
+        top: 8vh;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 110;
+        text-align: center;
+        pointer-events: none;
+        animation: bigtext-bounce 900ms cubic-bezier(.2,.9,.25,1.1) both;
+        text-shadow: 0 8px 28px rgba(0,0,0,0.7), 0 0 24px rgba(255,200,80,0.4);
+      }
+      .gameover-bigtext-name {
+        font-size: clamp(48px, 9vw, 120px);
+        font-weight: 900;
+        letter-spacing: 0.04em;
+        line-height: 0.95;
+        text-shadow: inherit;
+      }
+      .gameover-bigtext-wins {
+        font-size: clamp(60px, 11vw, 150px);
+        font-weight: 900;
+        letter-spacing: 0.08em;
+        margin-top: 6px;
+        color: #fff7c2;
+        text-shadow: 0 8px 24px rgba(0,0,0,0.7), 0 0 30px rgba(241,196,15,0.7);
+        animation: wins-pulse 1.6s ease-in-out 900ms infinite;
+      }
+      @keyframes bigtext-bounce {
+        0%   { transform: translateX(-50%) translateY(-200px) scale(0.4) rotate(-10deg); opacity: 0; }
+        55%  { transform: translateX(-50%) translateY(20px)   scale(1.18) rotate(3deg);  opacity: 1; }
+        75%  { transform: translateX(-50%) translateY(-10px)  scale(0.95) rotate(-1deg); opacity: 1; }
+        100% { transform: translateX(-50%) translateY(0)      scale(1)    rotate(0);     opacity: 1; }
+      }
+      @keyframes wins-pulse {
+        0%, 100% { transform: scale(1); }
+        50%      { transform: scale(1.04); }
+      }
+
+      .gameover-card-bottom {
+        position: fixed;
+        bottom: 24px;
+        left: 50%;
+        margin: 0;
+        transform: translateX(-50%);
+        max-width: 480px;
+        width: calc(100vw - 32px);
+        animation: scoreboard-slide 700ms ease-out 400ms both;
+      }
+      @keyframes scoreboard-slide {
+        from { transform: translateX(-50%) translateY(60vh); opacity: 0; }
+        to   { transform: translateX(-50%) translateY(0);    opacity: 1; }
+      }
+      .gameover-back-btn {
+        margin-top: 18px;
+        width: 100%;
+        animation: btn-fadein 400ms ease-out;
+      }
+      .gameover-back-pending {
+        margin-top: 18px;
+        text-align: center;
+        color: var(--muted);
+        font-style: italic;
+        font-size: 13px;
+        padding: 10px 0;
+        opacity: 0.8;
+      }
+      @keyframes btn-fadein {
+        from { opacity: 0; transform: translateY(8px); }
+        to   { opacity: 1; transform: translateY(0); }
+      }
+
     </style>
   </head>
   <body>

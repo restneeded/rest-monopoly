@@ -69,6 +69,7 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
             key={p.socketId}
             className={`pcard ${isActive ? "pcard-active" : ""} ${p.disconnected ? "pcard-off" : ""} ${p.bankrupt ? "pcard-bankrupt" : ""} ${flashClass}`}
             data-pulse-key={pulse?.key}
+            data-socket-id={p.socketId}
             style={{ borderTopColor: p.color }}
           >
             {pulse && (
@@ -483,26 +484,40 @@ interface CardModalProps {
 }
 
 /**
- * Card-draw modal. Shown on every client whenever a card is drawn (gated by
- * turnPhase==='showing-card'). Auto-dismisses after `autoDismissMs`. Only the
- * active player's client emits `game:card-acked`.
- *
- * The card flips from rotateY(180deg) → rotateY(0) on mount; the inner
- * content fades in.
+ * Card-draw modal. Phase 9 polish:
+ *   - 3-stage flow: rises from deck (250ms) → flips face up & holds → flips
+ *     back & sinks back to deck (500ms).
+ *   - Real backface (deck-back design: orange "?" for Chance, blue chest for
+ *     CC).
+ *   - Drop-shadow lifts as the card rises (card-rise CSS variable).
+ *   - Front + back sit in a flipper with backface-visibility:hidden.
  */
 export function CardModal({ card, isActive, onAck, autoDismissMs = 2500 }: CardModalProps) {
   const [acked, setAcked] = useState(false);
+  const [phase, setPhase] = useState<"rising" | "open" | "closing">("rising");
 
   useEffect(() => {
     setAcked(false);
-    if (!isActive) return;
-    const t = window.setTimeout(() => {
+    setPhase("rising");
+    // 0–250ms: rising from deck, back-face visible.
+    // 250ms: flip starts, front comes up.
+    // 250+700 = 950ms: front fully shown.
+    // After autoDismiss: closing → flip back over 500ms → unmount.
+    const tFlip = window.setTimeout(() => setPhase("open"), 250);
+    if (!isActive) return () => { window.clearTimeout(tFlip); };
+    const tDismiss = window.setTimeout(() => {
       if (!acked) {
         setAcked(true);
-        onAck();
+        setPhase("closing");
+        // small grace period for closing animation before onAck fires (so the
+        // server transitions while the closing animation plays).
+        window.setTimeout(() => onAck(), 500);
       }
     }, autoDismissMs);
-    return () => window.clearTimeout(t);
+    return () => {
+      window.clearTimeout(tFlip);
+      window.clearTimeout(tDismiss);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [card.seq, isActive, autoDismissMs]);
 
@@ -513,13 +528,27 @@ export function CardModal({ card, isActive, onAck, autoDismissMs = 2500 }: CardM
   const handleOk = () => {
     if (acked) return;
     setAcked(true);
-    if (isActive) onAck();
+    setPhase("closing");
+    if (isActive) {
+      window.setTimeout(() => onAck(), 500);
+    }
   };
+
+  const phaseClass =
+    phase === "rising" ? "card-phase-rising"
+    : phase === "open" ? "card-phase-open"
+    : "card-phase-closing";
 
   return (
     <div className="card-modal-backdrop">
-      <div className={`card-modal ${deckClass}`} key={card.seq}>
+      <div className={`card-modal ${deckClass} ${phaseClass}`} key={card.seq}>
         <div className="card-modal-flipper">
+          {/* Backface — deck back design */}
+          <div className="card-modal-back">
+            <div className="card-modal-back-icon">{isChance ? "?" : "⌂"}</div>
+            <div className="card-modal-back-deck">{deckLabel}</div>
+          </div>
+          {/* Front face */}
           <div className="card-modal-front">
             <div className="card-modal-deck">{deckLabel}</div>
             <div className="card-modal-icon">{isChance ? "?" : "⌂"}</div>
@@ -962,33 +991,58 @@ function netWorth(p: GamePlayer, ownership: Record<number, string>, building: Re
   return net;
 }
 
+/**
+ * Phase 9 win celebration:
+ *   - Top: "ALICE WINS!" big bouncy entrance text (overlay above board).
+ *   - Camera flyover handled in Scene.tsx (driven by gameState.phase ===
+ *     "finished").
+ *   - Bottom-center: scoreboard card with delayed "Back to lobby" button
+ *     (appears at 3.5s into the celebration).
+ *   - Confetti rain stays.
+ */
 export function GameOverOverlay({ winnerId, players, ownership, building, onBackToLobby }: GameOverOverlayProps) {
   const winner = players.find((p) => p.socketId === winnerId) ?? null;
   const sorted = [...players].sort((a, b) => netWorth(b, ownership, building) - netWorth(a, ownership, building));
+  const [showButton, setShowButton] = useState(false);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setShowButton(true), 3500);
+    return () => window.clearTimeout(t);
+  }, []);
 
   return (
-    <div className="gameover-backdrop">
+    <div className="gameover-backdrop gameover-backdrop-flyover">
       {/* CSS confetti rain — purely decorative. */}
       <div className="confetti-container" aria-hidden>
-        {Array.from({ length: 80 }).map((_, i) => (
+        {Array.from({ length: 100 }).map((_, i) => (
           <span
             key={i}
             className="confetti"
             style={{
-              left: `${(i * 12.7) % 100}%`,
-              animationDelay: `${(i * 71) % 3000}ms`,
-              animationDuration: `${2400 + ((i * 137) % 1800)}ms`,
+              left: `${(i * 9.97) % 100}%`,
+              animationDelay: `${(i * 71) % 3500}ms`,
+              animationDuration: `${2200 + ((i * 137) % 2200)}ms`,
               background: ["#e74c3c", "#3498db", "#2ecc71", "#f1c40f", "#e67e22", "#9b59b6", "#1abc9c", "#fd79a8"][i % 8],
             }}
           />
         ))}
       </div>
-      <div className="gameover-card">
+
+      {/* Phase 9: big animated WINS text */}
+      {winner && (
+        <div className="gameover-bigtext">
+          <div className="gameover-bigtext-name" style={{ color: winner.color }}>
+            {winner.name.toUpperCase()}
+          </div>
+          <div className="gameover-bigtext-wins">WINS!</div>
+        </div>
+      )}
+
+      <div className="gameover-card gameover-card-bottom">
         <div className="gameover-band" style={{ background: winner?.color ?? "#888" }}>
-          {winner ? `🏆  ${winner.name.toUpperCase()} WINS!` : "GAME OVER"}
+          🏆 Final Scoreboard
         </div>
         <div className="gameover-body">
-          <h3>Final scoreboard</h3>
           <table className="scoreboard">
             <thead>
               <tr>
@@ -1008,9 +1062,13 @@ export function GameOverOverlay({ winnerId, players, ownership, building, onBack
               ))}
             </tbody>
           </table>
-          <button className="btn btn-primary" style={{ marginTop: 22, width: "100%" }} onClick={onBackToLobby}>
-            Back to lobby
-          </button>
+          {showButton ? (
+            <button className="btn btn-primary gameover-back-btn" onClick={onBackToLobby}>
+              Back to lobby
+            </button>
+          ) : (
+            <div className="gameover-back-pending">Celebrating…</div>
+          )}
         </div>
       </div>
     </div>

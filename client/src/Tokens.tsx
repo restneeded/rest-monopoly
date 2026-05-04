@@ -1,17 +1,21 @@
 // Player tokens — GLB models loaded via useGLTF, scaled to ~tile width, with
-// a flat colored disc underneath as a foolproof color key. Hop-by-hop
-// animation along the board perimeter from `lastMove.path`.
+// a flat colored disc underneath as a foolproof color key.
+//
+// Phase 9 polish (over phase 4 hop):
+//   - Cubic ease-in-out per-hop position lerp (instead of linear).
+//   - Slightly higher hop arc (HOP_HEIGHT 0.4 vs 0.3) and a forward Z-tilt
+//     during the hop (peaks mid-air, settles to upright on landing).
+//   - First-hop ease-out (anticipation→fast launch), last-hop ease-in-out
+//     (soft settle).
+//   - Squash-stretch on landing: brief vertical compression to ~0.95 then
+//     snap back to 1.0 over ~120ms, makes the piece feel weighted.
+//   - Active player's token has a subtle hover-bob (sine ±0.05u, period 1.5s)
+//     and idle non-active tokens drift ±2° around Y.
 //
 // Animation completion (the signal that drives turn advancement) is timer-
 // driven, NOT useFrame-driven. This keeps the game state machine progressing
 // even when the tab is in the background and requestAnimationFrame is
-// throttled. The visual hops still come from useFrame; they just stop
-// playing smoothly when the tab is hidden — which doesn't matter because
-// nobody's looking at it.
-//
-// Phase 4: also delays the visual hop start by DICE_PHASE_MS so the dice
-// physics finish before the token starts moving. The end-turn timer in
-// App.tsx applies the same offset so the turn engine stays in lockstep.
+// throttled.
 
 import { useGLTF } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
@@ -20,10 +24,17 @@ import * as THREE from "three";
 import type { Group } from "three";
 import { TILE_THICKNESS, tileTransform } from "./board";
 import { DICE_PHASE_MS } from "./DiceArena";
+import { easeInOutCubic, easeOutCubic, tokenHopEase, clamp01 } from "./anim";
 import type { GamePlayer, LastMove } from "./types";
 
 const HOP_MS = 150;
-const HOP_HEIGHT = 0.3;
+const HOP_HEIGHT = 0.4;
+const HOP_TILT_RAD = 0.32; // ~18° forward tilt at peak
+const SQUASH_MS = 120;
+const HOVER_AMP = 0.05;
+const HOVER_PERIOD_MS = 1500;
+const IDLE_DRIFT_DEG = 2; // ±2° around Y for non-active tokens
+
 // Disc bottom sits on the tile top; disc is 0.04 tall so disc center = TILE_THICKNESS + 0.02.
 const TOKEN_BASE_Y = TILE_THICKNESS + 0.02;
 const DISC_RADIUS = 0.22;
@@ -52,6 +63,10 @@ interface TokensProps {
   lastMove: LastMove | null;
   /** Called once per move seq when the active-player animation finishes. */
   onMoveComplete: (seq: number) => void;
+  /** Phase 9: the index of the player whose turn it is. Used for hover-bob. */
+  currentTurnIdx: number;
+  /** Phase 9: dim/spotlight modifier for the win-celebration sequence. */
+  spotlightWinnerId?: string | null;
 }
 
 function clusterOffset(idx: number, count: number): { x: number; z: number } {
@@ -81,13 +96,11 @@ function TokenModel({ tokenName, tintColor, opacity }: TokenModelProps) {
   // the same model file don't fight over the cached scene's materials.
   const cloned = useMemo(() => {
     const c = scene.clone(true);
-    // Compute bbox to derive a uniform scale that fits TOKEN_TARGET_SIZE.
     const box = new THREE.Box3().setFromObject(c);
     const size = box.getSize(new THREE.Vector3());
     const maxDim = Math.max(size.x, size.y, size.z, 0.001);
     const scale = TOKEN_TARGET_SIZE / maxDim;
     c.scale.setScalar(scale);
-    // Re-measure after scale and shift so the model's bottom sits at y=0.
     const box2 = new THREE.Box3().setFromObject(c);
     c.position.y = -box2.min.y;
 
@@ -95,7 +108,6 @@ function TokenModel({ tokenName, tintColor, opacity }: TokenModelProps) {
     c.traverse((node) => {
       const mesh = node as THREE.Mesh;
       if (!mesh.isMesh) return;
-      // clone material so this token's tint doesn't leak to other tokens
       const src = mesh.material as THREE.Material | THREE.Material[];
       const cloneOne = (m: THREE.Material) => {
         const cl = m.clone() as THREE.MeshStandardMaterial;
@@ -109,7 +121,6 @@ function TokenModel({ tokenName, tintColor, opacity }: TokenModelProps) {
           cl.transparent = true;
           cl.opacity = opacity;
         }
-        // Tone metalness/roughness so the tint reads
         if ("metalness" in cl) cl.metalness = Math.min(0.3, (cl.metalness ?? 0));
         if ("roughness" in cl) cl.roughness = Math.max(0.45, (cl.roughness ?? 0.6));
         return cl;
@@ -130,10 +141,14 @@ interface TokenProps {
   slotCount: number;
   animPath: number[] | null;
   teleportLast: boolean;
+  isActiveTurn: boolean;
+  spotlightLevel: 1 | 0.4 | 1.0; // 1=normal, 0.4=dim, 1.0=spotlight winner
+  isSpotlightWinner: boolean;
 }
 
-function PlayerToken({ player, slot, slotCount, animPath, teleportLast }: TokenProps) {
+function PlayerToken({ player, slot, slotCount, animPath, teleportLast, isActiveTurn, spotlightLevel, isSpotlightWinner }: TokenProps) {
   const ref = useRef<Group>(null!);
+  const innerRef = useRef<Group>(null!);
   const lastVisibleIdxRef = useRef<number>(player.position);
 
   const animRef = useRef<{
@@ -142,12 +157,10 @@ function PlayerToken({ player, slot, slotCount, animPath, teleportLast }: TokenP
     stepIdx: number;
     fromIdx: number;
     done: boolean;
+    landedAt: number; // perf.now() when last step ended; drives squash window
   } | null>(null);
 
   // Re-arm animation when a fresh path arrives.
-  // Capture the visual-from index BEFORE the static-placement branch can
-  // clobber it with the new (final) player.position. Delay stepStart by
-  // DICE_PHASE_MS so the dice physics get to run first.
   useEffect(() => {
     if (!animPath || animPath.length === 0) {
       animRef.current = null;
@@ -162,24 +175,62 @@ function PlayerToken({ player, slot, slotCount, animPath, teleportLast }: TokenP
       stepStart: performance.now() + DICE_PHASE_MS,
       stepIdx: 0,
       done: false,
+      landedAt: 0,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [animPath]);
 
   useFrame(() => {
-    if (!ref.current) return;
+    if (!ref.current || !innerRef.current) return;
     const a = animRef.current;
+    const now = performance.now();
+
+    // Reset inner transform each frame (squash + tilt are computed fresh).
+    innerRef.current.scale.set(1, 1, 1);
+    innerRef.current.rotation.set(0, 0, 0);
+
     if (!a || a.done) {
+      // Static placement (with optional hover-bob if active).
       const { x, z } = tokenAnchor(player.position, slot, slotCount);
-      ref.current.position.set(x, TOKEN_BASE_Y, z);
+      let y = TOKEN_BASE_Y;
+
+      if (isActiveTurn) {
+        // Sine-wave hover-bob for the active player's token.
+        y += Math.sin((now / HOVER_PERIOD_MS) * Math.PI * 2) * HOVER_AMP;
+      }
+      ref.current.position.set(x, y, z);
+
+      // Squash-stretch in the SQUASH_MS window after a fresh landing.
+      if (a && a.done && a.landedAt > 0) {
+        const since = now - a.landedAt;
+        if (since < SQUASH_MS) {
+          const sq = since / SQUASH_MS; // 0→1
+          // squashFactor: 1 → 0.95 → 1, sinusoidal pulse.
+          const compress = 1 - 0.05 * Math.sin(sq * Math.PI);
+          const stretch = 1 / Math.sqrt(compress);
+          innerRef.current.scale.set(stretch, compress, stretch);
+        }
+      }
+
+      // Idle drift rotation for non-active tokens.
+      if (!isActiveTurn) {
+        const driftRad = (IDLE_DRIFT_DEG * Math.PI) / 180;
+        const seedOff = (player.socketId.charCodeAt(0) || 0) * 7.13;
+        innerRef.current.rotation.y = Math.sin((now + seedOff) / 2200) * driftRad;
+      }
+
+      // Spotlight winner: subtle continuous Y-rotation on the disc base.
+      if (isSpotlightWinner) {
+        innerRef.current.rotation.y = (now / 1400) % (Math.PI * 2);
+        // Float slightly higher with a gentle bob during celebration.
+        ref.current.position.y += 0.08 + Math.sin(now / 500) * 0.04;
+      }
+
       lastVisibleIdxRef.current = player.position;
       return;
     }
 
-    const now = performance.now();
-
-    // During the dice-phase delay, pin the token to its from-position so it
-    // doesn't visually pop forward before the dice resolve.
+    // During the dice-phase delay, pin the token to its from-position.
     if (a.stepIdx === 0 && now < a.stepStart) {
       const { x, z } = tokenAnchor(a.fromIdx, slot, slotCount);
       ref.current.position.set(x, TOKEN_BASE_Y, z);
@@ -187,15 +238,16 @@ function PlayerToken({ player, slot, slotCount, animPath, teleportLast }: TokenP
     }
 
     const step = a.steps[a.stepIdx];
-    const t = Math.min(1, (now - a.stepStart) / HOP_MS);
+    const tRaw = clamp01((now - a.stepStart) / HOP_MS);
+    const t = tokenHopEase(tRaw, a.stepIdx, a.steps.length);
 
     const fromIdx = a.stepIdx === 0 ? a.fromIdx : a.steps[a.stepIdx - 1].tileIdx;
     const from = tokenAnchor(fromIdx, slot, slotCount);
     const to = tokenAnchor(step.tileIdx, slot, slotCount);
 
     if (step.isTeleport) {
-      const lifted = Math.sin(t * Math.PI) * (HOP_HEIGHT * 1.5);
-      if (t < 0.5) {
+      const lifted = Math.sin(tRaw * Math.PI) * (HOP_HEIGHT * 1.5);
+      if (tRaw < 0.5) {
         ref.current.position.set(from.x, TOKEN_BASE_Y + lifted, from.z);
       } else {
         ref.current.position.set(to.x, TOKEN_BASE_Y + lifted, to.z);
@@ -203,49 +255,77 @@ function PlayerToken({ player, slot, slotCount, animPath, teleportLast }: TokenP
     } else {
       const x = from.x + (to.x - from.x) * t;
       const z = from.z + (to.z - from.z) * t;
-      const y = TOKEN_BASE_Y + Math.sin(t * Math.PI) * HOP_HEIGHT;
+      const y = TOKEN_BASE_Y + Math.sin(tRaw * Math.PI) * HOP_HEIGHT;
       ref.current.position.set(x, y, z);
+
+      // Forward Z-tilt during the hop. We tilt around the cross product of
+      // direction and up, so the token leans into the direction of motion.
+      // Tilt magnitude follows sin(πt) — peaks mid-hop, returns to 0 on landing.
+      const dx = to.x - from.x;
+      const dz = to.z - from.z;
+      const len = Math.hypot(dx, dz);
+      if (len > 0.001) {
+        const tiltMag = Math.sin(tRaw * Math.PI) * HOP_TILT_RAD;
+        // Direction of travel in XZ plane.
+        const dirX = dx / len;
+        const dirZ = dz / len;
+        // Pitch axis is perpendicular: rotate (-dirZ, 0, dirX).
+        // This applies a tilt via rotation.x and rotation.z components.
+        innerRef.current.rotation.x = dirZ * tiltMag;
+        innerRef.current.rotation.z = -dirX * tiltMag;
+      }
     }
 
-    if (t >= 1) {
+    if (tRaw >= 1) {
       lastVisibleIdxRef.current = step.tileIdx;
       a.stepIdx += 1;
       a.stepStart = now;
       if (a.stepIdx >= a.steps.length) {
         a.done = true;
+        a.landedAt = now;
         const final = tokenAnchor(step.tileIdx, slot, slotCount);
         ref.current.position.set(final.x, TOKEN_BASE_Y, final.z);
       }
     }
   });
 
-  const opacity = player.disconnected ? 0.4 : 1;
+  // Spotlight glow ring (drei Sphere-ish; we use a simple ring mesh for cheap).
+  const opacity = (player.disconnected ? 0.4 : 1) * spotlightLevel;
   const tokenName = COLOR_TO_TOKEN[player.color] ?? "top_hat";
 
   return (
     <group ref={ref}>
-      {/* Color base disc — the foolproof "who's who" identifier. */}
-      <mesh receiveShadow castShadow={false}>
-        <cylinderGeometry args={[DISC_RADIUS, DISC_RADIUS, DISC_HEIGHT, 32]} />
-        <meshStandardMaterial
-          color={player.color}
-          roughness={0.55}
-          metalness={0.15}
-          emissive={player.color}
-          emissiveIntensity={0.22}
-          transparent={opacity < 1}
-          opacity={opacity}
-        />
-      </mesh>
-      {/* GLB token sits on top of the disc. */}
-      <group position={[0, DISC_HEIGHT / 2, 0]}>
-        <TokenModel tokenName={tokenName} tintColor={player.color} opacity={opacity} />
+      <group ref={innerRef}>
+        {/* Color base disc — the foolproof "who's who" identifier. */}
+        <mesh receiveShadow castShadow={false}>
+          <cylinderGeometry args={[DISC_RADIUS, DISC_RADIUS, DISC_HEIGHT, 32]} />
+          <meshStandardMaterial
+            color={player.color}
+            roughness={0.55}
+            metalness={0.15}
+            emissive={player.color}
+            emissiveIntensity={isSpotlightWinner ? 0.85 : 0.22}
+            transparent={opacity < 1}
+            opacity={opacity}
+          />
+        </mesh>
+        {/* GLB token sits on top of the disc. */}
+        <group position={[0, DISC_HEIGHT / 2, 0]}>
+          <TokenModel tokenName={tokenName} tintColor={player.color} opacity={opacity} />
+        </group>
+        {/* Phase 9: spotlight ring under winner during celebration. */}
+        {isSpotlightWinner && (
+          <mesh position={[0, -DISC_HEIGHT / 2 - 0.001, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[DISC_RADIUS * 1.4, DISC_RADIUS * 2.1, 48]} />
+            <meshBasicMaterial color={player.color} transparent opacity={0.55} side={THREE.DoubleSide} />
+          </mesh>
+        )}
       </group>
     </group>
   );
 }
 
-export function Tokens({ players, lastMove, onMoveComplete }: TokensProps) {
+export function Tokens({ players, lastMove, onMoveComplete, currentTurnIdx, spotlightWinnerId }: TokensProps) {
   const slotInfo = useMemo(() => {
     const groups = new Map<number, string[]>();
     for (const p of players) {
@@ -264,18 +344,11 @@ export function Tokens({ players, lastMove, onMoveComplete }: TokensProps) {
 
   const [announcedSeq, setAnnouncedSeq] = useState<number | null>(null);
 
-  // Stash latest props in refs so the timer-effect below can depend ONLY on
-  // `lastMove?.seq` and not the parent's per-render object/function identities.
-  // (Without this, every parent re-render cancels & restarts the setTimeout
-  //  and onMoveComplete never fires.)
   const onMoveCompleteRef = useRef(onMoveComplete);
   const playersRef = useRef(players);
   useEffect(() => { onMoveCompleteRef.current = onMoveComplete; });
   useEffect(() => { playersRef.current = players; });
 
-  // Timer-driven move-completion. Stays robust to hidden/throttled tabs
-  // (where useFrame would silently stop and stall the turn). Includes the
-  // dice-phase delay so the callback fires after the visual sequence ends.
   const lastMoveSeq = lastMove?.seq ?? null;
   useEffect(() => {
     if (!lastMove) return;
@@ -299,10 +372,24 @@ export function Tokens({ players, lastMove, onMoveComplete }: TokensProps) {
 
   return (
     <group>
-      {players.map((p) => {
+      {players.map((p, i) => {
         const slotData = slotInfo.get(p.socketId) ?? { slot: 0, slotCount: 1 };
         const isMover = lastMove?.playerSocketId === p.socketId;
         const path = isMover && lastMove ? lastMove.path : null;
+        const isActiveTurn = i === currentTurnIdx && !p.bankrupt && !p.disconnected;
+
+        // Phase 9: during win celebration, dim non-winners and spotlight winner.
+        let spotlightLevel: 1 | 0.4 | 1.0 = 1;
+        let isSpotlightWinner = false;
+        if (spotlightWinnerId) {
+          if (p.socketId === spotlightWinnerId) {
+            spotlightLevel = 1.0;
+            isSpotlightWinner = true;
+          } else {
+            spotlightLevel = 0.4;
+          }
+        }
+
         return (
           <PlayerToken
             key={p.socketId}
@@ -311,9 +398,15 @@ export function Tokens({ players, lastMove, onMoveComplete }: TokensProps) {
             slotCount={slotData.slotCount}
             animPath={path}
             teleportLast={!!lastMove?.teleportLast && isMover}
+            isActiveTurn={isActiveTurn}
+            spotlightLevel={spotlightLevel}
+            isSpotlightWinner={isSpotlightWinner}
           />
         );
       })}
     </group>
   );
 }
+
+// keep easeOutCubic / easeInOutCubic referenced so unused-import warnings stay quiet
+void easeOutCubic; void easeInOutCubic;

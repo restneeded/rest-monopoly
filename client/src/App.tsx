@@ -24,6 +24,7 @@ import {
   TradeButton, TradeModal, IncomingTradeModal, OutgoingTradeIndicator,
   PendingPaymentModal, OtherSettlingIndicator, GameOverOverlay,
 } from "./HUD";
+import { MoneyFlow } from "./MoneyFlow";
 import type { Ack, GamePlayer, Room, TradeBundle } from "./types";
 import { TILES } from "./board";
 import { TOKEN_COLORS } from "./types";
@@ -439,6 +440,10 @@ export default function App() {
 
       {view === "in-game" && room && room.gameState && (
         <>
+          {/* Phase 9: HUD-overlay money particle effect (renders nothing
+              when no transfers in flight). */}
+          <MoneyFlow gameState={room.gameState} />
+
           <div className="game-code-corner">
             <span style={{ color: "#8a9ab0", fontSize: 12 }}>code</span>{" "}
             <span className="mono" style={{ fontSize: 16 }}>{room.code}</span>

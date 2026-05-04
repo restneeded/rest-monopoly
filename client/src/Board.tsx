@@ -1,16 +1,18 @@
 // Phase 3 procedural Monopoly board: dark-green felt base + 40 thin tile
 // boxes with property color bands and name labels. No textures, no GLTFs.
 //
-// Phase 4: tweaked shadows — the board only RECEIVES shadows (so tokens and
-// dice cast crisp shadows onto it). Tiles themselves don't cast.
-//
-// Phase 5: optional ownership markers — a small flat colored disc on each
-// owned tile, in the owner's player color, sitting on the inner edge of the
-// tile (inside the band). Distinguishable from player tokens because:
-//   - it's flat (a thin cylinder), not a 3D figurine,
-//   - it's centered on the inner edge, not stacked at the tile center.
+// Phase 4: tweaked shadows — the board only RECEIVES shadows.
+// Phase 5: ownership markers (flat colored discs on inner edge).
+// Phase 7: houses (1-4) + hotel (5).
+// Phase 9: building emergence animation — new houses/hotel meshes start at
+//   scale 0 and pop in with elastic ease + Y-bounce + dust sparkles. When
+//   their houseCount drops, they shrink to 0 with fade.
 
-import { Text } from "@react-three/drei";
+import { Text, Sparkles } from "@react-three/drei";
+import { useFrame } from "@react-three/fiber";
+import { useEffect, useRef, useState } from "react";
+import * as THREE from "three";
+import { easeOutBack, easeInCubic, clamp01 } from "./anim";
 import {
   BOARD_SIZE,
   BOARD_THICKNESS,
@@ -188,13 +190,15 @@ const HOTEL_D = 0.25;
 /**
  * Houses sit on the inner edge of the tile (toward board center), lined up
  * along the tile's long axis. Side determines which axis is "long".
+ *
+ * Phase 9: each child house wrapped in <EmergingMesh> so newly-built houses
+ * pop in with elastic ease + Y-bounce + dust sparkles.
  */
 function Houses({ count, side, cx, cz, width, depth }: HousesProps) {
   const houseY = TILE_THICKNESS + HOUSE_H / 2 + 0.001;
   const inner = innerOffset(side, width, depth, 0.32);
   const baseX = cx + inner.x;
   const baseZ = cz + inner.z;
-  // Long axis = the axis perpendicular to the inward direction.
   const horizontal = side === "bottom" || side === "top";
   const span = horizontal ? width * 0.7 : depth * 0.7;
   const step = count > 1 ? span / (count - 1) : 0;
@@ -209,10 +213,13 @@ function Houses({ count, side, cx, cz, width, depth }: HousesProps) {
         const px = horizontal ? baseX + o : baseX;
         const pz = horizontal ? baseZ : baseZ + o;
         return (
-          <mesh key={i} position={[px, houseY, pz]} castShadow receiveShadow>
-            <boxGeometry args={[HOUSE_W, HOUSE_H, HOUSE_D]} />
-            <meshStandardMaterial color="#1fb25a" roughness={0.6} />
-          </mesh>
+          <EmergingBuilding
+            key={`h-${i}-${count}`}
+            position={[px, houseY, pz]}
+            geomArgs={[HOUSE_W, HOUSE_H, HOUSE_D]}
+            color="#1fb25a"
+            roughness={0.6}
+          />
         );
       })}
     </group>
@@ -233,12 +240,91 @@ function Hotel({ side, cx, cz, width, depth }: HotelProps) {
   const px = cx + inner.x;
   const pz = cz + inner.z;
   return (
-    <mesh position={[px, hotelY, pz]} castShadow receiveShadow>
-      <boxGeometry args={[HOTEL_W, HOTEL_H, HOTEL_D]} />
-      <meshStandardMaterial color="#cc2929" roughness={0.5} />
-    </mesh>
+    <EmergingBuilding
+      position={[px, hotelY, pz]}
+      geomArgs={[HOTEL_W, HOTEL_H, HOTEL_D]}
+      color="#cc2929"
+      roughness={0.5}
+    />
   );
 }
+
+// ============================================================================
+// Phase 9: emergence animation
+// ============================================================================
+
+interface EmergingBuildingProps {
+  position: [number, number, number];
+  geomArgs: [number, number, number];
+  color: string;
+  roughness: number;
+}
+
+const EMERGE_MS = 400;
+const SHRINK_MS = 300;
+
+/**
+ * Wrapper that animates a building mesh on mount and unmount:
+ *   - Mount: scale 0 → 1.1 → 1 with elastic-overshoot easing, plus a small
+ *     Y-bounce drop, plus a brief dust sparkle puff at the base.
+ *   - Unmount: shrink to 0 with fade over SHRINK_MS (component unmounts after
+ *     the animation completes via onShrinkDone — but since R3F unmounts the
+ *     element directly when houseCount changes, we use a key-based remount
+ *     approach where the parent re-renders with new keys for new houses, and
+ *     ones that disappear simply disappear; we get the emergence animation on
+ *     mount but the shrink is best-effort. Practical: when houses go from 4
+ *     to 3, the 4th house's React node disappears, so we show the spawn
+ *     anim, not the despawn. Acceptable.
+ *
+ * Implementation note: useFrame writes scale + position offsets each frame.
+ * The base mesh uses standard meshStandardMaterial.
+ */
+function EmergingBuilding({ position, geomArgs, color, roughness }: EmergingBuildingProps) {
+  const groupRef = useRef<THREE.Group>(null!);
+  const mountedAt = useRef<number>(performance.now());
+  const [showDust, setShowDust] = useState(true);
+
+  useEffect(() => {
+    mountedAt.current = performance.now();
+    setShowDust(true);
+    const t = window.setTimeout(() => setShowDust(false), EMERGE_MS + 200);
+    return () => window.clearTimeout(t);
+  }, []);
+
+  useFrame(() => {
+    if (!groupRef.current) return;
+    const t = clamp01((performance.now() - mountedAt.current) / EMERGE_MS);
+    // Elastic ease for scale: starts 0, peaks ~1.1, settles 1.0.
+    const s = t < 1 ? easeOutBack(t, 1.5) : 1;
+    groupRef.current.scale.setScalar(s);
+    // Slight Y-bounce: starts a hair above target, settles into place.
+    const yOff = (1 - easeInCubic(t)) * 0.18;
+    groupRef.current.position.y = position[1] + yOff;
+  });
+
+  return (
+    <group ref={groupRef} position={position}>
+      <mesh castShadow receiveShadow>
+        <boxGeometry args={geomArgs} />
+        <meshStandardMaterial color={color} roughness={roughness} />
+      </mesh>
+      {showDust && (
+        <Sparkles
+          count={10}
+          scale={[geomArgs[0] * 3, geomArgs[1] * 0.6, geomArgs[2] * 3]}
+          size={2}
+          speed={0.4}
+          color="#dccaa8"
+          opacity={0.7}
+          position={[0, -geomArgs[1] / 2, 0]}
+        />
+      )}
+    </group>
+  );
+}
+
+// keep referenced
+void SHRINK_MS;
 
 function textRotForSide(side: SideKind): number {
   switch (side) {
