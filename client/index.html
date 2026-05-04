@@ -3,9 +3,215 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Monopoly 3D — phase 1</title>
+    <title>Monopoly 3D</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
     <style>
-      html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0a1628; }
+      :root {
+        --bg: #0a1628;
+        --card: rgba(18, 32, 54, 0.78);
+        --card-border: rgba(255, 255, 255, 0.08);
+        --text: #e6ecf3;
+        --muted: #8a9ab0;
+        --accent: #3498db;
+        --accent-hover: #2c81be;
+        --danger: #e74c3c;
+      }
+      * { box-sizing: border-box; }
+      html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: var(--bg); }
+      body {
+        color: var(--text);
+        font-family: "Inter", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        font-size: 15px;
+        line-height: 1.45;
+      }
+      .mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+      .overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+      }
+      .card {
+        width: 100%;
+        max-width: 480px;
+        background: var(--card);
+        border: 1px solid var(--card-border);
+        border-radius: 14px;
+        padding: 28px;
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+      }
+      h1, h2 { font-weight: 600; }
+
+      .lbl {
+        display: block;
+        font-size: 13px;
+        color: var(--muted);
+        margin-bottom: 6px;
+      }
+      .input {
+        width: 100%;
+        padding: 12px 14px;
+        background: rgba(0, 0, 0, 0.3);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 8px;
+        color: var(--text);
+        font-size: 15px;
+        font-family: inherit;
+        outline: none;
+        transition: border-color 0.15s;
+      }
+      .input:focus { border-color: var(--accent); }
+      .input.mono { font-family: "JetBrains Mono", ui-monospace, monospace; letter-spacing: 0.08em; }
+
+      .row { display: flex; gap: 10px; align-items: center; }
+
+      .btn {
+        appearance: none;
+        border: none;
+        cursor: pointer;
+        font-family: inherit;
+        font-size: 15px;
+        font-weight: 600;
+        padding: 12px 18px;
+        min-height: 44px;
+        border-radius: 8px;
+        transition: background 0.15s, transform 0.05s, opacity 0.15s;
+      }
+      .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+      .btn-primary { background: var(--accent); color: white; flex: 1; }
+      .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+      .btn-secondary { background: rgba(255, 255, 255, 0.08); color: var(--text); }
+      .btn-secondary:hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); }
+      .btn-ghost { background: transparent; color: var(--muted); padding: 8px 12px; min-height: 36px; font-size: 13px; }
+      .btn-ghost:hover:not(:disabled) { color: var(--text); background: rgba(255, 255, 255, 0.06); }
+
+      .swatches { display: flex; gap: 10px; flex-wrap: wrap; }
+      .swatch {
+        width: 32px;
+        height: 32px;
+        border-radius: 8px;
+        border: 2px solid transparent;
+        cursor: pointer;
+        padding: 0;
+        outline: none;
+        transition: transform 0.08s, border-color 0.15s, opacity 0.15s;
+      }
+      .swatch:hover:not(:disabled) { transform: scale(1.08); }
+      .swatch-on { border-color: white; box-shadow: 0 0 0 2px rgba(255,255,255,0.15); }
+      .swatch-disabled { opacity: 0.25; cursor: not-allowed; }
+      .swatch-disabled:hover { transform: none; }
+
+      .divider {
+        position: relative;
+        text-align: center;
+        margin: 22px 0;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .divider::before {
+        content: "";
+        position: absolute;
+        top: 50%; left: 0; right: 0;
+        height: 1px;
+        background: rgba(255,255,255,0.08);
+        z-index: 0;
+      }
+      .divider span { position: relative; background: var(--card); padding: 0 10px; z-index: 1; }
+
+      .error {
+        margin-top: 14px;
+        padding: 10px 12px;
+        background: rgba(231, 76, 60, 0.12);
+        border: 1px solid rgba(231, 76, 60, 0.4);
+        border-radius: 6px;
+        color: #ffb4ac;
+        font-size: 13px;
+      }
+
+      .code-box {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
+        padding: 14px 18px;
+        background: rgba(0,0,0,0.35);
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 10px;
+      }
+      .code-text { font-size: 28px; font-weight: 700; letter-spacing: 0.18em; }
+
+      .player-list { list-style: none; padding: 0; margin: 0; }
+      .player-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 0;
+        border-bottom: 1px solid rgba(255,255,255,0.05);
+      }
+      .player-row:last-child { border-bottom: none; }
+      .dot { width: 16px; height: 16px; border-radius: 50%; flex-shrink: 0; }
+      .player-name { flex: 1; font-weight: 500; }
+      .tag {
+        margin-left: 8px;
+        padding: 2px 8px;
+        background: rgba(255,255,255,0.08);
+        border-radius: 999px;
+        font-size: 11px;
+        color: var(--muted);
+        font-weight: 500;
+      }
+      .tag-host { background: rgba(241, 196, 15, 0.18); color: #f1c40f; }
+
+      .status-pill {
+        position: fixed;
+        top: 12px;
+        left: 12px;
+        z-index: 20;
+        padding: 6px 12px;
+        background: rgba(0,0,0,0.55);
+        border-radius: 999px;
+        font-size: 12px;
+        color: var(--muted);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-family: "JetBrains Mono", ui-monospace, monospace;
+      }
+      .led { width: 8px; height: 8px; border-radius: 50%; }
+      .led-on { background: #2ecc71; box-shadow: 0 0 8px #2ecc71; }
+      .led-off { background: #e74c3c; }
+
+      .game-code-corner {
+        position: fixed;
+        top: 12px;
+        right: 12px;
+        z-index: 20;
+        padding: 8px 14px;
+        background: rgba(0,0,0,0.55);
+        border-radius: 8px;
+      }
+      .hero {
+        position: fixed;
+        z-index: 10;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        text-align: center;
+        background: var(--card);
+        border: 1px solid var(--card-border);
+        border-radius: 14px;
+        padding: 32px 40px;
+        backdrop-filter: blur(10px);
+      }
+      .hero h1 { font-size: 32px; }
     </style>
   </head>
   <body>
