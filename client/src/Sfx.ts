@@ -3,6 +3,11 @@
 // so rapid-fire (e.g. multiple particles per money flow) doesn't cancel itself.
 //
 // Mute state persists in localStorage under "monopoly:sfx-muted".
+//
+// Phase 23: every play() also notifies the Ambient bus so the looping
+// soundscape ducks for ~600ms whenever a foreground SFX fires.
+
+import { Ambient } from "./Ambient";
 
 type SoundKey =
   | "diceRoll"
@@ -63,6 +68,9 @@ class SfxBus {
       const a = tpl.cloneNode(true) as HTMLAudioElement;
       a.volume = VOLUMES[k];
       void a.play().catch(() => { /* user gesture not yet — silently ignore */ });
+      // Phase 23: duck the ambient bed under foreground SFX. Cheap (just a
+      // timestamp write); does nothing if Ambient is muted/unstarted.
+      Ambient.notifySfxPlay();
     } catch { /* ignore */ }
   }
 

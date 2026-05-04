@@ -1,5 +1,7 @@
 import { Sfx } from "./Sfx";
 import { SfxToggle } from "./SfxToggle";
+import { Ambient } from "./Ambient";
+import { AmbientToggle } from "./AmbientToggle";
 import { DayNightIndicator } from "./DayNightCycle";
 import { CinematicToggle } from "./CameraDirector";
 // Phase 13 root component. View states: landing -> lobby -> in-game.
@@ -409,7 +411,26 @@ export default function App() {
     (room as unknown as { playerStats?: Record<string, PlayerStats> })?.playerStats ?? {};
 
   // Phase 16: preload SFX once on mount.
-  useEffect(() => { Sfx.preload(); }, []);
+  // Phase 23: also preload the ambient bus (city beds + accents).
+  useEffect(() => { Sfx.preload(); Ambient.preload(); }, []);
+
+  // Phase 23: train whistle when a player lands on a railroad tile.
+  // Uses the lastMove path's final tile and fires once per move sequence.
+  const lastWhistleSeqRef = useRef<number | null>(null);
+  useEffect(() => {
+    const move = gs?.lastMove;
+    if (!move) return;
+    if (lastWhistleSeqRef.current === move.seq) return;
+    lastWhistleSeqRef.current = move.seq;
+    const dest = move.path?.[move.path.length - 1];
+    if (typeof dest !== "number") return;
+    const tile = TILES[dest];
+    if (tile?.kind === "railroad") {
+      // Delay slightly so the whistle lands as the token arrives, not at roll.
+      const delayMs = (move.path.length * 220) + 120;
+      window.setTimeout(() => Ambient.playAccent("trainWhistle", 0.6), delayMs);
+    }
+  }, [gs?.lastMove?.seq]);
 
   // Phase 16: play SFX on dice / money / card / win events.
   useEffect(() => {
@@ -482,6 +503,7 @@ export default function App() {
 
           <SfxToggle />
           <DayNightIndicator />
+          <AmbientToggle />
           <CinematicToggle />
           <div className="game-code-corner game-code-corner-v2">
             <span className="game-code-label">CODE</span>
