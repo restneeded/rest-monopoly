@@ -472,15 +472,21 @@ export default function App() {
 
   return (
     <>
-      {/* Phase 27: GameCanvas is lazy — wrap in Suspense with a static
-          background so the landing/lobby renders before three.js downloads. */}
-      <Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: 0, background: "#0a1422" }} />}>
-        <GameCanvas
-          view={view === "in-game" ? "in-game" : "lobby"}
-          gameState={view === "in-game" ? room?.gameState ?? null : null}
-          onMoveComplete={onMoveComplete}
-        />
-      </Suspense>
+      {/* Phase 27: GameCanvas is lazy AND conditionally mounted. Mounting
+          only after the user leaves the landing screen ensures three.js,
+          drei, rapier, and the GLB token models do not download until the
+          player has actually committed to playing. The lobby screen still
+          shows a 3D scene (lobby spinning knot) — we just defer it past the
+          first interaction so the landing form is interactive immediately. */}
+      {view !== "landing" && (
+        <Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: 0, background: "#0a1422" }} />}>
+          <GameCanvas
+            view={view === "in-game" ? "in-game" : "lobby"}
+            gameState={view === "in-game" ? room?.gameState ?? null : null}
+            onMoveComplete={onMoveComplete}
+          />
+        </Suspense>
+      )}
 
       {(view !== "in-game" || !connected) && (
         <div className="status-pill">
