@@ -68,3 +68,11 @@ export function tokenHopEase(t: number, i: number, n: number): number {
   if (i === n - 1) return easeInOutCubic(t);
   return easeInOutCubic(t);
 }
+
+// Phase 27: dice timing constants. Source of truth is here so App.tsx and
+// Tokens.tsx can read DICE_PHASE_MS without dragging in DiceArena.tsx (which
+// imports @react-three/rapier and thus vendor-rapier).
+export const DICE_ROLL_MS = 2400;
+export const DICE_SNAP_MS = 500;
+export const DICE_HOLD_MS = 900;
+export const DICE_PHASE_MS = DICE_ROLL_MS + DICE_SNAP_MS + DICE_HOLD_MS;

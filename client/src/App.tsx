@@ -21,7 +21,7 @@ import { useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
 import { getSocket } from "./socket";
 import { Landing } from "./Landing";
 import { Lobby } from "./Lobby";
-import { DICE_PHASE_MS } from "./DiceArena";
+import { DICE_PHASE_MS } from "./anim";
 import { HOP_MS } from "./anim";
 import {
   BuyModal, CardModal, DicePanel, EventLog, PlayerStrip,

@@ -17,7 +17,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import type { Group, Mesh } from "three";
 import { TILE_THICKNESS, tileTransform } from "./board";
-import { DICE_PHASE_MS } from "./DiceArena";
+import { DICE_PHASE_MS } from "./anim";
 import { easeInOutCubic, easeOutCubic, tokenHopEase, clamp01 } from "./anim";
 import type { GamePlayer, LastMove } from "./types";
 

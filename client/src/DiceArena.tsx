@@ -43,12 +43,12 @@ import { triggerShake } from "./shake";
 
 const DICE_SIZE = 0.46;
 const SPAWN_Y = 5.6;
-const ROLL_MS = 2400;
-const SNAP_MS = 500;
-const HOLD_MS = 900;
+// Phase 27: timing constants moved to anim.ts (zero-deps module) so callers
+// can import DICE_PHASE_MS without pulling rapier into the main bundle.
+import { DICE_ROLL_MS as ROLL_MS, DICE_SNAP_MS as SNAP_MS, DICE_HOLD_MS as HOLD_MS, DICE_PHASE_MS } from "./anim";
+export { DICE_PHASE_MS };
 const SPARKLE_MS = 850;
 const FADE_MS = 280;
-export const DICE_PHASE_MS = ROLL_MS + SNAP_MS + HOLD_MS;
 
 // First impact ~430ms after spawn (sqrt(2*5.6/9.81) ≈ 1.07s without impulse,
 // but the downward 0.3 impulse + larger drop nets ~430ms in practice).
