@@ -128,33 +128,31 @@ export function WinCelebration({
         </div>
       )}
 
-      {/* Achievement medal row (Act 4) */}
-      {winner && winnerAch.length > 0 && (
-        <div className={`winx-medals ${act >= 4 ? "winx-medals-in" : ""}`}>
-          {winnerAch.map((key, i) => {
-            const meta = ACHIEVEMENT_META[key] ?? { name: key, desc: "" };
-            const icon = ACHIEVEMENT_ICONS[key] ?? "/art/achievement-tycoon.png";
-            return (
-              <div
-                key={key}
-                className="winx-medal"
-                style={{ animationDelay: `${i * 110}ms` }}
-                title={`${meta.name} — ${meta.desc}`}
-              >
-                <img src={icon} alt="" className="winx-medal-icon" />
-                <span className="winx-medal-name">{meta.name}</span>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Scoreboard (Acts 3+) */}
+{/* Scoreboard (Acts 3+) */}
       <div className={`winx-scoreboard glass-v2 ${act >= 3 ? "winx-scoreboard-in" : ""}`}>
         <div className="winx-band" style={{ background: winnerColor }}>
           <IconTrophy size={18} />
           <span>Final Standings</span>
         </div>
+        {winner && winnerAch.length > 0 && (
+          <div className={`winx-medals-inline ${act >= 4 ? "winx-medals-inline-in" : ""}`}>
+            {winnerAch.map((key, i) => {
+              const meta = ACHIEVEMENT_META[key] ?? { name: key, desc: "" };
+              const icon = ACHIEVEMENT_ICONS[key] ?? "/art/achievement-tycoon.png";
+              return (
+                <div
+                  key={key}
+                  className="winx-medal"
+                  style={{ animationDelay: `${i * 110}ms` }}
+                  title={`${meta.name} — ${meta.desc}`}
+                >
+                  <img src={icon} alt="" className="winx-medal-icon" />
+                  <span className="winx-medal-name">{meta.name}</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
         <div className="winx-scoreboard-body">
           <table className="winx-table">
             <thead>
