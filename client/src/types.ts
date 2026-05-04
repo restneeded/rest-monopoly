@@ -28,6 +28,8 @@ export interface GamePlayer {
   disconnected: boolean;
   /** Phase 6: held Get Out of Jail Free cards. */
   jailFreeCards: JailFreeHand;
+  /** Phase 8: out of the game (assets liquidated). */
+  bankrupt: boolean;
 }
 
 export type TurnPhase =
@@ -35,7 +37,35 @@ export type TurnPhase =
   | "animating-move"
   | "showing-card"
   | "awaiting-buy-decision"
-  | "awaiting-end-turn";
+  | "awaiting-end-turn"
+  /** Phase 8: debtor must settle or declare bankruptcy. */
+  | "awaiting-payment";
+
+/** Phase 8. */
+export type GamePhaseState = "playing" | "finished";
+
+export interface TradeBundle {
+  money: number;
+  properties: number[];
+  jailFree: { chance: number; cc: number };
+}
+
+export interface PendingTrade {
+  id: string;
+  proposerId: string;
+  targetId: string;
+  give: TradeBundle;
+  want: TradeBundle;
+  createdAt: number;
+}
+
+export interface PendingPayment {
+  amount: number;
+  /** socketId of the receiving player, or "bank". */
+  creditor: string | "bank";
+  debtorId: string;
+  reason: string;
+}
 
 export interface LastMove {
   seq: number;
@@ -96,6 +126,11 @@ export interface GameState {
   lastCardDrawn: LastCardDrawn | null;
   cardResolutionInProgress: boolean;
   cardRentOverride: CardRentOverride | null;
+  /** Phase 8. */
+  pendingTrade: PendingTrade | null;
+  pendingPayment: PendingPayment | null;
+  phase: GamePhaseState;
+  winnerId: string | null;
   startedAt: number;
 }
 

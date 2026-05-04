@@ -1,13 +1,18 @@
 // Multiplayer 3D Monopoly — server entrypoint.
-// Phase 6: Chance + Community Chest decks.
-//   - Two ordered decks (server/src/cards.ts) shuffled at game start.
-//   - Landing on a chance/CC tile sets turnPhase='showing-card' and broadcasts
-//     `lastCardDrawn`. After the client acks (or the safety timer fires) the
-//     server applies the effect, possibly triggering a follow-up move (which
-//     re-enters the same animation/landing pipeline once, with a recursion
-//     guard so card-driven moves don't draw further cards from the same pile).
-//   - Get-Out-of-Jail-Free cards are held in player state until used; the use
-//     endpoint returns the card to the bottom of the matching discard pile.
+// Phase 8: trades + bankruptcy + win condition.
+//   - Trades: any player may propose a property/money/jail-free trade to any
+//     other at any time (game:propose-trade). One pendingTrade at a time.
+//     Target accepts/declines via game:respond-trade; on accept we re-validate
+//     and atomically swap. Properties carrying houses (anywhere in their color
+//     group) cannot be traded.
+//   - Bankruptcy: when a player owes money they can't cover, instead of
+//     letting cash go negative we set pendingPayment + turnPhase='awaiting-
+//     payment'. The debtor can mortgage/sell to raise funds and emit
+//     game:settle-payment, OR emit game:bankrupt to liquidate everything to
+//     the creditor (or the bank). Bankrupt players are skipped in the turn
+//     rotation.
+//   - Win: when only one non-bankrupt player remains, gs.phase='finished',
+//     gs.winnerId is set, and we emit game:over (HUD shows celebration).
 //
 // NOTE: Player/Room/GameState types here are duplicated on the client
 // (client/src/types.ts). Keep them in sync manually.
@@ -65,6 +70,8 @@ interface GamePlayer {
   doublesInARow: number;
   disconnected: boolean;
   jailFreeCards: JailFreeHand;
+  /** Phase 8: out of the game. Skipped in turn rotation; HUD greys out. */
+  bankrupt: boolean;
 }
 
 type TurnPhase =
@@ -72,7 +79,40 @@ type TurnPhase =
   | "animating-move"
   | "showing-card"
   | "awaiting-buy-decision"
-  | "awaiting-end-turn";
+  | "awaiting-end-turn"
+  // Phase 8: debtor owes more than they hold; can mortgage/sell or declare
+  // bankruptcy. Turn is frozen until game:settle-payment or game:bankrupt.
+  | "awaiting-payment";
+
+/** Phase 8: high-level game phase. 'finished' = winner declared. */
+type GamePhaseState = "playing" | "finished";
+
+/** Phase 8: bundle of stuff exchanged in one direction of a trade. */
+interface TradeBundle {
+  money: number;
+  properties: number[];
+  jailFree: { chance: number; cc: number };
+}
+
+interface PendingTrade {
+  id: string;
+  proposerId: string;
+  targetId: string;
+  give: TradeBundle;
+  want: TradeBundle;
+  createdAt: number;
+}
+
+/** Phase 8: outstanding payment that the debtor can't cover from cash. */
+interface PendingPayment {
+  amount: number;
+  /** Socket id of the receiving player, or "bank". */
+  creditor: string | "bank";
+  /** Socket id of the debtor — turn is frozen until they settle/bankrupt. */
+  debtorId: string;
+  /** Brief context for HUD (e.g. "rent on Boardwalk"). */
+  reason: string;
+}
 
 interface LastMove {
   /** Monotonic per-game; lets the client detect a fresh move. */
@@ -154,6 +194,14 @@ interface GameState {
   cardResolutionInProgress: boolean;
   /** When set, next buyable-landing rent calc uses this multiplier. */
   cardRentOverride: CardRentOverride | null;
+  /** Phase 8: outstanding trade offer awaiting target response. */
+  pendingTrade: PendingTrade | null;
+  /** Phase 8: outstanding debt — turn frozen at 'awaiting-payment'. */
+  pendingPayment: PendingPayment | null;
+  /** Phase 8: 'playing' or 'finished'. */
+  phase: GamePhaseState;
+  /** Phase 8: socketId of the winner once phase==='finished'. */
+  winnerId: string | null;
   startedAt: number;
 }
 
@@ -238,13 +286,24 @@ function findActivePlayerSocketId(gs: GameState): string | null {
 }
 
 function nextActivePlayerIdx(gs: GameState, fromIdx: number): number {
-  // Advance past any disconnected slots. If all are disconnected, return fromIdx unchanged.
+  // Advance past disconnected OR bankrupt slots. If everyone is out, return
+  // fromIdx unchanged (caller should already have detected the win condition).
   const n = gs.players.length;
   for (let step = 1; step <= n; step++) {
     const idx = (fromIdx + step) % n;
-    if (!gs.players[idx].disconnected) return idx;
+    const p = gs.players[idx];
+    if (!p.disconnected && !p.bankrupt) return idx;
   }
   return fromIdx;
+}
+
+// Phase 8: count of players still in the game (not bankrupt; disconnect alone
+// doesn't eliminate, since they could conceivably reconnect — but they're
+// skipped in turn rotation just like a bankrupt player).
+function activePlayerCount(gs: GameState): number {
+  let n = 0;
+  for (const p of gs.players) if (!p.bankrupt) n += 1;
+  return n;
 }
 
 function initGameState(players: Player[]): GameState {
@@ -260,6 +319,7 @@ function initGameState(players: Player[]): GameState {
       doublesInARow: 0,
       disconnected: false,
       jailFreeCards: { chance: 0, cc: 0 },
+      bankrupt: false,
     })),
     currentTurnIdx: 0,
     turnPhase: "awaiting-roll",
@@ -275,12 +335,282 @@ function initGameState(players: Player[]): GameState {
     lastCardDrawn: null,
     cardResolutionInProgress: false,
     cardRentOverride: null,
+    pendingTrade: null,
+    pendingPayment: null,
+    phase: "playing",
+    winnerId: null,
     startedAt: Date.now(),
   };
 }
 
 let moveSeqCounter = 0;
 let cardSeqCounter = 0;
+let tradeIdCounter = 0;
+
+// ---- Phase 8: payment / bankruptcy / trade helpers ----------------------
+
+/**
+ * Try to deduct `amount` from `debtor` and pay `creditor` (or just the bank).
+ * If the debtor's cash is below `amount`, set pendingPayment + freeze the
+ * turn at 'awaiting-payment' instead. Returns true iff the deduction was
+ * applied immediately.
+ */
+function tryDeductOrPend(
+  gs: GameState,
+  debtor: GamePlayer,
+  amount: number,
+  creditor: string | "bank",
+  reason: string,
+): boolean {
+  if (amount <= 0) return true;
+  if (debtor.money >= amount) {
+    debtor.money -= amount;
+    if (creditor !== "bank") {
+      const c = gs.players.find((p) => p.socketId === creditor);
+      if (c) c.money += amount;
+    }
+    return true;
+  }
+  // Insufficient — pend.
+  gs.pendingPayment = {
+    amount,
+    creditor,
+    debtorId: debtor.socketId,
+    reason,
+  };
+  gs.turnPhase = "awaiting-payment";
+  return false;
+}
+
+/**
+ * Liquidate everything `debtor` owns to `creditor` ("bank" or socketId) and
+ * mark them bankrupt. After this:
+ *   - debtor.bankrupt = true, money = 0
+ *   - all properties: if creditor is a player, ownership transfers (mortgage
+ *     status preserved, houses/hotels demolished and their refund value goes
+ *     to the creditor); if creditor is the bank, properties become unowned
+ *     and houses are returned to the bank with no refund.
+ *   - jail-free cards: transferred to creditor (bank → discard piles).
+ */
+function liquidateBankrupt(
+  gs: GameState,
+  debtor: GamePlayer,
+  creditor: string | "bank",
+  events: string[],
+): void {
+  // 1. Demolish houses; collect refund.
+  let refund = 0;
+  for (const [tileIdxStr, ownerId] of Object.entries(gs.propertyOwnership)) {
+    if (ownerId !== debtor.socketId) continue;
+    const idx = Number(tileIdxStr);
+    const tile = TILES[idx];
+    const b = gs.building[idx];
+    if (b && b.houses > 0 && tile?.kind === "property") {
+      const houseCost = tile.houseCost ?? 0;
+      // Hotel = 5 (= 4 houses + 1 hotel-step). Refund half.
+      refund += Math.floor((b.houses * houseCost) / 2);
+      gs.building[idx] = { houses: 0, mortgaged: b.mortgaged };
+    }
+  }
+
+  // 2. Transfer cash + refund to creditor.
+  let cashTransfer = debtor.money + refund;
+  if (cashTransfer < 0) cashTransfer = 0;
+  if (creditor !== "bank") {
+    const c = gs.players.find((p) => p.socketId === creditor);
+    if (c) c.money += cashTransfer;
+  }
+  debtor.money = 0;
+
+  // 3. Transfer property ownership.
+  for (const [tileIdxStr, ownerId] of Object.entries(gs.propertyOwnership)) {
+    if (ownerId !== debtor.socketId) continue;
+    const idx = Number(tileIdxStr);
+    if (creditor === "bank") {
+      delete gs.propertyOwnership[idx];
+      // Building state for an unowned tile is irrelevant; clear it.
+      if (gs.building[idx]) delete gs.building[idx];
+    } else {
+      gs.propertyOwnership[idx] = creditor;
+    }
+  }
+
+  // 4. Transfer jail-free cards.
+  const jfChance = debtor.jailFreeCards.chance;
+  const jfCC = debtor.jailFreeCards.cc;
+  if (creditor !== "bank") {
+    const c = gs.players.find((p) => p.socketId === creditor);
+    if (c) {
+      c.jailFreeCards.chance += jfChance;
+      c.jailFreeCards.cc += jfCC;
+    }
+  } else {
+    // Return to bottom of respective discard piles.
+    const chId = CHANCE_DECK.findIndex((c) => c.effect.kind === "get-out-of-jail-free");
+    const ccId = CC_DECK.findIndex((c) => c.effect.kind === "get-out-of-jail-free");
+    for (let i = 0; i < jfChance; i++) if (chId >= 0) gs.chanceDiscardOrder.push(chId);
+    for (let i = 0; i < jfCC; i++) if (ccId >= 0) gs.ccDiscardOrder.push(ccId);
+  }
+  debtor.jailFreeCards.chance = 0;
+  debtor.jailFreeCards.cc = 0;
+
+  // 5. Mark bankrupt and freeze position. Also clear in-jail state — they're
+  // out of the game, jail status is moot.
+  debtor.bankrupt = true;
+  debtor.inJail = false;
+  debtor.jailTurns = 0;
+  debtor.doublesInARow = 0;
+
+  const creditorName =
+    creditor === "bank"
+      ? "the bank"
+      : gs.players.find((p) => p.socketId === creditor)?.name ?? "creditor";
+  events.push(`${debtor.name} declared BANKRUPTCY → ${creditorName}`);
+}
+
+/**
+ * Phase 8: check whether only one non-bankrupt player remains. If so, set
+ * gs.phase='finished' + gs.winnerId. Returns true if the game just ended.
+ */
+function checkWinCondition(gs: GameState): boolean {
+  if (gs.phase === "finished") return false;
+  const survivors = gs.players.filter((p) => !p.bankrupt);
+  if (survivors.length <= 1) {
+    gs.phase = "finished";
+    gs.winnerId = survivors[0]?.socketId ?? null;
+    gs.turnPhase = "awaiting-roll"; // value doesn't matter after game ends
+    gs.pendingPayment = null;
+    gs.pendingTrade = null;
+    gs.pendingPurchase = null;
+    return true;
+  }
+  return false;
+}
+
+// ---- Phase 8: trade validation + execution -------------------------------
+
+interface TradeValidationResult {
+  ok: boolean;
+  error?: string;
+}
+
+function isValidTradeBundle(b: unknown): b is TradeBundle {
+  if (!b || typeof b !== "object") return false;
+  const t = b as Partial<TradeBundle>;
+  if (typeof t.money !== "number" || !Number.isFinite(t.money) || t.money < 0) return false;
+  if (!Array.isArray(t.properties)) return false;
+  for (const p of t.properties) {
+    if (!Number.isInteger(p) || p < 0 || p >= NUM_TILES) return false;
+  }
+  if (!t.jailFree || typeof t.jailFree !== "object") return false;
+  const jf = t.jailFree as Partial<JailFreeHand>;
+  if (
+    typeof jf.chance !== "number" || jf.chance < 0 || !Number.isInteger(jf.chance) ||
+    typeof jf.cc !== "number" || jf.cc < 0 || !Number.isInteger(jf.cc)
+  ) return false;
+  return true;
+}
+
+function bundleIsEmpty(b: TradeBundle): boolean {
+  return b.money === 0 && b.properties.length === 0 && b.jailFree.chance === 0 && b.jailFree.cc === 0;
+}
+
+/**
+ * Validate that `owner` can deliver `bundle`. Properties must be owned and
+ * have NO houses anywhere in the same color group (transferring would break
+ * the even-build invariant). Money + jail-free counts must be sufficient.
+ */
+function validateTradeBundle(
+  gs: GameState,
+  ownerId: string,
+  bundle: TradeBundle,
+): TradeValidationResult {
+  const owner = gs.players.find((p) => p.socketId === ownerId);
+  if (!owner || owner.bankrupt) return { ok: false, error: "Owner not in game" };
+
+  if (owner.money < bundle.money) return { ok: false, error: `${owner.name} needs $${bundle.money}` };
+  if (owner.jailFreeCards.chance < bundle.jailFree.chance)
+    return { ok: false, error: `${owner.name} doesn't have ${bundle.jailFree.chance} Chance jail-free cards` };
+  if (owner.jailFreeCards.cc < bundle.jailFree.cc)
+    return { ok: false, error: `${owner.name} doesn't have ${bundle.jailFree.cc} CC jail-free cards` };
+
+  const seen = new Set<number>();
+  for (const tileIdx of bundle.properties) {
+    if (seen.has(tileIdx)) return { ok: false, error: "Duplicate property in trade" };
+    seen.add(tileIdx);
+    const tile = TILES[tileIdx];
+    if (!tile || !isBuyable(tile)) return { ok: false, error: `Tile ${tileIdx} not tradable` };
+    if (gs.propertyOwnership[tileIdx] !== ownerId) {
+      return { ok: false, error: `${owner.name} doesn't own ${tile.name}` };
+    }
+    // Check houses on THIS property.
+    const b = gs.building[tileIdx];
+    if (b && b.houses > 0) {
+      return { ok: false, error: `${tile.name} has buildings — sell first` };
+    }
+    // Check houses anywhere in same color group (would break even-build if
+    // ownership of one tile changes mid-monopoly).
+    if (tile.kind === "property" && tile.group) {
+      const groupTiles = colorGroupTiles(tile.group);
+      for (const gIdx of groupTiles) {
+        const gb = gs.building[gIdx];
+        if (gb && gb.houses > 0) {
+          return { ok: false, error: `${TILES[gIdx].name} (same group) has buildings — sell first` };
+        }
+      }
+    }
+  }
+  return { ok: true };
+}
+
+/** Atomically execute a validated trade. Caller must validate first. */
+function executeTrade(
+  gs: GameState,
+  trade: PendingTrade,
+  events: string[],
+): void {
+  const proposer = gs.players.find((p) => p.socketId === trade.proposerId)!;
+  const target = gs.players.find((p) => p.socketId === trade.targetId)!;
+
+  // Money.
+  proposer.money -= trade.give.money;
+  target.money += trade.give.money;
+  target.money -= trade.want.money;
+  proposer.money += trade.want.money;
+
+  // Properties: proposer → target.
+  for (const idx of trade.give.properties) {
+    gs.propertyOwnership[idx] = target.socketId;
+  }
+  // Properties: target → proposer.
+  for (const idx of trade.want.properties) {
+    gs.propertyOwnership[idx] = proposer.socketId;
+  }
+
+  // Jail-free cards.
+  proposer.jailFreeCards.chance -= trade.give.jailFree.chance;
+  proposer.jailFreeCards.cc -= trade.give.jailFree.cc;
+  target.jailFreeCards.chance += trade.give.jailFree.chance;
+  target.jailFreeCards.cc += trade.give.jailFree.cc;
+
+  target.jailFreeCards.chance -= trade.want.jailFree.chance;
+  target.jailFreeCards.cc -= trade.want.jailFree.cc;
+  proposer.jailFreeCards.chance += trade.want.jailFree.chance;
+  proposer.jailFreeCards.cc += trade.want.jailFree.cc;
+
+  events.push(`Trade accepted: ${proposer.name} ↔ ${target.name}`);
+}
+
+function describeBundle(b: TradeBundle): string {
+  const parts: string[] = [];
+  if (b.money > 0) parts.push(`$${b.money}`);
+  if (b.properties.length > 0) {
+    parts.push(b.properties.map((i) => TILES[i]?.name ?? `Tile ${i}`).join(", "));
+  }
+  if (b.jailFree.chance > 0) parts.push(`${b.jailFree.chance}× Chance jail-free`);
+  if (b.jailFree.cc > 0) parts.push(`${b.jailFree.cc}× CC jail-free`);
+  return parts.join(" + ") || "nothing";
+}
 
 /**
  * Resolve a dice roll for the current player. Mutates `gs` in place and
@@ -487,8 +817,13 @@ function applyCurrentCardEffect(gs: GameState): boolean {
 
   switch (effect.kind) {
     case "pay-bank": {
-      player.money -= effect.amount;
-      events.push(`${player.name} paid $${effect.amount} to the bank`);
+      if (tryDeductOrPend(gs, player, effect.amount, "bank", `card: pay $${effect.amount}`)) {
+        events.push(`${player.name} paid $${effect.amount} to the bank`);
+      } else {
+        events.push(`${player.name} owes $${effect.amount} to the bank — needs to settle`);
+        if (!keepCard) discardCard(gs, drawn.deck, drawn.cardId);
+        return false;
+      }
       break;
     }
     case "receive-bank": {
@@ -497,22 +832,40 @@ function applyCurrentCardEffect(gs: GameState): boolean {
       break;
     }
     case "pay-each": {
+      // Phase 8: pay each non-bankrupt non-disconnected opponent. If the
+      // debtor can't cover the total, the bank "covers" the shortfall and
+      // they owe the bank the deficit (settled via mortgaging or
+      // bankruptcy). This keeps the recipients made whole.
       let total = 0;
       for (const other of gs.players) {
         if (other.socketId === player.socketId) continue;
-        if (other.disconnected) continue;
+        if (other.disconnected || other.bankrupt) continue;
         other.money += effect.amount;
         total += effect.amount;
       }
       player.money -= total;
       events.push(`${player.name} paid $${effect.amount} to each player ($${total} total)`);
+      if (player.money < 0) {
+        const deficit = -player.money;
+        player.money = 0;
+        gs.pendingPayment = {
+          amount: deficit,
+          creditor: "bank",
+          debtorId: player.socketId,
+          reason: `Chairman of the Board shortfall ($${deficit})`,
+        };
+        gs.turnPhase = "awaiting-payment";
+        events.push(`${player.name} owes $${deficit} to the bank — needs to settle`);
+        if (!keepCard) discardCard(gs, drawn.deck, drawn.cardId);
+        return false;
+      }
       break;
     }
     case "receive-each": {
       let total = 0;
       for (const other of gs.players) {
         if (other.socketId === player.socketId) continue;
-        if (other.disconnected) continue;
+        if (other.disconnected || other.bankrupt) continue;
         other.money -= effect.amount;
         total += effect.amount;
       }
@@ -534,8 +887,13 @@ function applyCurrentCardEffect(gs: GameState): boolean {
       }
       const owed = houses * effect.perHouse + hotels * effect.perHotel;
       if (owed > 0) {
-        player.money -= owed;
-        events.push(`${player.name} paid $${owed} for repairs (${houses} houses, ${hotels} hotels)`);
+        if (tryDeductOrPend(gs, player, owed, "bank", `card: repairs ($${owed})`)) {
+          events.push(`${player.name} paid $${owed} for repairs (${houses} houses, ${hotels} hotels)`);
+        } else {
+          events.push(`${player.name} owes $${owed} repairs — needs to settle`);
+          if (!keepCard) discardCard(gs, drawn.deck, drawn.cardId);
+          return false;
+        }
       } else {
         events.push(`${player.name} owed $0 for repairs (no houses or hotels)`);
       }
@@ -720,10 +1078,14 @@ function resolveLanding(gs: GameState): boolean {
       rent = computeRent(tileIdx, owner, gs.propertyOwnership, lastSum, gs.building);
     }
     if (ownerP && rent > 0) {
-      player.money -= rent;
-      ownerP.money += rent;
       const tag = ovr ? " (card)" : "";
-      events.push(`${player.name} paid $${rent} rent to ${ownerP.name}${tag}`);
+      const reason = `rent on ${tile.name}${tag}`;
+      if (tryDeductOrPend(gs, player, rent, ownerP.socketId, reason)) {
+        events.push(`${player.name} paid $${rent} rent to ${ownerP.name}${tag}`);
+        return true;
+      }
+      events.push(`${player.name} owes $${rent} rent to ${ownerP.name}${tag} — needs to settle`);
+      return false;
     }
     return true;
   }
@@ -731,11 +1093,19 @@ function resolveLanding(gs: GameState): boolean {
   // Tax tiles
   if (tile.kind === "tax") {
     if (tileIdx === 4) {
-      player.money -= INCOME_TAX;
-      events.push(`${player.name} paid $${INCOME_TAX} Income Tax`);
+      if (tryDeductOrPend(gs, player, INCOME_TAX, "bank", "Income Tax")) {
+        events.push(`${player.name} paid $${INCOME_TAX} Income Tax`);
+        return true;
+      }
+      events.push(`${player.name} owes $${INCOME_TAX} Income Tax — needs to settle`);
+      return false;
     } else if (tileIdx === 38) {
-      player.money -= LUXURY_TAX;
-      events.push(`${player.name} paid $${LUXURY_TAX} Luxury Tax`);
+      if (tryDeductOrPend(gs, player, LUXURY_TAX, "bank", "Luxury Tax")) {
+        events.push(`${player.name} paid $${LUXURY_TAX} Luxury Tax`);
+        return true;
+      }
+      events.push(`${player.name} owes $${LUXURY_TAX} Luxury Tax — needs to settle`);
+      return false;
     }
     return true;
   }
@@ -766,25 +1136,47 @@ function removePlayerFromRoom(io: SocketIOServer, socketId: string) {
 
   if (room.phase === "in-game" && room.gameState) {
     // Mid-game: keep the slot, mark disconnected, do NOT remove from players[].
+    const gs = room.gameState;
     const lobbyP = room.players.find((p) => p.socketId === socketId);
     if (lobbyP) lobbyP.disconnected = true;
-    const gp = room.gameState.players.find((p) => p.socketId === socketId);
+    const gp = gs.players.find((p) => p.socketId === socketId);
     if (gp) gp.disconnected = true;
 
-    // If the disconnected player was the active turn, advance.
-    const currentIdx = room.gameState.currentTurnIdx;
-    if (
-      room.gameState.players[currentIdx]?.socketId === socketId
-    ) {
-      const nextIdx = nextActivePlayerIdx(room.gameState, currentIdx);
-      if (nextIdx !== currentIdx) {
-        room.gameState.currentTurnIdx = nextIdx;
-        room.gameState.turnPhase = "awaiting-roll";
-        room.gameState.pendingPurchase = null;
-        room.gameState.lastCardDrawn = null;
-        room.gameState.cardResolutionInProgress = false;
-        room.gameState.cardRentOverride = null;
-        room.gameState.players[nextIdx].doublesInARow = 0;
+    // Phase 8: if they had an outstanding debt, auto-bankrupt to creditor
+    // (they can't settle if they're gone).
+    if (gp && gs.pendingPayment && gs.pendingPayment.debtorId === socketId) {
+      const events = gs.lastMove?.events ?? [];
+      events.push(`${gp.name} disconnected with debt — auto-bankrupting`);
+      liquidateBankrupt(gs, gp, gs.pendingPayment.creditor, events);
+      gs.pendingPayment = null;
+      if (gs.lastMove) gs.lastMove.events = events;
+    }
+
+    // Phase 8: cancel any pending trade involving this socket.
+    if (gs.pendingTrade && (gs.pendingTrade.proposerId === socketId || gs.pendingTrade.targetId === socketId)) {
+      gs.pendingTrade = null;
+    }
+
+    // Phase 8: check win condition (in case bankruptcy from above tipped the
+    // game into finished state, or only one connected player remains).
+    const ended = checkWinCondition(gs);
+    if (ended) {
+      const winner = gs.players.find((p) => p.socketId === gs.winnerId);
+      io.to(code).emit("game:over", { winnerId: gs.winnerId, winnerName: winner?.name ?? null });
+    } else {
+      // If the disconnected player was the active turn, advance.
+      const currentIdx = gs.currentTurnIdx;
+      if (gs.players[currentIdx]?.socketId === socketId) {
+        const nextIdx = nextActivePlayerIdx(gs, currentIdx);
+        if (nextIdx !== currentIdx) {
+          gs.currentTurnIdx = nextIdx;
+          gs.turnPhase = "awaiting-roll";
+          gs.pendingPurchase = null;
+          gs.lastCardDrawn = null;
+          gs.cardResolutionInProgress = false;
+          gs.cardRentOverride = null;
+          gs.players[nextIdx].doublesInARow = 0;
+        }
       }
     }
 
@@ -822,17 +1214,21 @@ function removePlayerFromRoom(io: SocketIOServer, socketId: string) {
 
 // Advance to next player & reset their per-turn flags. Mirrors the previous
 // inline logic in handleEndTurn but is now a helper since buy/skip-buy also
-// finalize turns.
+// finalize turns. Phase 8: also clears pendingPayment, refuses to advance if
+// the game has finished, and skips bankrupt players in rotation.
 function finalizeTurn(gs: GameState) {
+  if (gs.phase === "finished") return;
   const player = gs.players[gs.currentTurnIdx];
-  const wasDoubles = !!gs.lastMove?.isDoubles;
+  // Bankrupt players never get another turn.
   const stillHasTurn =
-    wasDoubles &&
+    !player.bankrupt &&
+    !!gs.lastMove?.isDoubles &&
     !player.inJail &&
     player.doublesInARow >= 1 &&
     player.doublesInARow < 3;
 
   gs.pendingPurchase = null;
+  gs.pendingPayment = null;
   gs.lastMove = null;
   gs.lastCardDrawn = null;
   gs.cardResolutionInProgress = false;
@@ -1282,6 +1678,213 @@ io.on("connection", (socket: Socket) => {
     broadcastRoomState(io, code);
   });
 
+  // -------- Phase 8: trades --------------------------------------------
+
+  socket.on("game:propose-trade", (payload, ack) => {
+    const cb = typeof ack === "function" ? ack : () => {};
+    const code = playerSockets.get(socket.id);
+    if (!code) return cb({ ok: false, error: "Not in a room" });
+    const room = rooms.get(code);
+    if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+    const gs = room.gameState;
+    if (gs.phase === "finished") return cb({ ok: false, error: "Game is over" });
+
+    const me = gs.players.find((p) => p.socketId === socket.id);
+    if (!me || me.bankrupt) return cb({ ok: false, error: "Not in game" });
+
+    const targetId = String(payload?.targetPlayerId ?? "");
+    const target = gs.players.find((p) => p.socketId === targetId);
+    if (!target) return cb({ ok: false, error: "Target not found" });
+    if (target.socketId === me.socketId) return cb({ ok: false, error: "Cannot trade with yourself" });
+    if (target.bankrupt) return cb({ ok: false, error: "Target is bankrupt" });
+    if (target.disconnected) return cb({ ok: false, error: "Target disconnected" });
+
+    const give = payload?.give;
+    const want = payload?.want;
+    if (!isValidTradeBundle(give) || !isValidTradeBundle(want)) {
+      return cb({ ok: false, error: "Bad trade payload" });
+    }
+    if (bundleIsEmpty(give) && bundleIsEmpty(want)) {
+      return cb({ ok: false, error: "Trade is empty" });
+    }
+    if (gs.pendingTrade) {
+      return cb({ ok: false, error: "Another trade is pending" });
+    }
+
+    const v1 = validateTradeBundle(gs, me.socketId, give);
+    if (!v1.ok) return cb({ ok: false, error: v1.error ?? "Invalid offer" });
+    const v2 = validateTradeBundle(gs, target.socketId, want);
+    if (!v2.ok) return cb({ ok: false, error: v2.error ?? "Invalid request" });
+
+    tradeIdCounter += 1;
+    const trade: PendingTrade = {
+      id: `t${tradeIdCounter}`,
+      proposerId: me.socketId,
+      targetId: target.socketId,
+      give,
+      want,
+      createdAt: Date.now(),
+    };
+    gs.pendingTrade = trade;
+    cb({ ok: true, tradeId: trade.id });
+    console.log(`[trade] proposed code=${code} ${me.name}→${target.name} id=${trade.id}`);
+    broadcastRoomState(io, code);
+  });
+
+  socket.on("game:respond-trade", (payload, ack) => {
+    const cb = typeof ack === "function" ? ack : () => {};
+    const code = playerSockets.get(socket.id);
+    if (!code) return cb({ ok: false, error: "Not in a room" });
+    const room = rooms.get(code);
+    if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+    const gs = room.gameState;
+    const trade = gs.pendingTrade;
+    if (!trade) return cb({ ok: false, error: "No pending trade" });
+    if (trade.id !== String(payload?.tradeId ?? "")) {
+      return cb({ ok: false, error: "Trade id mismatch" });
+    }
+    if (trade.targetId !== socket.id) {
+      return cb({ ok: false, error: "Not your trade to answer" });
+    }
+    const accept = !!payload?.accept;
+    const events = gs.lastMove?.events ?? [];
+    const proposer = gs.players.find((p) => p.socketId === trade.proposerId);
+    const target = gs.players.find((p) => p.socketId === trade.targetId);
+
+    if (!accept) {
+      gs.pendingTrade = null;
+      const ev = `Trade declined: ${proposer?.name ?? "?"} ↔ ${target?.name ?? "?"}`;
+      if (gs.lastMove) gs.lastMove.events = [...events, ev];
+      console.log(`[trade] declined code=${code} id=${trade.id}`);
+      cb({ ok: true });
+      broadcastRoomState(io, code);
+      return;
+    }
+
+    // Re-validate at execution time. State may have changed (mortgages,
+    // bankruptcies, other trades).
+    const v1 = validateTradeBundle(gs, trade.proposerId, trade.give);
+    if (!v1.ok) {
+      gs.pendingTrade = null;
+      cb({ ok: false, error: `Re-validation failed: ${v1.error}` });
+      broadcastRoomState(io, code);
+      return;
+    }
+    const v2 = validateTradeBundle(gs, trade.targetId, trade.want);
+    if (!v2.ok) {
+      gs.pendingTrade = null;
+      cb({ ok: false, error: `Re-validation failed: ${v2.error}` });
+      broadcastRoomState(io, code);
+      return;
+    }
+
+    const liveEvents: string[] = [];
+    executeTrade(gs, trade, liveEvents);
+    if (gs.lastMove) {
+      gs.lastMove.events = [...events, ...liveEvents];
+    }
+    gs.pendingTrade = null;
+    console.log(`[trade] accepted code=${code} id=${trade.id}`);
+    cb({ ok: true });
+    broadcastRoomState(io, code);
+  });
+
+  socket.on("game:cancel-trade", (_payload, ack) => {
+    const cb = typeof ack === "function" ? ack : () => {};
+    const code = playerSockets.get(socket.id);
+    if (!code) return cb({ ok: false, error: "Not in a room" });
+    const room = rooms.get(code);
+    if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+    const gs = room.gameState;
+    const trade = gs.pendingTrade;
+    if (!trade) return cb({ ok: false, error: "No pending trade" });
+    if (trade.proposerId !== socket.id) return cb({ ok: false, error: "Only proposer can cancel" });
+    gs.pendingTrade = null;
+    cb({ ok: true });
+    broadcastRoomState(io, code);
+  });
+
+  // -------- Phase 8: settle outstanding debt -----------------------------
+
+  socket.on("game:settle-payment", (_payload, ack) => {
+    const cb = typeof ack === "function" ? ack : () => {};
+    const code = playerSockets.get(socket.id);
+    if (!code) return cb({ ok: false, error: "Not in a room" });
+    const room = rooms.get(code);
+    if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+    const gs = room.gameState;
+    const pp = gs.pendingPayment;
+    if (!pp) return cb({ ok: false, error: "No outstanding debt" });
+    if (pp.debtorId !== socket.id) return cb({ ok: false, error: "Not your debt" });
+
+    const debtor = gs.players.find((p) => p.socketId === pp.debtorId);
+    if (!debtor) return cb({ ok: false, error: "Debtor missing" });
+    if (debtor.money < pp.amount) {
+      return cb({ ok: false, error: `Need $${pp.amount} (have $${debtor.money})` });
+    }
+
+    debtor.money -= pp.amount;
+    if (pp.creditor !== "bank") {
+      const cred = gs.players.find((p) => p.socketId === pp.creditor);
+      if (cred) cred.money += pp.amount;
+    }
+    const credName = pp.creditor === "bank"
+      ? "the bank"
+      : gs.players.find((p) => p.socketId === pp.creditor)?.name ?? "creditor";
+    if (gs.lastMove) {
+      gs.lastMove.events = [
+        ...gs.lastMove.events,
+        `${debtor.name} settled $${pp.amount} debt to ${credName}`,
+      ];
+    }
+    gs.pendingPayment = null;
+
+    finalizeTurn(gs);
+    cb({ ok: true });
+    broadcastRoomState(io, code);
+  });
+
+  socket.on("game:bankrupt", (_payload, ack) => {
+    const cb = typeof ack === "function" ? ack : () => {};
+    const code = playerSockets.get(socket.id);
+    if (!code) return cb({ ok: false, error: "Not in a room" });
+    const room = rooms.get(code);
+    if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+    const gs = room.gameState;
+    const pp = gs.pendingPayment;
+    if (!pp) return cb({ ok: false, error: "No outstanding debt" });
+    if (pp.debtorId !== socket.id) return cb({ ok: false, error: "Not your debt" });
+
+    const debtor = gs.players.find((p) => p.socketId === pp.debtorId);
+    if (!debtor) return cb({ ok: false, error: "Debtor missing" });
+
+    const events = gs.lastMove?.events ?? [];
+    const creditor = pp.creditor;
+    liquidateBankrupt(gs, debtor, creditor, events);
+    gs.pendingPayment = null;
+
+    if (gs.lastMove) gs.lastMove.events = events;
+
+    const ended = checkWinCondition(gs);
+    if (ended) {
+      const winner = gs.players.find((p) => p.socketId === gs.winnerId);
+      if (winner) {
+        events.push(`🏆 ${winner.name} WINS!`);
+        if (gs.lastMove) gs.lastMove.events = events;
+      }
+      io.to(code).emit("game:over", {
+        winnerId: gs.winnerId,
+        winnerName: winner?.name ?? null,
+      });
+    } else {
+      // Continue rotation with the next non-bankrupt player.
+      finalizeTurn(gs);
+    }
+
+    cb({ ok: true });
+    broadcastRoomState(io, code);
+  });
+
   // -------- DEBUG: force position (dev only) --------
   // Useful for exercising card-tile landings during browser smoke tests.
   // Disabled in production.
@@ -1334,6 +1937,105 @@ io.on("connection", (socket: Socket) => {
       cb({ ok: true });
       broadcastRoomState(io, code);
     });
+
+    // Phase 8 debug: directly set a player's cash (defaults to self).
+    // payload: { socketId?: string, money: number }
+    socket.on("debug:set-money", (payload, ack) => {
+      const cb = typeof ack === "function" ? ack : () => {};
+      const code = playerSockets.get(socket.id);
+      if (!code) return cb({ ok: false, error: "Not in a room" });
+      const room = rooms.get(code);
+      if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+      const gs = room.gameState;
+      const targetId = typeof payload?.socketId === "string" ? payload.socketId : socket.id;
+      const target = gs.players.find((p) => p.socketId === targetId);
+      if (!target) return cb({ ok: false, error: "Player not found" });
+      const m = Number(payload?.money);
+      if (!Number.isFinite(m) || m < 0) return cb({ ok: false, error: "Bad money" });
+      target.money = Math.floor(m);
+      cb({ ok: true });
+      broadcastRoomState(io, code);
+    });
+
+    // Phase 8 debug: grant ownership of a single property (or any buyable
+    // tile) to a player (defaults to self). payload: { tileIdx, socketId? }
+    socket.on("debug:grant-property", (payload, ack) => {
+      const cb = typeof ack === "function" ? ack : () => {};
+      const code = playerSockets.get(socket.id);
+      if (!code) return cb({ ok: false, error: "Not in a room" });
+      const room = rooms.get(code);
+      if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+      const gs = room.gameState;
+      const tileIdx = Number(payload?.tileIdx);
+      if (!Number.isInteger(tileIdx) || tileIdx < 0 || tileIdx >= NUM_TILES) {
+        return cb({ ok: false, error: "Bad tile" });
+      }
+      const tile = TILES[tileIdx];
+      if (!isBuyable(tile)) return cb({ ok: false, error: "Not a buyable tile" });
+      const targetId = typeof payload?.socketId === "string" ? payload.socketId : socket.id;
+      const target = gs.players.find((p) => p.socketId === targetId);
+      if (!target) return cb({ ok: false, error: "Player not found" });
+      gs.propertyOwnership[tileIdx] = targetId;
+      gs.building[tileIdx] = { houses: 0, mortgaged: false };
+      cb({ ok: true });
+      broadcastRoomState(io, code);
+    });
+
+    // Phase 8 debug: teleport active player to tileIdx and immediately
+    // resolveLanding. Mimics rolling exactly onto that tile.
+    socket.on("debug:force-land", (payload, ack) => {
+      const cb = typeof ack === "function" ? ack : () => {};
+      const code = playerSockets.get(socket.id);
+      if (!code) return cb({ ok: false, error: "Not in a room" });
+      const room = rooms.get(code);
+      if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+      const gs = room.gameState;
+      if (findActivePlayerSocketId(gs) !== socket.id) return cb({ ok: false, error: "Not your turn" });
+      const tile = Number(payload?.tile);
+      if (!Number.isInteger(tile) || tile < 0 || tile >= NUM_TILES) {
+        return cb({ ok: false, error: "Bad tile" });
+      }
+      const player = gs.players[gs.currentTurnIdx];
+      player.position = tile;
+      // Synthesize a lastMove so resolveLanding has events array to push to.
+      moveSeqCounter += 1;
+      gs.lastMove = {
+        seq: moveSeqCounter,
+        playerSocketId: player.socketId,
+        d1: 0, d2: 0, isDoubles: false,
+        path: [tile], teleportLast: true, passedGo: false,
+        events: [`${player.name} (debug) teleported to ${TILES[tile].name}`],
+      };
+      gs.lastRoll = [0, 0];
+      gs.turnPhase = "animating-move";
+      const turnDone = resolveLanding(gs);
+      if (turnDone) finalizeTurn(gs);
+      cb({ ok: true });
+      broadcastRoomState(io, code);
+    });
+
+    // Phase 8 debug: set houses on a property. payload: { tileIdx, houses }
+    // Doesn't enforce ownership/even-build; used to set up bankruptcy demos.
+    socket.on("debug:set-houses", (payload, ack) => {
+      const cb = typeof ack === "function" ? ack : () => {};
+      const code = playerSockets.get(socket.id);
+      if (!code) return cb({ ok: false, error: "Not in a room" });
+      const room = rooms.get(code);
+      if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+      const gs = room.gameState;
+      const tileIdx = Number(payload?.tileIdx);
+      const houses = Number(payload?.houses);
+      if (!Number.isInteger(tileIdx) || tileIdx < 0 || tileIdx >= NUM_TILES) {
+        return cb({ ok: false, error: "Bad tile" });
+      }
+      if (!Number.isInteger(houses) || houses < 0 || houses > 5) {
+        return cb({ ok: false, error: "Houses must be 0..5" });
+      }
+      const cur = gs.building[tileIdx] ?? { houses: 0, mortgaged: false };
+      gs.building[tileIdx] = { houses, mortgaged: cur.mortgaged };
+      cb({ ok: true });
+      broadcastRoomState(io, code);
+    });
   }
 
   socket.on("disconnect", (reason) => {
@@ -1344,11 +2046,11 @@ io.on("connection", (socket: Socket) => {
 
 if (require.main === module) {
   httpServer.listen(PORT, HOST, () => {
-    console.log(`[monopoly-server] phase 6 listening on http://${HOST}:${PORT}`);
+    console.log(`[monopoly-server] phase 8 listening on http://${HOST}:${PORT}`);
   });
 }
 
-// Exports for unit tests (cards.test.ts).
+// Exports for unit tests (cards.test.ts, trades.test.ts, bankruptcy.test.ts).
 export {
   initGameState,
   applyCurrentCardEffect,
@@ -1357,5 +2059,22 @@ export {
   discardCard,
   resolveLanding,
   finalizeTurn,
+  // Phase 8:
+  validateTradeBundle,
+  executeTrade,
+  bundleIsEmpty,
+  isValidTradeBundle,
+  tryDeductOrPend,
+  liquidateBankrupt,
+  checkWinCondition,
+  nextActivePlayerIdx,
+  activePlayerCount,
 };
-export type { GameState, GamePlayer, TurnPhase };
+export type {
+  GameState,
+  GamePlayer,
+  TurnPhase,
+  PendingTrade,
+  TradeBundle,
+  PendingPayment,
+};

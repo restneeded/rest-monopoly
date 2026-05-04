@@ -19,8 +19,12 @@ import { Landing } from "./Landing";
 import { Lobby } from "./Lobby";
 import { GameCanvas } from "./Scene";
 import { DICE_PHASE_MS } from "./DiceArena";
-import { BuyModal, CardModal, DicePanel, EventLog, PlayerStrip } from "./HUD";
-import type { Ack, GamePlayer, Room } from "./types";
+import {
+  BuyModal, CardModal, DicePanel, EventLog, PlayerStrip,
+  TradeButton, TradeModal, IncomingTradeModal, OutgoingTradeIndicator,
+  PendingPaymentModal, OtherSettlingIndicator, GameOverOverlay,
+} from "./HUD";
+import type { Ack, GamePlayer, Room, TradeBundle } from "./types";
 import { TILES } from "./board";
 import { TOKEN_COLORS } from "./types";
 
@@ -72,6 +76,8 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [rolling, setRolling] = useState(false);
+  // Phase 8: trade modal open/close (separate from incoming trade modal).
+  const [tradeModalOpen, setTradeModalOpen] = useState(false);
 
   // Pulse state per socketId — incrementing "key" forces a re-trigger.
   const [moneyPulses, setMoneyPulses] = useState<Record<string, { delta: number; key: number; label: string }>>({});
@@ -315,6 +321,44 @@ export default function App() {
     });
   };
 
+  // ---- Phase 8 handlers ----
+  const onProposeTrade = (targetPlayerId: string, give: TradeBundle, want: TradeBundle) => {
+    setError(null);
+    getSocket().emit(
+      "game:propose-trade",
+      { targetPlayerId, give, want },
+      (ack: Ack) => {
+        if (!ack?.ok) setError(ack?.error ?? "Could not propose trade");
+        else setTradeModalOpen(false);
+      },
+    );
+  };
+  const onRespondTrade = (tradeId: string, accept: boolean) => {
+    setError(null);
+    getSocket().emit("game:respond-trade", { tradeId, accept }, (ack: Ack) => {
+      if (!ack?.ok) setError(ack?.error ?? "Could not respond to trade");
+    });
+  };
+  const onCancelTrade = () => {
+    setError(null);
+    getSocket().emit("game:cancel-trade", {}, (ack: Ack) => {
+      if (!ack?.ok) setError(ack?.error ?? "Could not cancel trade");
+    });
+  };
+  const onSettlePayment = () => {
+    setError(null);
+    getSocket().emit("game:settle-payment", {}, (ack: Ack) => {
+      if (!ack?.ok) setError(ack?.error ?? "Could not settle");
+    });
+  };
+  const onDeclareBankruptcy = () => {
+    setError(null);
+    if (!window.confirm("Declare bankruptcy? All your assets will be transferred to your creditor and you're out of the game.")) return;
+    getSocket().emit("game:bankrupt", {}, (ack: Ack) => {
+      if (!ack?.ok) setError(ack?.error ?? "Could not declare bankruptcy");
+    });
+  };
+
   const onMoveComplete = (_seq: number) => {};
 
   const inGameLog = useMemo(() => room?.gameState?.lastMove?.events ?? [], [room?.gameState?.lastMove?.seq, room?.gameState?.lastMove?.events?.length]);
@@ -341,6 +385,17 @@ export default function App() {
   const isCardActive =
     showingCard &&
     gs.players[gs.currentTurnIdx]?.socketId === selfId;
+
+  // Phase 8: derived state.
+  const me = gs?.players.find((p) => p.socketId === selfId) ?? null;
+  const incomingTrade = gs?.pendingTrade && gs.pendingTrade.targetId === selfId ? gs.pendingTrade : null;
+  const outgoingTrade = gs?.pendingTrade && gs.pendingTrade.proposerId === selfId ? gs.pendingTrade : null;
+
+  // Auto-close trade compose modal if a new pendingTrade arrives that targets
+  // me (we shouldn't have both open at once — incoming wins).
+  useEffect(() => {
+    if (incomingTrade && tradeModalOpen) setTradeModalOpen(false);
+  }, [incomingTrade, tradeModalOpen]);
 
   return (
     <>
@@ -437,6 +492,88 @@ export default function App() {
               card={gs.lastCardDrawn}
               isActive={!!isCardActive}
               onAck={onCardAck}
+            />
+          )}
+
+          {/* ---- Phase 8: trade button (always visible while playing) ---- */}
+          {gs && gs.phase === "playing" && me && !me.bankrupt && (
+            <TradeButton
+              pendingTrade={gs.pendingTrade}
+              selfId={selfId}
+              enabled={!gs.pendingTrade || gs.pendingTrade.targetId === selfId}
+              onOpen={() => {
+                if (incomingTrade) {
+                  // Already-incoming trade: nothing to do — modal renders
+                  // independently. Click is a no-op (still feels OK because
+                  // the modal is already on top).
+                  return;
+                }
+                setTradeModalOpen(true);
+              }}
+            />
+          )}
+
+          {tradeModalOpen && gs && me && (
+            <TradeModal
+              selfId={selfId}
+              players={gs.players}
+              ownership={gs.propertyOwnership}
+              building={gs.building ?? {}}
+              myMoney={me.money}
+              myJailFree={me.jailFreeCards}
+              onSend={onProposeTrade}
+              onClose={() => setTradeModalOpen(false)}
+            />
+          )}
+
+          {incomingTrade && (
+            <IncomingTradeModal
+              trade={incomingTrade}
+              proposer={gs?.players.find((p) => p.socketId === incomingTrade.proposerId) ?? null}
+              target={gs?.players.find((p) => p.socketId === incomingTrade.targetId) ?? null}
+              onAccept={() => onRespondTrade(incomingTrade.id, true)}
+              onDecline={() => onRespondTrade(incomingTrade.id, false)}
+            />
+          )}
+
+          {outgoingTrade && (
+            <OutgoingTradeIndicator
+              trade={outgoingTrade}
+              target={gs?.players.find((p) => p.socketId === outgoingTrade.targetId) ?? null}
+              onCancel={onCancelTrade}
+            />
+          )}
+
+          {/* ---- Phase 8: pending payment ---- */}
+          {gs && gs.pendingPayment && gs.pendingPayment.debtorId === selfId && (
+            <PendingPaymentModal
+              amount={gs.pendingPayment.amount}
+              reason={gs.pendingPayment.reason}
+              creditorName={
+                gs.pendingPayment.creditor === "bank"
+                  ? "the bank"
+                  : gs.players.find((p) => p.socketId === gs.pendingPayment!.creditor)?.name ?? "creditor"
+              }
+              myMoney={me?.money ?? 0}
+              onSettle={onSettlePayment}
+              onBankrupt={onDeclareBankruptcy}
+            />
+          )}
+          {gs && gs.pendingPayment && gs.pendingPayment.debtorId !== selfId && (
+            <OtherSettlingIndicator
+              debtorName={gs.players.find((p) => p.socketId === gs.pendingPayment!.debtorId)?.name ?? "?"}
+              amount={gs.pendingPayment.amount}
+            />
+          )}
+
+          {/* ---- Phase 8: game over ---- */}
+          {gs && gs.phase === "finished" && (
+            <GameOverOverlay
+              winnerId={gs.winnerId}
+              players={gs.players}
+              ownership={gs.propertyOwnership}
+              building={gs.building ?? {}}
+              onBackToLobby={onLeave}
             />
           )}
 

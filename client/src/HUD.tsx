@@ -5,9 +5,19 @@
 //   - CardModal: auto-dismissing card draw display, themed for chance/CC.
 //   - PlayerStrip property panel shows jail-free card counts when held.
 //   - DicePanel "Use Jail-Free Card" buttons in the in-jail variant.
+//
+// Phase 8 additions:
+//   - TradeButton + TradeModal (compose / send a trade).
+//   - IncomingTradeModal (target accepts/declines).
+//   - PendingPaymentModal (forced; settle vs declare bankruptcy).
+//   - GameOverOverlay (winner celebration with confetti).
+//   - PlayerStrip greys out bankrupt players + shows BANKRUPT tag.
 
-import { useEffect, useState } from "react";
-import type { BuildingState, GamePlayer, GameState, LastCardDrawn, Player } from "./types";
+import { useEffect, useMemo, useState } from "react";
+import type {
+  BuildingState, GamePlayer, GameState, LastCardDrawn, Player,
+  PendingTrade, TradeBundle,
+} from "./types";
 import { TILES, COLOR_GROUP_HEX, RAILROAD_HEX, UTILITY_HEX, colorGroupTiles, type ColorGroup } from "./board";
 
 interface Pulse {
@@ -57,7 +67,7 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
         return (
           <div
             key={p.socketId}
-            className={`pcard ${isActive ? "pcard-active" : ""} ${p.disconnected ? "pcard-off" : ""} ${flashClass}`}
+            className={`pcard ${isActive ? "pcard-active" : ""} ${p.disconnected ? "pcard-off" : ""} ${p.bankrupt ? "pcard-bankrupt" : ""} ${flashClass}`}
             data-pulse-key={pulse?.key}
             style={{ borderTopColor: p.color }}
           >
@@ -75,6 +85,7 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
               {isSelf && <span className="tag">you</span>}
               {isHost && <span className="tag tag-host">host</span>}
               {p.disconnected && <span className="tag tag-off">offline</span>}
+              {p.bankrupt && <span className="tag tag-bankrupt">BANKRUPT</span>}
             </div>
             <div className="pcard-money">${p.money.toLocaleString()}</div>
             <div className="pcard-bot">
@@ -520,6 +531,486 @@ export function CardModal({ card, isActive, onAck, autoDismissMs = 2500 }: CardM
               </button>
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// Phase 8: Trade UI
+// ============================================================================
+
+interface TradeButtonProps {
+  pendingTrade: PendingTrade | null;
+  selfId: string;
+  onOpen: () => void;
+  enabled: boolean;
+}
+
+/** Always-visible Trade button. Badges if there's an incoming offer. */
+export function TradeButton({ pendingTrade, selfId, onOpen, enabled }: TradeButtonProps) {
+  const hasIncoming = pendingTrade != null && pendingTrade.targetId === selfId;
+  return (
+    <button
+      className={`trade-btn ${hasIncoming ? "trade-btn-incoming" : ""}`}
+      onClick={onOpen}
+      disabled={!enabled}
+      title="Propose a trade with another player"
+    >
+      🤝 Trade
+      {hasIncoming && <span className="trade-badge">!</span>}
+    </button>
+  );
+}
+
+interface TradeModalProps {
+  selfId: string;
+  players: GamePlayer[];
+  ownership: Record<number, string>;
+  building: Record<number, BuildingState>;
+  myMoney: number;
+  myJailFree: { chance: number; cc: number };
+  onSend: (targetId: string, give: TradeBundle, want: TradeBundle) => void;
+  onClose: () => void;
+}
+
+/** Modal for composing & sending a trade. Self-contained; emits onSend. */
+export function TradeModal(props: TradeModalProps) {
+  const { selfId, players, ownership, building, myMoney, myJailFree, onSend, onClose } = props;
+  const candidates = players.filter((p) => p.socketId !== selfId && !p.bankrupt && !p.disconnected);
+  const [targetId, setTargetId] = useState<string>(candidates[0]?.socketId ?? "");
+  const [giveMoney, setGiveMoney] = useState<number>(0);
+  const [wantMoney, setWantMoney] = useState<number>(0);
+  const [giveProps, setGiveProps] = useState<Set<number>>(new Set());
+  const [wantProps, setWantProps] = useState<Set<number>>(new Set());
+  const [giveJF, setGiveJF] = useState<{ chance: number; cc: number }>({ chance: 0, cc: 0 });
+  const [wantJF, setWantJF] = useState<{ chance: number; cc: number }>({ chance: 0, cc: 0 });
+
+  const target = players.find((p) => p.socketId === targetId) ?? null;
+
+  const myProps = useMemo(() => {
+    return Object.entries(ownership)
+      .filter(([, oid]) => oid === selfId)
+      .map(([k]) => Number(k))
+      .sort((a, b) => a - b);
+  }, [ownership, selfId]);
+
+  const targetSocketId = target?.socketId;
+  const targetProps = useMemo(() => {
+    if (!targetSocketId) return [];
+    return Object.entries(ownership)
+      .filter(([, oid]) => oid === targetSocketId)
+      .map(([k]) => Number(k))
+      .sort((a, b) => a - b);
+  }, [ownership, targetSocketId]);
+
+  // When target changes, drop their props from wantProps.
+  useEffect(() => {
+    setWantProps(new Set());
+  }, [targetId]);
+
+  function toggleProp(set: Set<number>, idx: number, setter: (s: Set<number>) => void) {
+    const next = new Set(set);
+    if (next.has(idx)) next.delete(idx);
+    else next.add(idx);
+    setter(next);
+  }
+
+  const giveBundle: TradeBundle = {
+    money: giveMoney,
+    properties: Array.from(giveProps).sort((a, b) => a - b),
+    jailFree: giveJF,
+  };
+  const wantBundle: TradeBundle = {
+    money: wantMoney,
+    properties: Array.from(wantProps).sort((a, b) => a - b),
+    jailFree: wantJF,
+  };
+
+  const isEmpty =
+    giveBundle.money === 0 && giveBundle.properties.length === 0 &&
+    giveBundle.jailFree.chance === 0 && giveBundle.jailFree.cc === 0 &&
+    wantBundle.money === 0 && wantBundle.properties.length === 0 &&
+    wantBundle.jailFree.chance === 0 && wantBundle.jailFree.cc === 0;
+
+  const giveMoneyOk = giveMoney <= myMoney;
+  const giveJFOk = giveJF.chance <= myJailFree.chance && giveJF.cc <= myJailFree.cc;
+  const wantMoneyOk = !target || wantMoney <= target.money;
+  const wantJFOk = !target || (wantJF.chance <= target.jailFreeCards.chance && wantJF.cc <= target.jailFreeCards.cc);
+  const valid = !!target && !isEmpty && giveMoneyOk && giveJFOk && wantMoneyOk && wantJFOk;
+
+  function tileLine(idx: number): string {
+    const t = TILES[idx];
+    const b = building[idx];
+    const mort = b?.mortgaged ? " (mortgaged)" : "";
+    const houseTag = b && b.houses > 0 ? " ⚠ buildings" : "";
+    return `${t.name}${mort}${houseTag}`;
+  }
+  function tileColor(idx: number): string {
+    const t = TILES[idx];
+    if (t.kind === "property" && t.group) return COLOR_GROUP_HEX[t.group];
+    if (t.kind === "railroad") return RAILROAD_HEX;
+    if (t.kind === "utility") return UTILITY_HEX;
+    return "#888";
+  }
+
+  return (
+    <div className="trade-modal-backdrop" onClick={onClose}>
+      <div className="trade-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="trade-modal-header">
+          <h2>Propose Trade</h2>
+          <button className="btn-icon" onClick={onClose}>✕</button>
+        </div>
+
+        <div className="trade-modal-target">
+          <label>Trade with:</label>
+          <select value={targetId} onChange={(e) => setTargetId(e.target.value)}>
+            {candidates.length === 0 && <option value="">No eligible players</option>}
+            {candidates.map((p) => (
+              <option key={p.socketId} value={p.socketId}>
+                {p.name} (${p.money.toLocaleString()})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="trade-modal-body">
+          <div className="trade-pane">
+            <div className="trade-pane-header">You give</div>
+            <div className="trade-pane-row">
+              <label>$</label>
+              <input
+                type="number"
+                min={0}
+                max={myMoney}
+                value={giveMoney}
+                onChange={(e) => setGiveMoney(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+              />
+              <span className={`trade-cap ${giveMoneyOk ? "" : "trade-cap-bad"}`}>cash: ${myMoney.toLocaleString()}</span>
+            </div>
+            <div className="trade-pane-row">
+              <label>Chance JF</label>
+              <input
+                type="number"
+                min={0}
+                max={myJailFree.chance}
+                value={giveJF.chance}
+                onChange={(e) => setGiveJF({ ...giveJF, chance: Math.max(0, Math.floor(Number(e.target.value) || 0)) })}
+              />
+              <label>CC JF</label>
+              <input
+                type="number"
+                min={0}
+                max={myJailFree.cc}
+                value={giveJF.cc}
+                onChange={(e) => setGiveJF({ ...giveJF, cc: Math.max(0, Math.floor(Number(e.target.value) || 0)) })}
+              />
+              <span className={`trade-cap ${giveJFOk ? "" : "trade-cap-bad"}`}>have: {myJailFree.chance}c/{myJailFree.cc}cc</span>
+            </div>
+            <div className="trade-pane-list">
+              {myProps.length === 0 && <div className="trade-empty">— no properties —</div>}
+              {myProps.map((idx) => {
+                const checked = giveProps.has(idx);
+                const b = building[idx];
+                const blocked = !!(b && b.houses > 0);
+                return (
+                  <label key={idx} className={`trade-prop ${checked ? "trade-prop-on" : ""} ${blocked ? "trade-prop-blocked" : ""}`} title={blocked ? "Sell buildings before trading" : ""}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={blocked}
+                      onChange={() => toggleProp(giveProps, idx, setGiveProps)}
+                    />
+                    <span className="trade-prop-dot" style={{ background: tileColor(idx) }} />
+                    <span>{tileLine(idx)}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="trade-divider">⇄</div>
+
+          <div className="trade-pane">
+            <div className="trade-pane-header">You get</div>
+            <div className="trade-pane-row">
+              <label>$</label>
+              <input
+                type="number"
+                min={0}
+                max={target?.money ?? 0}
+                value={wantMoney}
+                onChange={(e) => setWantMoney(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+              />
+              <span className={`trade-cap ${wantMoneyOk ? "" : "trade-cap-bad"}`}>cash: ${(target?.money ?? 0).toLocaleString()}</span>
+            </div>
+            <div className="trade-pane-row">
+              <label>Chance JF</label>
+              <input
+                type="number"
+                min={0}
+                max={target?.jailFreeCards.chance ?? 0}
+                value={wantJF.chance}
+                onChange={(e) => setWantJF({ ...wantJF, chance: Math.max(0, Math.floor(Number(e.target.value) || 0)) })}
+              />
+              <label>CC JF</label>
+              <input
+                type="number"
+                min={0}
+                max={target?.jailFreeCards.cc ?? 0}
+                value={wantJF.cc}
+                onChange={(e) => setWantJF({ ...wantJF, cc: Math.max(0, Math.floor(Number(e.target.value) || 0)) })}
+              />
+              <span className={`trade-cap ${wantJFOk ? "" : "trade-cap-bad"}`}>have: {target?.jailFreeCards.chance ?? 0}c/{target?.jailFreeCards.cc ?? 0}cc</span>
+            </div>
+            <div className="trade-pane-list">
+              {targetProps.length === 0 && <div className="trade-empty">— no properties —</div>}
+              {targetProps.map((idx) => {
+                const checked = wantProps.has(idx);
+                const b = building[idx];
+                const blocked = !!(b && b.houses > 0);
+                return (
+                  <label key={idx} className={`trade-prop ${checked ? "trade-prop-on" : ""} ${blocked ? "trade-prop-blocked" : ""}`} title={blocked ? "Sell buildings before trading" : ""}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={blocked}
+                      onChange={() => toggleProp(wantProps, idx, setWantProps)}
+                    />
+                    <span className="trade-prop-dot" style={{ background: tileColor(idx) }} />
+                    <span>{tileLine(idx)}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className="trade-modal-footer">
+          <button className="btn btn-secondary" onClick={onClose}>Cancel</button>
+          <button
+            className="btn btn-primary"
+            disabled={!valid}
+            onClick={() => target && onSend(target.socketId, giveBundle, wantBundle)}
+          >
+            Send Offer
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface IncomingTradeModalProps {
+  trade: PendingTrade;
+  proposer: GamePlayer | null;
+  target: GamePlayer | null;
+  onAccept: () => void;
+  onDecline: () => void;
+}
+
+/** Shown to the target when a trade arrives. */
+export function IncomingTradeModal({ trade, proposer, target: _target, onAccept, onDecline }: IncomingTradeModalProps) {
+  function describe(b: TradeBundle): string {
+    const parts: string[] = [];
+    if (b.money > 0) parts.push(`$${b.money}`);
+    for (const p of b.properties) parts.push(TILES[p]?.name ?? `Tile ${p}`);
+    if (b.jailFree.chance > 0) parts.push(`${b.jailFree.chance}× Chance JF`);
+    if (b.jailFree.cc > 0) parts.push(`${b.jailFree.cc}× CC JF`);
+    return parts.length ? parts.join(" · ") : "(nothing)";
+  }
+  return (
+    <div className="trade-modal-backdrop">
+      <div className="trade-incoming-modal" onClick={(e) => e.stopPropagation()}>
+        <h2>Trade Offer</h2>
+        <p className="trade-incoming-from">
+          From <span className="dot" style={{ background: proposer?.color ?? "#888" }} /> <strong>{proposer?.name ?? "?"}</strong>
+        </p>
+        <div className="trade-incoming-body">
+          <div className="trade-incoming-row">
+            <span className="trade-incoming-label">They give you:</span>
+            <span className="trade-incoming-val">{describe(trade.give)}</span>
+          </div>
+          <div className="trade-incoming-row">
+            <span className="trade-incoming-label">You give them:</span>
+            <span className="trade-incoming-val">{describe(trade.want)}</span>
+          </div>
+        </div>
+        <div className="trade-incoming-buttons">
+          <button className="btn btn-secondary" onClick={onDecline}>Decline</button>
+          <button className="btn btn-primary" onClick={onAccept}>Accept</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface OutgoingTradeIndicatorProps {
+  trade: PendingTrade;
+  target: GamePlayer | null;
+  onCancel: () => void;
+}
+
+/** Shown to the proposer while waiting for response. */
+export function OutgoingTradeIndicator({ trade: _trade, target, onCancel }: OutgoingTradeIndicatorProps) {
+  return (
+    <div className="trade-outgoing-indicator">
+      <span className="dot" style={{ background: target?.color ?? "#888" }} />
+      Waiting for {target?.name ?? "…"} to respond
+      <button className="btn btn-ghost" onClick={onCancel} style={{ marginLeft: 12 }}>Cancel</button>
+    </div>
+  );
+}
+
+// ============================================================================
+// Phase 8: Pending payment / bankruptcy modal
+// ============================================================================
+
+interface PendingPaymentModalProps {
+  amount: number;
+  reason: string;
+  creditorName: string;
+  myMoney: number;
+  onSettle: () => void;
+  onBankrupt: () => void;
+}
+
+export function PendingPaymentModal({ amount, reason, creditorName, myMoney, onSettle, onBankrupt }: PendingPaymentModalProps) {
+  const canSettle = myMoney >= amount;
+  return (
+    <div className="payment-modal-backdrop">
+      <div className="payment-modal">
+        <div className="payment-modal-header">⚠ You owe ${amount.toLocaleString()}</div>
+        <div className="payment-modal-body">
+          <div className="payment-modal-reason">{reason}</div>
+          <div className="payment-modal-creditor">to <strong>{creditorName}</strong></div>
+          <div className="payment-modal-cash">
+            Your cash: <strong className={canSettle ? "" : "cash-short"}>${myMoney.toLocaleString()}</strong>
+          </div>
+          {!canSettle && (
+            <div className="payment-modal-help">
+              Open your properties panel above to <strong>sell houses</strong> or <strong>mortgage</strong> properties to raise cash, or declare bankruptcy.
+            </div>
+          )}
+        </div>
+        <div className="payment-modal-buttons">
+          <button
+            className="btn btn-primary"
+            disabled={!canSettle}
+            onClick={onSettle}
+            title={canSettle ? `Pay $${amount}` : `Need $${amount - myMoney} more`}
+          >
+            Settle ${amount.toLocaleString()}
+          </button>
+          <button className="btn btn-danger" onClick={onBankrupt}>
+            Declare Bankruptcy
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface OtherSettlingIndicatorProps {
+  debtorName: string;
+  amount: number;
+}
+
+export function OtherSettlingIndicator({ debtorName, amount }: OtherSettlingIndicatorProps) {
+  return (
+    <div className="other-deciding">
+      <strong>{debtorName}</strong> is settling a <strong>${amount.toLocaleString()}</strong> debt…
+    </div>
+  );
+}
+
+// ============================================================================
+// Phase 8: Game-over overlay (winner celebration)
+// ============================================================================
+
+interface GameOverOverlayProps {
+  winnerId: string | null;
+  players: GamePlayer[];
+  ownership: Record<number, string>;
+  building: Record<number, BuildingState>;
+  onBackToLobby: () => void;
+}
+
+/** Compute net worth = cash + property values - mortgage cost. */
+function netWorth(p: GamePlayer, ownership: Record<number, string>, building: Record<number, BuildingState>): number {
+  if (p.bankrupt) return 0;
+  let net = p.money;
+  for (const [tileIdxStr, ownerId] of Object.entries(ownership)) {
+    if (ownerId !== p.socketId) continue;
+    const idx = Number(tileIdxStr);
+    const tile = TILES[idx];
+    const price = tile.price ?? 0;
+    const b = building[idx];
+    // Mortgaged: tile worth is half (mortgage value); else full price.
+    if (b?.mortgaged) {
+      net += Math.floor(price / 2);
+    } else {
+      net += price;
+    }
+    // Houses contribute their refund value (half cost).
+    if (b && b.houses > 0 && tile.kind === "property") {
+      const houseCost = tile.houseCost ?? 0;
+      net += Math.floor((b.houses * houseCost) / 2);
+    }
+  }
+  return net;
+}
+
+export function GameOverOverlay({ winnerId, players, ownership, building, onBackToLobby }: GameOverOverlayProps) {
+  const winner = players.find((p) => p.socketId === winnerId) ?? null;
+  const sorted = [...players].sort((a, b) => netWorth(b, ownership, building) - netWorth(a, ownership, building));
+
+  return (
+    <div className="gameover-backdrop">
+      {/* CSS confetti rain — purely decorative. */}
+      <div className="confetti-container" aria-hidden>
+        {Array.from({ length: 80 }).map((_, i) => (
+          <span
+            key={i}
+            className="confetti"
+            style={{
+              left: `${(i * 12.7) % 100}%`,
+              animationDelay: `${(i * 71) % 3000}ms`,
+              animationDuration: `${2400 + ((i * 137) % 1800)}ms`,
+              background: ["#e74c3c", "#3498db", "#2ecc71", "#f1c40f", "#e67e22", "#9b59b6", "#1abc9c", "#fd79a8"][i % 8],
+            }}
+          />
+        ))}
+      </div>
+      <div className="gameover-card">
+        <div className="gameover-band" style={{ background: winner?.color ?? "#888" }}>
+          {winner ? `🏆  ${winner.name.toUpperCase()} WINS!` : "GAME OVER"}
+        </div>
+        <div className="gameover-body">
+          <h3>Final scoreboard</h3>
+          <table className="scoreboard">
+            <thead>
+              <tr>
+                <th>#</th><th>Player</th><th>Net worth</th><th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sorted.map((p, i) => (
+                <tr key={p.socketId} className={p.socketId === winnerId ? "scoreboard-winner" : ""}>
+                  <td>{i + 1}</td>
+                  <td>
+                    <span className="dot" style={{ background: p.color }} /> {p.name}
+                  </td>
+                  <td>${netWorth(p, ownership, building).toLocaleString()}</td>
+                  <td>{p.bankrupt ? "BANKRUPT" : p.socketId === winnerId ? "WINNER" : "Survived"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <button className="btn btn-primary" style={{ marginTop: 22, width: "100%" }} onClick={onBackToLobby}>
+            Back to lobby
+          </button>
         </div>
       </div>
     </div>
