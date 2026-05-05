@@ -12,7 +12,10 @@
  * --------------------------------------------------------------- */
 .dice-roll-banner {
   position: fixed;
-  top: 22px;
+  /* Phase 30: top:220px clears the top-center player cards (which extend
+     to ~200px). Banner sits in the empty band between the cards and the
+     3D canvas, where it never blocks gameplay UI. */
+  top: 220px;
   left: 50%;
   transform: translate(-50%, -8px) scale(0.96);
   z-index: 60;
