@@ -5,7 +5,7 @@ import { HudTintBridge } from "./HudTintBridge";
 // pills + Layout-Reset into one draggable cluster. GameCodeCorner extracts the
 // room-code chip into its own draggable panel.
 // Phase 31: AmbientToggle removed from the cluster.
-import { HudControlsCluster, GameCodeCorner } from "./HudControls";
+import { HudControlsCluster, GameCodeCorner, FreeParkingPotPill } from "./HudControls";
 import { TokenChip } from "./PlayerIdentity";
 import { pieceName, isPieceId, PIECE_COLOR, PIECE_ORDER, type PieceId } from "./tokens";
 // Phase 30: post-settle dice readout — slim glass pill at top-center.
@@ -636,6 +636,7 @@ export default function App() {
           <HudTintBridge />
           <HudControlsCluster />
           <GameCodeCorner code={room.code} onLeave={onLeave} />
+          <FreeParkingPotPill pot={room.freeParkingPot ?? 0} />
 
           <PlayerStrip
             players={room.gameState.players}

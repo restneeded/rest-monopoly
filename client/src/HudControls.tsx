@@ -92,3 +92,36 @@ export function GameCodeCorner({ code, onLeave }: GameCodeCornerProps) {
     </div>
   );
 }
+
+/** Phase 41: Free Parking pot indicator. House rule — Income/Luxury Tax
+ *  payments accumulate here, the next player to land on Free Parking
+ *  collects the lot. Live-updates from Room.freeParkingPot.
+ *
+ *  Subdued when the pot is empty (zero glow); pops with a gold pulse
+ *  whenever the value increases. Draggable as its own panel under the
+ *  shared HUD layout namespace. */
+export function FreeParkingPotPill({ pot }: { pot: number }) {
+  const { panelRef, handleRef } =
+    useDraggablePanel<HTMLDivElement, HTMLDivElement>("freeParkingPot");
+  const empty = pot <= 0;
+  return (
+    <div
+      ref={panelRef as RefObject<HTMLDivElement>}
+      className={`free-parking-pot hud-panel-draggable${empty ? " is-empty" : ""}`}
+      title={empty ? "Free Parking pot is empty" : `Free Parking pot: $${pot}`}
+      aria-label={`Free Parking pot ${pot} dollars`}
+    >
+      <div
+        ref={handleRef as RefObject<HTMLDivElement>}
+        className="hud-drag-handle hud-drag-handle-inline"
+        title="Drag to move"
+        aria-hidden
+      >
+        <IconGrip size={12} />
+      </div>
+      <span className="free-parking-pot-icon" aria-hidden>P</span>
+      <span className="free-parking-pot-label">Free Parking</span>
+      <span className="mono free-parking-pot-amount" key={pot}>${pot}</span>
+    </div>
+  );
+}

@@ -17,6 +17,8 @@ import "./phase33.css";
 import "./phase34.css";
 // Phase 35: payment FX boost — bigger pill, screen flash, outbound "you paid" toast.
 import "./phase35.css";
+// Phase 41: Free Parking pot HUD pill.
+import "./phase41.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

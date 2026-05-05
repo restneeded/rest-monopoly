@@ -178,6 +178,9 @@ export interface Room {
   phase: Phase;
   createdAt: number;
   gameState: GameState | null;
+  /** Phase 41: Free Parking pot — accumulated tax payments. Optional in the
+   *  client type for back-compat with rooms minted on a pre-Phase-41 server. */
+  freeParkingPot?: number;
 }
 
 export const TOKEN_COLORS = [

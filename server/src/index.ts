@@ -208,8 +208,8 @@ interface PendingTrade {
 /** Phase 8: outstanding payment that the debtor can't cover from cash. */
 interface PendingPayment {
   amount: number;
-  /** Socket id of the receiving player, or "bank". */
-  creditor: string | "bank";
+  /** Socket id of the receiving player, "bank", or "free-parking" (Phase 41 pot). */
+  creditor: string | "bank" | "free-parking";
   /** Socket id of the debtor — turn is frozen until they settle/bankrupt. */
   debtorId: string;
   /** Brief context for HUD (e.g. "rent on Boardwalk"). */
@@ -326,6 +326,10 @@ interface Room {
   chatMessages: ChatMessage[];
   /** Phase 15: achievement keys already unlocked, per player socketId. */
   achievementsByPlayer: Record<string, string[]>;
+  /** Phase 41: Free Parking pot — accumulates Income/Luxury Tax payments,
+   *  awarded in full to the next player who lands on Free Parking. Resets
+   *  to 0 on collection and on lobby:start (new game). */
+  freeParkingPot: number;
 }
 
 // ---------- Phase 15 types -------------------------------------------------
@@ -383,7 +387,7 @@ const NAME_MAX = 16;
 const CODE_LEN = 6;
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
-const STARTING_MONEY = 2000;
+const STARTING_MONEY = 1500;
 const PASS_GO_AWARD = 200;
 const JAIL_FINE = 50;
 const JAIL_TILE = 10;
@@ -570,7 +574,7 @@ function forfeitDisconnected(io: SocketIOServer, room: Room, playerId: string): 
   if (gp && gs.pendingPayment && gs.pendingPayment.debtorId === gp.socketId) {
     const events = gs.lastMove?.events ?? [];
     events.push(`${gp.name} forfeited (rejoin window expired) — auto-bankrupting`);
-    liquidateBankrupt(gs, gp, gs.pendingPayment.creditor, events);
+    liquidateBankrupt(gs, gp, gs.pendingPayment.creditor, events, room);
     gs.pendingPayment = null;
     if (gs.lastMove) gs.lastMove.events = events;
   }
@@ -869,7 +873,7 @@ function tryDeductOrPend(
   gs: GameState,
   debtor: GamePlayer,
   amount: number,
-  creditor: string | "bank",
+  creditor: string | "bank" | "free-parking",
   reason: string,
   room?: Room,
   io?: SocketIOServer,
@@ -877,7 +881,15 @@ function tryDeductOrPend(
   if (amount <= 0) return true;
   if (debtor.money >= amount) {
     debtor.money -= amount;
-    if (creditor !== "bank") {
+    if (creditor === "free-parking") {
+      // Phase 41 house rule: tax payments accumulate in the room's Free
+      // Parking pot instead of vanishing to the bank. Earned/Spent stats
+      // still credit the debtor's spend column.
+      if (room) {
+        room.freeParkingPot += amount;
+        trackMoneyDelta(room, debtor.socketId, -amount);
+      }
+    } else if (creditor !== "bank") {
       const c = gs.players.find((p) => p.socketId === creditor);
       if (c) c.money += amount;
       // Phase 24: track money flow for both sides (Earned was missing for
@@ -921,8 +933,9 @@ function tryDeductOrPend(
 function liquidateBankrupt(
   gs: GameState,
   debtor: GamePlayer,
-  creditor: string | "bank",
+  creditor: string | "bank" | "free-parking",
   events: string[],
+  room?: Room,
 ): void {
   // 1. Demolish houses; collect refund.
   let refund = 0;
@@ -942,17 +955,25 @@ function liquidateBankrupt(
   // 2. Transfer cash + refund to creditor.
   let cashTransfer = debtor.money + refund;
   if (cashTransfer < 0) cashTransfer = 0;
-  if (creditor !== "bank") {
+  if (creditor === "free-parking") {
+    // Phase 41: bankrupt while owing tax — whatever the debtor can scrape
+    // together (cash + house-sale refunds) still flows into the pot.
+    if (room) room.freeParkingPot += cashTransfer;
+  } else if (creditor !== "bank") {
     const c = gs.players.find((p) => p.socketId === creditor);
     if (c) c.money += cashTransfer;
   }
   debtor.money = 0;
 
+  // Phase 41: "free-parking" behaves like "bank" for non-cash assets — the
+  // pot can't own properties or hold jail-free cards.
+  const nonPlayerCreditor = creditor === "bank" || creditor === "free-parking";
+
   // 3. Transfer property ownership.
   for (const [tileIdxStr, ownerId] of Object.entries(gs.propertyOwnership)) {
     if (ownerId !== debtor.socketId) continue;
     const idx = Number(tileIdxStr);
-    if (creditor === "bank") {
+    if (nonPlayerCreditor) {
       delete gs.propertyOwnership[idx];
       // Building state for an unowned tile is irrelevant; clear it.
       if (gs.building[idx]) delete gs.building[idx];
@@ -964,7 +985,7 @@ function liquidateBankrupt(
   // 4. Transfer jail-free cards.
   const jfChance = debtor.jailFreeCards.chance;
   const jfCC = debtor.jailFreeCards.cc;
-  if (creditor !== "bank") {
+  if (!nonPlayerCreditor) {
     const c = gs.players.find((p) => p.socketId === creditor);
     if (c) {
       c.jailFreeCards.chance += jfChance;
@@ -990,7 +1011,9 @@ function liquidateBankrupt(
   const creditorName =
     creditor === "bank"
       ? "the bank"
-      : gs.players.find((p) => p.socketId === creditor)?.name ?? "creditor";
+      : creditor === "free-parking"
+        ? "the Free Parking pot"
+        : gs.players.find((p) => p.socketId === creditor)?.name ?? "creditor";
   events.push(`${debtor.name} declared BANKRUPTCY → ${creditorName}`);
 }
 
@@ -1672,22 +1695,35 @@ function resolveLanding(gs: GameState, room?: Room, io?: SocketIOServer): boolea
     return true;
   }
 
-  // Tax tiles
+  // Tax tiles — Phase 41: route into Free Parking pot instead of the bank.
   if (tile.kind === "tax") {
     if (tileIdx === 4) {
-      if (tryDeductOrPend(gs, player, INCOME_TAX, "bank", "Income Tax", room, io)) {
-        events.push(`${player.name} paid $${INCOME_TAX} Income Tax`);
+      if (tryDeductOrPend(gs, player, INCOME_TAX, "free-parking", "Income Tax", room, io)) {
+        events.push(`${player.name} paid $${INCOME_TAX} Income Tax → Free Parking pot`);
         return true;
       }
       events.push(`${player.name} owes $${INCOME_TAX} Income Tax — needs to settle`);
       return false;
     } else if (tileIdx === 38) {
-      if (tryDeductOrPend(gs, player, LUXURY_TAX, "bank", "Luxury Tax", room, io)) {
-        events.push(`${player.name} paid $${LUXURY_TAX} Luxury Tax`);
+      if (tryDeductOrPend(gs, player, LUXURY_TAX, "free-parking", "Luxury Tax", room, io)) {
+        events.push(`${player.name} paid $${LUXURY_TAX} Luxury Tax → Free Parking pot`);
         return true;
       }
       events.push(`${player.name} owes $${LUXURY_TAX} Luxury Tax — needs to settle`);
       return false;
+    }
+    return true;
+  }
+
+  // Free Parking — Phase 41: collect the room's pot if any has accumulated.
+  if (tile.kind === "free-parking") {
+    if (room && room.freeParkingPot > 0) {
+      const jackpot = room.freeParkingPot;
+      room.freeParkingPot = 0;
+      player.money += jackpot;
+      trackMoneyDelta(room, player.socketId, jackpot);
+      notifyPaymentIn(io, player.socketId, jackpot, "Free Parking jackpot");
+      events.push(`${player.name} collected $${jackpot} from the Free Parking pot!`);
     }
     return true;
   }
@@ -1855,6 +1891,8 @@ io.on("connection", (socket: Socket) => {
       playerStats: { [socket.id]: emptyStats() },
       chatMessages: [],
       achievementsByPlayer: {},
+      // Phase 41: house-rule pot starts empty.
+      freeParkingPot: 0,
     };
     rooms.set(code, room);
     playerSockets.set(socket.id, code);
@@ -2072,6 +2110,8 @@ io.on("connection", (socket: Socket) => {
     for (const p of room.players) {
       if (!room.playerStats[p.socketId]) room.playerStats[p.socketId] = emptyStats();
     }
+    // Phase 41: fresh game = fresh pot (covers re-start of an existing room).
+    room.freeParkingPot = 0;
     console.log(`[room] started code=${code}`);
     cb({ ok: true });
     broadcastRoomState(io, code);
@@ -2560,7 +2600,10 @@ io.on("connection", (socket: Socket) => {
 
     debtor.money -= pp.amount;
     trackMoneyDelta(room, debtor.socketId, -pp.amount);
-    if (pp.creditor !== "bank") {
+    if (pp.creditor === "free-parking") {
+      // Phase 41: deferred tax debt — settle straight into the pot.
+      room.freeParkingPot += pp.amount;
+    } else if (pp.creditor !== "bank") {
       const cred = gs.players.find((p) => p.socketId === pp.creditor);
       if (cred) {
         cred.money += pp.amount;
@@ -2575,7 +2618,9 @@ io.on("connection", (socket: Socket) => {
     notifyPaymentOut(io, debtor.socketId, pp.amount, pp.reason);
     const credName = pp.creditor === "bank"
       ? "the bank"
-      : gs.players.find((p) => p.socketId === pp.creditor)?.name ?? "creditor";
+      : pp.creditor === "free-parking"
+        ? "the Free Parking pot"
+        : gs.players.find((p) => p.socketId === pp.creditor)?.name ?? "creditor";
     if (gs.lastMove) {
       gs.lastMove.events = [
         ...gs.lastMove.events,
@@ -2605,7 +2650,7 @@ io.on("connection", (socket: Socket) => {
 
     const events = gs.lastMove?.events ?? [];
     const creditor = pp.creditor;
-    liquidateBankrupt(gs, debtor, creditor, events);
+    liquidateBankrupt(gs, debtor, creditor, events, room);
     gs.pendingPayment = null;
 
     if (gs.lastMove) gs.lastMove.events = events;

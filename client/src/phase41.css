@@ -1,0 +1,103 @@
+/* ---------------------------------------------------------------------------
+ * Phase 41 — Free Parking pot HUD pill.
+ *
+ * Compact draggable pill that lives in the top-left strip alongside the
+ * game-code corner. Subdued when empty (dim text, no glow), gold-accented
+ * and lightly bouncy when there's money in the pot. The amount node uses
+ * `key={pot}` in JSX so React remounts it on every value change — that
+ * triggers the pop-in keyframe defined here, no JS animation loop needed.
+ *
+ * Glassmorphism + gold-accent tokens match the HUD shell from Phase 24/29.
+ * ------------------------------------------------------------------------- */
+
+.free-parking-pot {
+  position: fixed;
+  top: 60px;
+  left: 14px;
+  z-index: 92;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px 6px 8px;
+  border-radius: 999px;
+  background: rgba(10, 14, 22, 0.55);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  border: 1px solid rgba(212, 175, 55, 0.30);
+  box-shadow:
+    0 6px 20px rgba(0, 0, 0, 0.35),
+    0 0 0 1px rgba(255, 255, 255, 0.04) inset,
+    0 0 18px rgba(212, 175, 55, 0.18);
+  color: rgba(255, 255, 255, 0.92);
+  font-family: var(--font-ui, system-ui, sans-serif);
+  font-size: 13px;
+  user-select: none;
+  transition: border-color 200ms ease, box-shadow 200ms ease, opacity 200ms ease;
+}
+
+.free-parking-pot.is-empty {
+  border-color: rgba(255, 255, 255, 0.10);
+  box-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.28),
+    0 0 0 1px rgba(255, 255, 255, 0.03) inset;
+  opacity: 0.62;
+}
+
+.free-parking-pot .hud-drag-handle-inline {
+  color: rgba(212, 175, 55, 0.45);
+}
+.free-parking-pot:hover .hud-drag-handle-inline {
+  color: var(--accent-gold, #d4af37);
+}
+
+/* Boxed "P" mimics the Free Parking corner-tile sign. */
+.free-parking-pot-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: linear-gradient(180deg, #d4af37 0%, #b58e2c 100%);
+  color: #1a1410;
+  font-weight: 800;
+  font-size: 13px;
+  letter-spacing: 0;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.30) inset,
+    0 0 8px rgba(212, 175, 55, 0.35);
+}
+.free-parking-pot.is-empty .free-parking-pot-icon {
+  background: linear-gradient(180deg, #4a4540 0%, #2f2b27 100%);
+  color: rgba(255, 255, 255, 0.55);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.10) inset;
+}
+
+.free-parking-pot-label {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.free-parking-pot-amount {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--accent-gold-bright, #f0cf6a);
+  text-shadow: 0 0 10px rgba(212, 175, 55, 0.30);
+  min-width: 38px;
+  text-align: right;
+  /* Pop on value change — JSX uses key={pot} so this fires per update. */
+  animation: free-parking-pot-pop 360ms ease-out;
+}
+.free-parking-pot.is-empty .free-parking-pot-amount {
+  color: rgba(255, 255, 255, 0.45);
+  text-shadow: none;
+  animation: none;
+}
+
+@keyframes free-parking-pot-pop {
+  0%   { transform: scale(1.00); }
+  35%  { transform: scale(1.18); color: #ffe890; text-shadow: 0 0 16px rgba(212, 175, 55, 0.70); }
+  100% { transform: scale(1.00); }
+}

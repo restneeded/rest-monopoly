@@ -85,6 +85,7 @@ function mkRoom(): Room {
       { id: "c2", authorId: "sock-B", name: "Bob",   color: "#3498db", text: "wp", ts: 2 },
     ],
     achievementsByPlayer: { "sock-A": ["first-property"] },
+    freeParkingPot: 0,
   };
 }
 
