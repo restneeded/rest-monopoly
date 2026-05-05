@@ -86,6 +86,12 @@ export interface LastMove {
   teleportLast: boolean;
   passedGo: boolean;
   events: string[];
+  /**
+   * Phase 36: server-broadcast uint32 seed driving the deterministic dice
+   * trajectory. Same seed → same animation across all clients in the room.
+   * `null` for synthetic card-driven moves (no dice are rendered).
+   */
+  rollSeed: number | null;
 }
 
 export interface PendingPurchase {

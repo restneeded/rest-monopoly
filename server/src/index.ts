@@ -201,6 +201,12 @@ interface LastMove {
   passedGo: boolean;
   /** Human-readable game-log lines. */
   events: string[];
+  /**
+   * Phase 36: uint32 seed broadcast to all clients so the deterministic dice
+   * trajectory matches across every viewer. Set on dice-driven moves;
+   * `null` on synthetic card moves (no dice rendered).
+   */
+  rollSeed: number | null;
 }
 
 interface PendingPurchase {
@@ -923,6 +929,9 @@ function resolveRoll(gs: GameState): LastMove {
   const player = gs.players[gs.currentTurnIdx];
   const d1 = rollD6();
   const d2 = rollD6();
+  // Phase 36: uint32 seed broadcast to all clients so the deterministic
+  // dice trajectory matches across every viewer in the room.
+  const rollSeed = Math.floor(Math.random() * 0x100000000) >>> 0;
   const isDoubles = d1 === d2;
   const total = d1 + d2;
   const events: string[] = [];
@@ -947,7 +956,7 @@ function resolveRoll(gs: GameState): LastMove {
       }
       player.position = newPos;
       events.push(`${player.name} landed on ${TILES[newPos].name}`);
-      return makeMove(player, d1, d2, isDoubles, path, false, passedGo, events);
+      return makeMove(player, d1, d2, isDoubles, path, false, passedGo, events, rollSeed);
     }
 
     // Failed to roll doubles.
@@ -967,12 +976,12 @@ function resolveRoll(gs: GameState): LastMove {
       }
       player.position = newPos;
       events.push(`${player.name} landed on ${TILES[newPos].name}`);
-      return makeMove(player, d1, d2, isDoubles, path, false, passedGo, events);
+      return makeMove(player, d1, d2, isDoubles, path, false, passedGo, events, rollSeed);
     }
 
     // Still in jail, no movement. Empty path.
     events.push(`${player.name} stays in jail (${player.jailTurns}/${MAX_JAIL_TURNS} attempts)`);
-    return makeMove(player, d1, d2, isDoubles, [], false, false, events);
+    return makeMove(player, d1, d2, isDoubles, [], false, false, events, rollSeed);
   }
 
   // ---- Normal turn ----
@@ -987,7 +996,7 @@ function resolveRoll(gs: GameState): LastMove {
     player.inJail = true;
     player.doublesInARow = 0;
     events.push(`${player.name} rolled a 3rd consecutive doubles — straight to jail!`);
-    return makeMove(player, d1, d2, isDoubles, path, true, false, events);
+    return makeMove(player, d1, d2, isDoubles, path, true, false, events, rollSeed);
   }
 
   // Normal advance.
@@ -1007,7 +1016,7 @@ function resolveRoll(gs: GameState): LastMove {
     player.inJail = true;
     player.doublesInARow = 0;
     events.push(`${player.name} landed on Go To Jail`);
-    return makeMove(player, d1, d2, isDoubles, path, true, passedGo, events);
+    return makeMove(player, d1, d2, isDoubles, path, true, passedGo, events, rollSeed);
   }
 
   events.push(`${player.name} landed on ${TILES[newPos].name}`);
@@ -1019,7 +1028,7 @@ function resolveRoll(gs: GameState): LastMove {
     player.doublesInARow = 0;
   }
 
-  return makeMove(player, d1, d2, isDoubles, path, false, passedGo, events);
+  return makeMove(player, d1, d2, isDoubles, path, false, passedGo, events, rollSeed);
 }
 
 function makeMove(
@@ -1031,6 +1040,7 @@ function makeMove(
   teleportLast: boolean,
   passedGo: boolean,
   events: string[],
+  rollSeed: number,
 ): LastMove {
   moveSeqCounter += 1;
   return {
@@ -1043,6 +1053,7 @@ function makeMove(
     teleportLast,
     passedGo,
     events,
+    rollSeed,
   };
 }
 
@@ -1329,6 +1340,8 @@ function synthCardMove(
     teleportLast,
     passedGo,
     events,
+    // Phase 36: card-driven moves don't render dice.
+    rollSeed: null,
   };
 }
 
@@ -2471,6 +2484,8 @@ io.on("connection", (socket: Socket) => {
         d1: 0, d2: 0, isDoubles: false,
         path: [tile], teleportLast: true, passedGo: false,
         events: [`${player.name} (debug) teleported to ${TILES[tile].name}`],
+        // Phase 36: debug teleport doesn't render dice.
+        rollSeed: null,
       };
       gs.lastRoll = [0, 0];
       gs.turnPhase = "animating-move";
