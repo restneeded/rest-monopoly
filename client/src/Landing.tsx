@@ -1,91 +1,117 @@
-// Landing view: name input + color picker + create/join controls.
+// Landing view (Phase 32 revamp).
+//
+// The legacy colour-swatch row has been replaced with the same TokenPicker
+// used in the lobby, so a player chooses their piece *before* they touch a
+// room and that piece travels into create/join. The two surfaces share UX:
+// 3D preview stage at the top, grid of token cards below.
+//
+// `onCreate` / `onJoin` pass the chosen PieceId up to App.tsx; App.tsx then
+// derives the colour (PIECE_COLOR[piece]) and ships piece + colour to the
+// server, which keeps them in lockstep.
 
 import { useState } from "react";
-import { TOKEN_COLORS } from "./types";
+import type { PieceId } from "./tokens";
+import { PIECE_ORDER, pieceName } from "./tokens";
+import { TokenPicker } from "./TokenPicker";
 
 interface Props {
   initialName: string;
-  initialColor: string;
+  initialPiece: PieceId;
   busy: boolean;
   error: string | null;
-  onCreate: (name: string, color: string) => void;
-  onJoin: (code: string, name: string, color: string) => void;
+  onCreate: (name: string, piece: PieceId) => void;
+  onJoin: (code: string, name: string, piece: PieceId) => void;
 }
 
-export function Landing({ initialName, initialColor, busy, error, onCreate, onJoin }: Props) {
+export function Landing({
+  initialName,
+  initialPiece,
+  busy,
+  error,
+  onCreate,
+  onJoin,
+}: Props) {
   const [name, setName] = useState(initialName);
-  const [color, setColor] = useState(initialColor);
+  const [piece, setPiece] = useState<PieceId>(
+    PIECE_ORDER.includes(initialPiece) ? initialPiece : PIECE_ORDER[0],
+  );
   const [code, setCode] = useState("");
 
   const trimmedName = name.trim();
   const canSubmit = trimmedName.length > 0 && !busy;
 
   return (
-    <div className="card">
-      <h1 style={{ margin: "0 0 8px" }}>MONOPOLY</h1>
-      <p style={{ margin: "0 0 24px", color: "#b8c4d6", letterSpacing: "0.05em", textAlign: "center", fontSize: 13 }}>
-        Atlantic City &middot; Multiplayer 3D
-      </p>
+    <div className="landing-shell-v2">
+      <header className="landing-header-v2">
+        <span className="landing-eyebrow">Atlantic City · Multiplayer 3D</span>
+        <h1 className="landing-title cinzel">MONOPOLY</h1>
+        <p className="landing-subtitle">
+          Pick your token. Roll the dice. Build an empire.
+        </p>
+      </header>
 
-      <label className="lbl">Your name</label>
-      <input
-        className="input"
-        type="text"
-        maxLength={16}
-        placeholder="e.g. Alice"
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        disabled={busy}
-      />
-
-      <label className="lbl" style={{ marginTop: 16 }}>Token color</label>
-      <div className="swatches">
-        {TOKEN_COLORS.map((c) => (
-          <button
-            key={c}
-            className={`swatch ${color === c ? "swatch-on" : ""}`}
-            style={{ background: c }}
-            aria-label={`Pick ${c}`}
+      <div className="landing-grid-v2">
+        <section className="landing-card-v2 landing-col-form">
+          <label className="landing-field-label">Your name</label>
+          <input
+            className="input landing-input"
+            type="text"
+            maxLength={16}
+            placeholder="e.g. Alice"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
             disabled={busy}
-            onClick={() => setColor(c)}
+            autoFocus
           />
-        ))}
+
+          <button
+            className="btn btn-primary landing-cta"
+            disabled={!canSubmit}
+            onClick={() => onCreate(trimmedName, piece)}
+          >
+            Create new game
+            <span className="landing-cta-meta">Play as {pieceName(piece)}</span>
+          </button>
+
+          <div className="landing-divider"><span>or join</span></div>
+
+          <label className="landing-field-label">Room code</label>
+          <div className="landing-join-row">
+            <input
+              className="input mono landing-input landing-input-code"
+              type="text"
+              maxLength={8}
+              placeholder="ABC234"
+              value={code}
+              onChange={(e) => setCode(e.target.value.toUpperCase())}
+              disabled={busy}
+              style={{ textTransform: "uppercase" }}
+            />
+            <button
+              className="btn btn-secondary landing-join-btn"
+              disabled={!canSubmit || code.trim().length < 4}
+              onClick={() => onJoin(code.trim(), trimmedName, piece)}
+            >
+              Join
+            </button>
+          </div>
+
+          {error && <div className="error landing-error">{error}</div>}
+        </section>
+
+        <section className="landing-card-v2 landing-col-picker">
+          <div className="lobby-card-head">
+            <span className="lobby-card-eyebrow">Your token</span>
+            <span className="lobby-card-meta">{pieceName(piece)}</span>
+          </div>
+          <TokenPicker
+            myPiece={piece}
+            takenByOthers={[]}
+            busy={busy}
+            onPick={(p) => setPiece(p)}
+          />
+        </section>
       </div>
-
-      <div className="row" style={{ marginTop: 24 }}>
-        <button
-          className="btn btn-primary"
-          disabled={!canSubmit}
-          onClick={() => onCreate(trimmedName, color)}
-        >
-          Create new game
-        </button>
-      </div>
-
-      <div className="divider"><span>or</span></div>
-
-      <label className="lbl">Room code</label>
-      <div className="row">
-        <input
-          className="input mono"
-          type="text"
-          maxLength={8}
-          placeholder="ABC234"
-          value={code}
-          onChange={(e) => setCode(e.target.value.toUpperCase())}
-          disabled={busy}
-          style={{ flex: 1, textTransform: "uppercase" }}
-        />
-        <button
-          className="btn btn-secondary"
-          disabled={!canSubmit || code.trim().length < 4}
-          onClick={() => onJoin(code.trim(), trimmedName, color)}
-        >
-          Join
-        </button>
-      </div>
-
-      {error && <div className="error">{error}</div>}
     </div>
   );
 }

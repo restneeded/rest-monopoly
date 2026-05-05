@@ -1528,9 +1528,23 @@ io.on("connection", (socket: Socket) => {
   socket.on("lobby:create", (payload, ack) => {
     if (typeof ack !== "function") return;
     const name = sanitizeName(payload?.name);
-    const color = validColor(payload?.color);
+    // Phase 32: landing now sends a Piece. Colour is derived from
+    // PIECE_COLOR[piece]; the legacy `color`-only payload still works for
+    // backward compatibility.
+    const reqPiece = payload?.piece;
+    const reqColor = validColor(payload?.color);
+    let piece: PieceId;
+    let color: string;
+    if (isPieceId(reqPiece)) {
+      piece = reqPiece;
+      color = PIECE_COLOR[piece];
+    } else if (reqColor) {
+      color = reqColor;
+      piece = pickPieceForColor(color, []);
+    } else {
+      return ack({ ok: false, error: "Invalid token" });
+    }
     if (!name) return ack({ ok: false, error: "Invalid name" });
-    if (!color) return ack({ ok: false, error: "Invalid color" });
 
     if (playerSockets.has(socket.id)) {
       removePlayerFromRoom(io, socket.id);
@@ -1539,10 +1553,6 @@ io.on("connection", (socket: Socket) => {
     }
 
     const code = genCode();
-    // Phase 32: piece tracks colour 1:1 via PIECE_COLOR. Host picks a colour
-    // on Landing → server assigns the canonical piece. Both can be re-picked
-    // in the lobby via lobby:pick-piece, which keeps them in lockstep.
-    const piece: PieceId = pickPieceForColor(color, []);
     const room: Room = {
       code,
       players: [{ socketId: socket.id, name, color, piece, isHost: true }],
@@ -1567,17 +1577,27 @@ io.on("connection", (socket: Socket) => {
     if (typeof ack !== "function") return;
     const codeRaw = typeof payload?.code === "string" ? payload.code.toUpperCase().trim() : "";
     const name = sanitizeName(payload?.name);
-    const color = validColor(payload?.color);
+    // Phase 32: joiner now sends a preferred Piece. We try that piece first;
+    // if it's taken in the room we silently fall back to the next available
+    // piece (and its canonical colour) instead of erroring out — the player
+    // can re-pick from the lobby. This unblocks the "Color taken" paper cut.
+    const reqPiece = payload?.piece;
+    const reqColor = validColor(payload?.color);
+    let preferredColor: string;
+    if (isPieceId(reqPiece)) {
+      preferredColor = PIECE_COLOR[reqPiece];
+    } else if (reqColor) {
+      preferredColor = reqColor;
+    } else {
+      return ack({ ok: false, error: "Invalid token" });
+    }
     if (!name) return ack({ ok: false, error: "Invalid name" });
-    if (!color) return ack({ ok: false, error: "Invalid color" });
     if (!codeRaw) return ack({ ok: false, error: "Invalid code" });
 
     const room = rooms.get(codeRaw);
     if (!room) return ack({ ok: false, error: "Room not found" });
     if (room.phase !== "lobby") return ack({ ok: false, error: "Game already started" });
-    if (room.players.some((p) => p.color === color)) {
-      return ack({ ok: false, error: "Color taken" });
-    }
+    if (room.players.length >= 8) return ack({ ok: false, error: "Room full" });
 
     if (playerSockets.has(socket.id)) {
       removePlayerFromRoom(io, socket.id);
@@ -1586,8 +1606,14 @@ io.on("connection", (socket: Socket) => {
     }
 
     // Phase 32: assign the piece canonically tied to the joiner's colour
-    // (falls back to first-available if somehow already claimed).
-    const piece: PieceId = pickPieceForColor(color, room.players.map((p) => p.piece));
+    // (auto-falls back to the next available piece if the canonical one is
+    // already claimed). Colour is then derived from the assigned piece so
+    // the two stay in lockstep.
+    const piece: PieceId = pickPieceForColor(
+      preferredColor,
+      room.players.map((p) => p.piece),
+    );
+    const color = PIECE_COLOR[piece];
     room.players.push({ socketId: socket.id, name, color, piece, isHost: false });
     // Phase 15: ensure stats slot exists for newcomer.
     if (!room.playerStats[socket.id]) room.playerStats[socket.id] = emptyStats();

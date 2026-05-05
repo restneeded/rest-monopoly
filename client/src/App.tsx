@@ -7,7 +7,7 @@ import { HudTintBridge } from "./HudTintBridge";
 // Phase 31: AmbientToggle removed from the cluster.
 import { HudControlsCluster, GameCodeCorner } from "./HudControls";
 import { TokenChip } from "./PlayerIdentity";
-import { pieceName, type PieceId } from "./tokens";
+import { pieceName, isPieceId, PIECE_COLOR, PIECE_ORDER, type PieceId } from "./tokens";
 // Phase 30: post-settle dice readout — slim glass pill at top-center.
 import { DiceRollBanner } from "./DiceRollBanner";
 // Phase 13 root component. View states: landing -> lobby -> in-game.
@@ -37,7 +37,6 @@ import { isWinSimEnabled, getSimRoom } from "./winSim";
 import { useChat, useAchievements, type PlayerStats } from "./Phase15Panels";
 import type { Ack, GamePlayer, Room, TradeBundle } from "./types";
 import { TILES } from "./board";
-import { TOKEN_COLORS } from "./types";
 
 // Phase 27: lazy-load heavy 3D + celebration code.
 //   - GameCanvas pulls in three / @react-three/fiber / drei / rapier and the
@@ -57,7 +56,8 @@ const MoneyFlow = lazy(() => import("./MoneyFlow").then((m) => ({ default: m.Mon
 type View = "landing" | "lobby" | "in-game";
 
 const LS_NAME = "monopoly:name";
-const LS_COLOR = "monopoly:color";
+const LS_COLOR = "monopoly:color";   // legacy — read for migration only
+const LS_PIECE = "monopoly:piece";   // Phase 32 source of truth for landing pre-pick
 
 function loadInitialName(): string {
   try {
@@ -66,12 +66,20 @@ function loadInitialName(): string {
     return "";
   }
 }
-function loadInitialColor(): string {
+function loadInitialPiece(): PieceId {
   try {
-    const v = localStorage.getItem(LS_COLOR);
-    if (v && (TOKEN_COLORS as readonly string[]).includes(v)) return v;
+    const v = localStorage.getItem(LS_PIECE);
+    if (isPieceId(v)) return v;
+    // Phase 32 migration: legacy installs only stored colour; map it back to
+    // its canonical piece so returning players keep their identity.
+    const legacyColor = localStorage.getItem(LS_COLOR);
+    if (legacyColor) {
+      for (const p of PIECE_ORDER) {
+        if (PIECE_COLOR[p] === legacyColor) return p;
+      }
+    }
   } catch { /* ignore */ }
-  return TOKEN_COLORS[0];
+  return PIECE_ORDER[0];
 }
 
 function tileNameForIdx(i: number): string {
@@ -115,7 +123,7 @@ export default function App() {
   const [moneyPulses, setMoneyPulses] = useState<Record<string, { delta: number; key: number; label: string }>>({});
 
   const initialName = loadInitialName();
-  const initialColor = loadInitialColor();
+  const initialPiece = loadInitialPiece();
 
   const ackedSeqRef = useRef<number | null>(null);
   const ackedCardSeqRef = useRef<number | null>(null);
@@ -216,41 +224,57 @@ export default function App() {
     if (room?.gameState?.lastMove) setRolling(false);
   }, [room?.gameState?.lastMove?.seq]);
 
-  const persistIdentity = (name: string, color: string) => {
+  const persistIdentity = (name: string, piece: PieceId) => {
     try {
       localStorage.setItem(LS_NAME, name);
-      localStorage.setItem(LS_COLOR, color);
+      localStorage.setItem(LS_PIECE, piece);
+      localStorage.setItem(LS_COLOR, PIECE_COLOR[piece]);
     } catch { /* ignore */ }
   };
 
-  const onCreate = (name: string, color: string) => {
+  // Phase 32: landing screen now hands the chosen Piece (not a colour) to
+  // App.tsx. We derive `color = PIECE_COLOR[piece]` and ship both to the
+  // server. The server treats `piece` as the source of truth and falls back
+  // to the next available piece on collision (so the join never errors out
+  // just because someone else grabbed your colour first).
+  const onCreate = (name: string, piece: PieceId) => {
     setBusy(true);
     setError(null);
-    persistIdentity(name, color);
-    getSocket().emit("lobby:create", { name, color }, (ack: Ack<{ code: string; room: Room }>) => {
-      setBusy(false);
-      if (!ack?.ok) {
-        setError(ack?.error ?? "Failed to create room");
-        return;
-      }
-      setRoom(ack.room);
-      setView("lobby");
-    });
+    persistIdentity(name, piece);
+    const color = PIECE_COLOR[piece];
+    getSocket().emit(
+      "lobby:create",
+      { name, color, piece },
+      (ack: Ack<{ code: string; room: Room }>) => {
+        setBusy(false);
+        if (!ack?.ok) {
+          setError(ack?.error ?? "Failed to create room");
+          return;
+        }
+        setRoom(ack.room);
+        setView("lobby");
+      },
+    );
   };
 
-  const onJoin = (code: string, name: string, color: string) => {
+  const onJoin = (code: string, name: string, piece: PieceId) => {
     setBusy(true);
     setError(null);
-    persistIdentity(name, color);
-    getSocket().emit("lobby:join", { code: code.toUpperCase(), name, color }, (ack: Ack<{ room: Room }>) => {
-      setBusy(false);
-      if (!ack?.ok) {
-        setError(ack?.error ?? "Failed to join");
-        return;
-      }
-      setRoom(ack.room);
-      setView("lobby");
-    });
+    persistIdentity(name, piece);
+    const color = PIECE_COLOR[piece];
+    getSocket().emit(
+      "lobby:join",
+      { code: code.toUpperCase(), name, color, piece },
+      (ack: Ack<{ room: Room }>) => {
+        setBusy(false);
+        if (!ack?.ok) {
+          setError(ack?.error ?? "Failed to join");
+          return;
+        }
+        setRoom(ack.room);
+        setView("lobby");
+      },
+    );
   };
 
   // Phase 32: token picker — server pulls colour into lockstep with the
@@ -494,7 +518,7 @@ export default function App() {
         >
           <Landing
             initialName={initialName}
-            initialColor={initialColor}
+            initialPiece={initialPiece}
             busy={busy || !connected}
             error={error}
             onCreate={onCreate}
