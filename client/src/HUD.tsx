@@ -23,7 +23,7 @@
 //
 // Server protocol unchanged.
 
-import type { RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 import { useEffect, useMemo, useState } from "react";
 import type {
   BuildingState, GamePlayer, GameState, LastCardDrawn, Player,
@@ -42,6 +42,9 @@ import { HudPrefs, useHudPref } from "./HudPrefs";
 import { useDraggablePanel } from "./useDraggablePanel";
 import { TokenChip, PlayerIdentity } from "./PlayerIdentity";
 import { pieceName } from "./tokens";
+// Phase 34: canonical rent calc (mirror of server/src/rent.ts) — used to
+// show per-property income on the My Properties panel.
+import { computeRent } from "./rent";
 
 // ---------------------------------------------------------------------------
 // <Money /> — numerical money rendering with the IconCash glyph instead of $.
@@ -284,13 +287,15 @@ interface MyPropertiesPanelProps {
   myMoney: number;
   ownership: Record<number, string>;
   building: Record<number, BuildingState>;
+  /** Phase 34: last dice sum (for utility rent display). 0 when no roll yet. */
+  lastDiceSum: number;
   onBuildHouse: (tileIdx: number) => void;
   onSellHouse: (tileIdx: number) => void;
   onMortgage: (tileIdx: number) => void;
   onUnmortgage: (tileIdx: number) => void;
 }
 
-export function MyPropertiesPanel({ selfId, myMoney, ownership, building, onBuildHouse, onSellHouse, onMortgage, onUnmortgage }: MyPropertiesPanelProps) {
+export function MyPropertiesPanel({ selfId, myMoney, ownership, building, lastDiceSum, onBuildHouse, onSellHouse, onMortgage, onUnmortgage }: MyPropertiesPanelProps) {
   const [open, setOpenInternal] = useState<boolean>(HudPrefs.propsOpen.value);
   useEffect(() => HudPrefs.propsOpen.subscribe(setOpenInternal), []);
   const setOpen = (v: boolean | ((o: boolean) => boolean)) => {
@@ -336,8 +341,10 @@ export function MyPropertiesPanel({ selfId, myMoney, ownership, building, onBuil
             <PropertyControls
               owned={owned}
               myMoney={myMoney}
+              selfId={selfId}
               ownership={ownership}
               building={building}
+              lastDiceSum={lastDiceSum}
               onBuildHouse={onBuildHouse}
               onSellHouse={onSellHouse}
               onMortgage={onMortgage}
@@ -353,15 +360,19 @@ export function MyPropertiesPanel({ selfId, myMoney, ownership, building, onBuil
 interface PropertyControlsProps {
   owned: number[];
   myMoney: number;
+  /** Phase 34: needed for canonical rent computation. */
+  selfId: string;
   ownership: Record<number, string>;
   building: Record<number, BuildingState>;
+  /** Phase 34: utility rent depends on dice. 0 when no roll yet. */
+  lastDiceSum: number;
   onBuildHouse: (tileIdx: number) => void;
   onSellHouse: (tileIdx: number) => void;
   onMortgage: (tileIdx: number) => void;
   onUnmortgage: (tileIdx: number) => void;
 }
 
-function PropertyControls({ owned, myMoney, ownership, building, onBuildHouse, onSellHouse, onMortgage, onUnmortgage }: PropertyControlsProps) {
+function PropertyControls({ owned, myMoney, selfId, ownership, building, lastDiceSum, onBuildHouse, onSellHouse, onMortgage, onUnmortgage }: PropertyControlsProps) {
   const propsByGroup: Record<string, number[]> = {};
   const nonPropBuyables: number[] = [];
   for (const idx of owned) {
@@ -415,6 +426,8 @@ function PropertyControls({ owned, myMoney, ownership, building, onBuildHouse, o
     const unmortgageCost = Math.ceil(((t.price ?? 0) * 11) / 20);
     const canUnmortgage = b.mortgaged && myMoney >= unmortgageCost;
 
+    // Phase 34: per-property income at current state (canonical rent calc).
+    const rent = computeRent(idx, selfId, ownership, lastDiceSum, building);
     return (
       <div key={idx} className={`pcard-prop-row prop-row-buildings ${b.mortgaged ? "prop-row-mortgaged" : ""}`}>
         <div className="prop-row-top">
@@ -422,6 +435,9 @@ function PropertyControls({ owned, myMoney, ownership, building, onBuildHouse, o
           <span className="prop-name">{t.name}</span>
           <span className="prop-houses">
             {b.houses === 5 ? <IconHotel size={14} /> : (b.houses > 0 ? <IconHouseRow count={b.houses} size={12} /> : null)}
+          </span>
+          <span className="prop-income" title={b.mortgaged ? "Mortgaged — collects no rent" : "Rent at current state"}>
+            <Money value={rent} size={11} bare />
           </span>
         </div>
         {/* Phase 24 hierarchy: BUILD primary (gold), SELL secondary, MORTGAGE tertiary muted. */}
@@ -476,11 +492,27 @@ function PropertyControls({ owned, myMoney, ownership, building, onBuildHouse, o
     const mortgageVal = Math.floor((t.price ?? 0) / 2);
     const unmortgageCost = Math.ceil(((t.price ?? 0) * 11) / 20);
     const canUnmortgage = b.mortgaged && myMoney >= unmortgageCost;
+    // Phase 34: rent income at current state. Utilities scale with dice — pass
+    // sum=1 to canonical rent so we get the multiplier (4 or 10), then label
+    // the row accordingly so the player understands it's per-pip.
+    let incomeNode: ReactNode;
+    if (t.kind === "utility") {
+      const mult = computeRent(idx, selfId, ownership, 1, building);
+      incomeNode = b.mortgaged
+        ? <Money value={0} size={11} bare />
+        : <span className="prop-income-utility">{mult}× <span className="prop-income-utility-suffix">dice</span></span>;
+    } else {
+      const rent = computeRent(idx, selfId, ownership, lastDiceSum, building);
+      incomeNode = <Money value={rent} size={11} bare />;
+    }
     return (
       <div key={idx} className={`pcard-prop-row prop-row-buildings ${b.mortgaged ? "prop-row-mortgaged" : ""}`}>
         <div className="prop-row-top">
           <span className="prop-dot" style={{ background: dotColor }} />
           <span className="prop-name">{t.name}</span>
+          <span className="prop-income" title={b.mortgaged ? "Mortgaged — collects no rent" : (t.kind === "utility" ? "Utility rent multiplier (× dice roll)" : "Rent at current state")}>
+            {incomeNode}
+          </span>
         </div>
         <div className="prop-row-buttons prop-row-buttons-v2">
           {b.mortgaged ? (
@@ -508,6 +540,18 @@ function PropertyControls({ owned, myMoney, ownership, building, onBuildHouse, o
     );
   }
 
+  // Phase 34: total rent income at current state. Utilities are inherently
+  // dice-dependent so we exclude them from this sum (each utility row shows
+  // its own "4× / 10× dice" multiplier instead). Mortgaged tiles already
+  // return 0 from computeRent.
+  let incomeTotal = 0;
+  for (const idx of owned) {
+    const t = TILES[idx];
+    if (t.kind === "utility") continue;
+    incomeTotal += computeRent(idx, selfId, ownership, lastDiceSum, building);
+  }
+  const hasUtilities = owned.some((i) => TILES[i].kind === "utility");
+
   return (
     <div className="property-controls">
       {groups.map((g) => (
@@ -527,6 +571,13 @@ function PropertyControls({ owned, myMoney, ownership, building, onBuildHouse, o
           {nonPropBuyables.sort((a, b) => a - b).map((idx) => renderNonProperty(idx))}
         </div>
       )}
+      <div className="prop-income-total" title="Sum of rent each owned property would charge at current state. Utilities are dice-dependent and excluded.">
+        <span className="prop-income-total-label">Total rent income at current state</span>
+        <span className="prop-income-total-value">
+          <Money value={incomeTotal} size={12} bare />
+          {hasUtilities && <span className="prop-income-total-note"> + utilities</span>}
+        </span>
+      </div>
     </div>
   );
 }

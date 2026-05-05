@@ -400,6 +400,24 @@ function broadcastRoomState(io: SocketIOServer, code: string) {
   io.to(code).emit("lobby:state", { room });
 }
 
+/**
+ * Phase 34: emit a "you got paid" event to a single recipient socket. Used
+ * for rent received, GO bonus, Chance/Community Chest payouts, trade money
+ * coming in. The client renders a centered toast + plays the moneyChime SFX.
+ *
+ * No-op when amount <= 0 or io is missing (test contexts).
+ */
+function notifyPaymentIn(
+  io: SocketIOServer | undefined,
+  recipientSocketId: string,
+  amount: number,
+  reason: string,
+): void {
+  if (!io) return;
+  if (amount <= 0) return;
+  io.to(recipientSocketId).emit("payment:received", { amount, reason });
+}
+
 // ---------- Phase 15 helpers ----------------------------------------------
 
 function emptyStats(): PlayerStats {
@@ -596,6 +614,7 @@ function tryDeductOrPend(
   creditor: string | "bank",
   reason: string,
   room?: Room,
+  io?: SocketIOServer,
 ): boolean {
   if (amount <= 0) return true;
   if (debtor.money >= amount) {
@@ -609,6 +628,8 @@ function tryDeductOrPend(
         trackMoneyDelta(room, debtor.socketId, -amount);
         if (c) trackMoneyDelta(room, c.socketId, amount);
       }
+      // Phase 34: notify the recipient with a "you got paid" toast.
+      if (c) notifyPaymentIn(io, c.socketId, amount, reason);
     } else if (room) {
       trackMoneyDelta(room, debtor.socketId, -amount);
     }
@@ -811,6 +832,7 @@ function executeTrade(
   gs: GameState,
   trade: PendingTrade,
   events: string[],
+  io?: SocketIOServer,
 ): void {
   const proposer = gs.players.find((p) => p.socketId === trade.proposerId)!;
   const target = gs.players.find((p) => p.socketId === trade.targetId)!;
@@ -820,6 +842,11 @@ function executeTrade(
   target.money += trade.give.money;
   target.money -= trade.want.money;
   proposer.money += trade.want.money;
+
+  // Phase 34: notify each side that received cash. Properties/jail-free cards
+  // don't trigger a cash toast — only money in does.
+  if (trade.give.money > 0) notifyPaymentIn(io, target.socketId, trade.give.money, `trade with ${proposer.name}`);
+  if (trade.want.money > 0) notifyPaymentIn(io, proposer.socketId, trade.want.money, `trade with ${target.name}`);
 
   // Properties: proposer → target.
   for (const idx of trade.give.properties) {
@@ -1046,7 +1073,7 @@ function beginCardDraw(gs: GameState, deck: DeckId) {
  * false if waiting on something (animating-move for follow-up movement, or
  * awaiting-buy-decision after a card-driven landing on an unowned property).
  */
-function applyCurrentCardEffect(gs: GameState, room?: Room): boolean {
+function applyCurrentCardEffect(gs: GameState, room?: Room, io?: SocketIOServer): boolean {
   const drawn = gs.lastCardDrawn;
   if (!drawn) return true; // safety
   const card = getDeck(drawn.deck)[drawn.cardId];
@@ -1060,7 +1087,7 @@ function applyCurrentCardEffect(gs: GameState, room?: Room): boolean {
 
   switch (effect.kind) {
     case "pay-bank": {
-      if (tryDeductOrPend(gs, player, effect.amount, "bank", `card: pay $${effect.amount}`, room)) {
+      if (tryDeductOrPend(gs, player, effect.amount, "bank", `card: pay $${effect.amount}`, room, io)) {
         events.push(`${player.name} paid $${effect.amount} to the bank`);
       } else {
         events.push(`${player.name} owes $${effect.amount} to the bank — needs to settle`);
@@ -1073,6 +1100,8 @@ function applyCurrentCardEffect(gs: GameState, room?: Room): boolean {
       player.money += effect.amount;
       if (room) trackMoneyDelta(room, player.socketId, effect.amount);
       events.push(`${player.name} received $${effect.amount} from the bank`);
+      // Phase 34: card payout in.
+      notifyPaymentIn(io, player.socketId, effect.amount, "card payout");
       break;
     }
     case "pay-each": {
@@ -1086,6 +1115,8 @@ function applyCurrentCardEffect(gs: GameState, room?: Room): boolean {
         if (other.disconnected || other.bankrupt) continue;
         other.money += effect.amount;
         if (room) trackMoneyDelta(room, other.socketId, effect.amount);
+        // Phase 34: each opponent receives money — toast each one.
+        notifyPaymentIn(io, other.socketId, effect.amount, `card from ${player.name}`);
         total += effect.amount;
       }
       player.money -= total;
@@ -1119,6 +1150,8 @@ function applyCurrentCardEffect(gs: GameState, room?: Room): boolean {
       player.money += total;
       if (room && total > 0) trackMoneyDelta(room, player.socketId, total);
       events.push(`${player.name} collected $${effect.amount} from each player ($${total} total)`);
+      // Phase 34: card payout in (collected from all opponents).
+      notifyPaymentIn(io, player.socketId, total, "card collection");
       break;
     }
     case "repairs": {
@@ -1135,7 +1168,7 @@ function applyCurrentCardEffect(gs: GameState, room?: Room): boolean {
       }
       const owed = houses * effect.perHouse + hotels * effect.perHotel;
       if (owed > 0) {
-        if (tryDeductOrPend(gs, player, owed, "bank", `card: repairs ($${owed})`, room)) {
+        if (tryDeductOrPend(gs, player, owed, "bank", `card: repairs ($${owed})`, room, io)) {
           events.push(`${player.name} paid $${owed} for repairs (${houses} houses, ${hotels} hotels)`);
         } else {
           events.push(`${player.name} owes $${owed} repairs — needs to settle`);
@@ -1179,6 +1212,8 @@ function applyCurrentCardEffect(gs: GameState, room?: Room): boolean {
       if (passedGo) {
         player.money += PASS_GO_AWARD;
         events.push(`${player.name} passed GO, collected $${PASS_GO_AWARD}`);
+        // Phase 34: GO bonus during a card-driven advance.
+        notifyPaymentIn(io, player.socketId, PASS_GO_AWARD, "passing GO");
       }
       player.position = target;
       const path = forwardPath(oldPos, target);
@@ -1213,6 +1248,8 @@ function applyCurrentCardEffect(gs: GameState, room?: Room): boolean {
       if (passedGo) {
         player.money += PASS_GO_AWARD;
         events.push(`${player.name} passed GO, collected $${PASS_GO_AWARD}`);
+        // Phase 34: GO bonus during a card-driven advance.
+        notifyPaymentIn(io, player.socketId, PASS_GO_AWARD, "passing GO");
       }
       player.position = target;
       const path = forwardPath(oldPos, target);
@@ -1281,7 +1318,7 @@ function willPassGo(oldPos: number, newPos: number): boolean {
  *   - turnPhase==='awaiting-buy-decision' (game:buy / game:skip-buy), or
  *   - turnPhase==='showing-card' (game:card-acked).
  */
-function resolveLanding(gs: GameState, room?: Room): boolean {
+function resolveLanding(gs: GameState, room?: Room, io?: SocketIOServer): boolean {
   const player = gs.players[gs.currentTurnIdx];
   const tileIdx = player.position;
   const tile = TILES[tileIdx];
@@ -1342,7 +1379,7 @@ function resolveLanding(gs: GameState, room?: Room): boolean {
     if (ownerP && rent > 0) {
       const tag = ovr ? " (card)" : "";
       const reason = `rent on ${tile.name}${tag}`;
-      if (tryDeductOrPend(gs, player, rent, ownerP.socketId, reason, room)) {
+      if (tryDeductOrPend(gs, player, rent, ownerP.socketId, reason, room, io)) {
         events.push(`${player.name} paid $${rent} rent to ${ownerP.name}${tag}`);
         return true;
       }
@@ -1355,14 +1392,14 @@ function resolveLanding(gs: GameState, room?: Room): boolean {
   // Tax tiles
   if (tile.kind === "tax") {
     if (tileIdx === 4) {
-      if (tryDeductOrPend(gs, player, INCOME_TAX, "bank", "Income Tax", room)) {
+      if (tryDeductOrPend(gs, player, INCOME_TAX, "bank", "Income Tax", room, io)) {
         events.push(`${player.name} paid $${INCOME_TAX} Income Tax`);
         return true;
       }
       events.push(`${player.name} owes $${INCOME_TAX} Income Tax — needs to settle`);
       return false;
     } else if (tileIdx === 38) {
-      if (tryDeductOrPend(gs, player, LUXURY_TAX, "bank", "Luxury Tax", room)) {
+      if (tryDeductOrPend(gs, player, LUXURY_TAX, "bank", "Luxury Tax", room, io)) {
         events.push(`${player.name} paid $${LUXURY_TAX} Luxury Tax`);
         return true;
       }
@@ -1752,6 +1789,9 @@ io.on("connection", (socket: Socket) => {
     if (move.passedGo) {
       stats.timesPassedGo += 1;
       stats.moneyEarned += PASS_GO_AWARD;
+      // Phase 34: GO bonus on a normal roll (or jail-doubles escape, or
+      // 3rd-fail jail exit) — recipient gets a "you got paid" toast.
+      notifyPaymentIn(io, player.socketId, PASS_GO_AWARD, "passing GO");
     }
     if (player.inJail && !beforeJail) {
       stats.timesInJail += 1;
@@ -1783,7 +1823,7 @@ io.on("connection", (socket: Socket) => {
     if (activeId !== socket.id) return cb({ ok: false, error: "Not your turn" });
     if (gs.turnPhase !== "animating-move") return cb({ ok: false, error: "Not awaiting end-turn" });
 
-    const turnDone = resolveLanding(gs, room);
+    const turnDone = resolveLanding(gs, room, io);
     if (turnDone) {
       finalizeTurn(gs);
     }
@@ -1812,7 +1852,7 @@ io.on("connection", (socket: Socket) => {
       return cb({ ok: false, error: "Nothing to ack" });
     }
 
-    const turnDone = applyCurrentCardEffect(gs, room);
+    const turnDone = applyCurrentCardEffect(gs, room, io);
     if (turnDone) {
       finalizeTurn(gs);
     }
@@ -2159,7 +2199,7 @@ io.on("connection", (socket: Socket) => {
     }
 
     const liveEvents: string[] = [];
-    executeTrade(gs, trade, liveEvents);
+    executeTrade(gs, trade, liveEvents, io);
     if (gs.lastMove) {
       gs.lastMove.events = [...events, ...liveEvents];
     }
@@ -2211,6 +2251,8 @@ io.on("connection", (socket: Socket) => {
         cred.money += pp.amount;
         // Phase 24: rent receipts now flow into the stats panel's Earned.
         trackMoneyDelta(room, cred.socketId, pp.amount);
+        // Phase 34: notify recipient that the deferred debt was just settled.
+        notifyPaymentIn(io, cred.socketId, pp.amount, pp.reason);
       }
     }
     const credName = pp.creditor === "bank"

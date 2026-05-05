@@ -13,6 +13,8 @@ import "./phase30.css";
 import "./phase32.css";
 // Phase 33: settle-debts modal must not block sell/mortgage/trade.
 import "./phase33.css";
+// Phase 34: per-property income on My Properties + payment-received toast.
+import "./phase34.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

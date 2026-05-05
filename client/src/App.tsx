@@ -35,6 +35,8 @@ import {
 } from "./HUD";
 import { isWinSimEnabled, getSimRoom } from "./winSim";
 import { useChat, useAchievements, type PlayerStats } from "./Phase15Panels";
+// Phase 34: payment-received toasts (rent, GO, card payouts, trade in).
+import { usePaymentToasts, PaymentReceivedToasts } from "./PaymentToasts";
 import type { Ack, GamePlayer, Room, TradeBundle } from "./types";
 import { TILES } from "./board";
 
@@ -49,7 +51,8 @@ import { TILES } from "./board";
 const GameCanvas = lazy(() => import("./Scene").then((m) => ({ default: m.GameCanvas })));
 const WinCelebration = lazy(() => import("./WinCelebration").then((m) => ({ default: m.WinCelebration })));
 const ChatPanel = lazy(() => import("./Phase15Panels").then((m) => ({ default: m.ChatPanel })));
-const StatsPanel = lazy(() => import("./Phase15Panels").then((m) => ({ default: m.StatsPanel })));
+// Phase 34: StatsPanel removed from HUD entirely (toggle + rail). The
+// PlayerStats data still flows to WinCelebration's scoreboard reveal.
 const AchievementToasts = lazy(() => import("./Phase15Panels").then((m) => ({ default: m.AchievementToasts })));
 const MoneyFlow = lazy(() => import("./MoneyFlow").then((m) => ({ default: m.MoneyFlow })));
 
@@ -456,6 +459,10 @@ export default function App() {
   const socket = inGame ? getSocket() : null;
   const { messages: chatMessages, send: sendChat } = useChat(socket, inGame);
   const { unlocks: achievementUnlocks, dismiss: dismissAchievement } = useAchievements(socket, inGame);
+  // Phase 34: subscribe to per-recipient payment events from the server.
+  // Hook is statically imported (always-loaded) so the listener attaches the
+  // moment we enter a game; the toast renderer below is colocated.
+  const { toasts: paymentToasts } = usePaymentToasts(socket, inGame);
   // Server attaches `playerStats` to the room object (not part of GameState
   // serialization for unit tests — Phase 15 addition).
   const playerStats: Record<string, PlayerStats> =
@@ -566,6 +573,7 @@ export default function App() {
               myMoney={me.money}
               ownership={room.gameState.propertyOwnership}
               building={room.gameState.building ?? {}}
+              lastDiceSum={(room.gameState.lastRoll?.[0] ?? 0) + (room.gameState.lastRoll?.[1] ?? 0)}
               onBuildHouse={onBuildHouse}
               onSellHouse={onSellHouse}
               onMortgage={onMortgage}
@@ -702,24 +710,24 @@ export default function App() {
             </Suspense>
           )}
 
-          {/* Phase 15 / 27: chat + stats + toasts share one Suspense boundary so
-              they all stream in together once the in-game chunk loads. */}
+          {/* Phase 15 / 27: chat + toasts share one Suspense boundary so
+              they stream in together once the in-game chunk loads.
+              Phase 34: StatsPanel removed from HUD. */}
           <Suspense fallback={null}>
             <ChatPanel
               messages={chatMessages}
               onSend={sendChat}
               selfName={me?.name ?? ""}
             />
-            <StatsPanel
-              players={room.gameState.players}
-              stats={playerStats}
-              ownership={room.gameState.propertyOwnership}
-            />
             <AchievementToasts
               unlocks={achievementUnlocks}
               onDismiss={dismissAchievement}
             />
           </Suspense>
+          {/* Phase 34: payment-received toasts — not lazy. The component is
+              tiny and the listener that feeds it must attach immediately
+              after entering a game (no initial Suspense fallback). */}
+          <PaymentReceivedToasts toasts={paymentToasts} />
 
           {error && (
             <div className="game-error">{error}</div>

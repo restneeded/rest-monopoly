@@ -1,0 +1,141 @@
+/* ---------------------------------------------------------------------------
+ * Phase 34 — UI/UX polish.
+ *
+ * 1. Stats button/rail removed entirely from the HUD (see App.tsx). No CSS
+ *    needed for that — the rail's container is no longer rendered. The
+ *    pre-existing .stats-rail rules in phase24/29 are now harmless dead
+ *    selectors; left in place to avoid touching adjacent CSS.
+ *
+ * 2. Per-property income on the My Properties rail. A small gold rent badge
+ *    pinned to the right of each row + a "Total rent income at current state"
+ *    footer summing all property/railroad rents (utilities are dice-dependent
+ *    and shown per-row as their multiplier instead).
+ *
+ * 3. "You got paid" toast. A center-anchored gold glassmorphism pill that
+ *    fades in over the board, holds, then drifts upward and out. Driven by
+ *    the new server payment:received socket event; client-side audio cue
+ *    reuses the Phase 16 moneyChime SFX.
+ * ------------------------------------------------------------------------- */
+
+/* --- (2) Per-property income display --------------------------------------- */
+.prop-income {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: rgba(212, 175, 55, 0.10);
+  border: 1px solid rgba(212, 175, 55, 0.22);
+  color: var(--accent-gold-bright, #f4d76a);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+.prop-row-mortgaged .prop-income {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.10);
+  color: rgba(255, 255, 255, 0.45);
+}
+.prop-income-utility {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  font-weight: 600;
+}
+.prop-income-utility-suffix {
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.55);
+  font-weight: 500;
+}
+.prop-income-total {
+  margin-top: 8px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: linear-gradient(180deg, rgba(212, 175, 55, 0.13) 0%, rgba(212, 175, 55, 0.06) 100%);
+  border: 1px solid rgba(212, 175, 55, 0.28);
+  border-radius: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.prop-income-total-label {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.78);
+}
+.prop-income-total-value {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--accent-gold-bright, #f4d76a);
+  font-weight: 600;
+}
+.prop-income-total-note {
+  font-size: 9px;
+  letter-spacing: 0.05em;
+  color: rgba(255, 255, 255, 0.48);
+  font-weight: 500;
+  text-transform: lowercase;
+}
+
+/* --- (3) Payment-received toast ------------------------------------------- */
+.payin-toast-stack {
+  position: fixed;
+  /* Anchored below the top player-strip (which sits ~y=27..215 in default
+   * layout) and above the dice-roll banner. 38% of viewport keeps the toast
+   * unmistakably in the player's eyeline without colliding with HUD cards. */
+  top: 38%;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 92;          /* above player dock (~90), below modals (95+) */
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+}
+.payin-toast {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 22px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(20, 28, 56, 0.92) 0%, rgba(12, 18, 40, 0.95) 100%);
+  border: 1px solid rgba(212, 175, 55, 0.55);
+  box-shadow:
+    0 0 0 1px rgba(212, 175, 55, 0.10) inset,
+    0 18px 60px rgba(0, 0, 0, 0.55),
+    0 0 36px rgba(212, 175, 55, 0.32);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  color: #fff;
+  font-size: 18px;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  animation: payin-toast-anim 2400ms cubic-bezier(0.22, 0.65, 0.32, 1.0) forwards;
+  will-change: transform, opacity;
+}
+.payin-toast-amount {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--accent-gold-bright, #f4d76a);
+  text-shadow: 0 0 10px rgba(212, 175, 55, 0.55);
+  font-variant-numeric: tabular-nums;
+}
+.payin-toast-reason {
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.85);
+  text-transform: capitalize;
+}
+@keyframes payin-toast-anim {
+  0%   { opacity: 0; transform: translateY(14px) scale(0.92); }
+  12%  { opacity: 1; transform: translateY(0)    scale(1.00); }
+  78%  { opacity: 1; transform: translateY(-2px) scale(1.00); }
+  100% { opacity: 0; transform: translateY(-26px) scale(0.96); }
+}
