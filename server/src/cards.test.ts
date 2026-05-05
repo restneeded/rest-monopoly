@@ -225,17 +225,17 @@ console.log("\n== deck reshuffle when exhausted ==");
 {
   const gs = initGameState(mkPlayers(2));
   // Drain the chance deck by drawing all 16 cards (and discarding them all).
-  for (let i = 0; i < 16; i++) {
+  for (let i = 0; i < 24; i++) {
     const { cardId } = drawCard(gs, "chance");
     discardCard(gs, "chance", cardId);
   }
-  assertEq("deck order empty after 16 draws", gs.chanceDeckOrder.length, 0);
-  assertEq("discard has 16", gs.chanceDiscardOrder.length, 16);
+  assertEq("deck order empty after 24 draws", gs.chanceDeckOrder.length, 0);
+  assertEq("discard has 24", gs.chanceDiscardOrder.length, 24);
   // Next drawCard should reshuffle (move discard back into deck).
   const { cardId } = drawCard(gs, "chance");
   assertTrue("got a valid card after reshuffle", typeof cardId === "number" && cardId >= 0 && cardId < 16);
   assertEq("discard now empty", gs.chanceDiscardOrder.length, 0);
-  assertEq("deck has 15 after one re-draw", gs.chanceDeckOrder.length, 15);
+  assertEq("deck has 23 after one re-draw", gs.chanceDeckOrder.length, 23);
 }
 
 console.log("\n== bank-error-in-favor (CC #1) credits $200 ==");
@@ -316,8 +316,8 @@ console.log("\n== Phase 7: building gameState defaults ==");
 
 // Sanity check: deck definitions are length 16.
 console.log("\n== deck sizes ==");
-assertEq("CHANCE_DECK length", CHANCE_DECK.length, 16);
-assertEq("CC_DECK length", CC_DECK.length, 16);
+assertEq("CHANCE_DECK length", CHANCE_DECK.length, 24);
+assertEq("CC_DECK length", CC_DECK.length, 24);
 
 console.log(`\n${passes} passed, ${failures} failed`);
 if (failures > 0) process.exit(1);

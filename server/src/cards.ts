@@ -34,7 +34,7 @@ export interface CardDef {
   effect: CardEffect;
 }
 
-// ---- Chance deck (16) ----
+// ---- Chance deck (24) ----
 export const CHANCE_DECK: CardDef[] = [
   { id: 0,  text: "Advance to GO. Collect $200.",
     effect: { kind: "move-to-tile", tileIdx: 0, allowPassGo: true } },
@@ -68,9 +68,26 @@ export const CHANCE_DECK: CardDef[] = [
     effect: { kind: "move-to-tile", tileIdx: 5, allowPassGo: true } },
   { id: 15, text: "You have been elected Chairman of the Board. Pay each player $50.",
     effect: { kind: "pay-each", amount: 50 } },
+  // Phase 39: deck expansion (ids 16-23) — broader effect coverage and tempo cards.
+  { id: 16, text: "Driving without a license. Pay $50.",
+    effect: { kind: "pay-bank", amount: 50 } },
+  { id: 17, text: "Stock dividend matures. Collect $150.",
+    effect: { kind: "receive-bank", amount: 150 } },
+  { id: 18, text: "Advance to St. James Place. If you pass GO, collect $200.",
+    effect: { kind: "move-to-tile", tileIdx: 16, allowPassGo: true } },
+  { id: 19, text: "Caught in traffic. Go back 2 spaces.",
+    effect: { kind: "move-relative", delta: -2 } },
+  { id: 20, text: "Lunch is on you at the country club. Pay each player $25.",
+    effect: { kind: "pay-each", amount: 25 } },
+  { id: 21, text: "You win the office football pool. Collect $20 from every player.",
+    effect: { kind: "receive-each", amount: 20 } },
+  { id: 22, text: "Library fine. Pay $15.",
+    effect: { kind: "pay-bank", amount: 15 } },
+  { id: 23, text: "Cashback rebate. Collect $25.",
+    effect: { kind: "receive-bank", amount: 25 } },
 ];
 
-// ---- Community Chest deck (16) ----
+// ---- Community Chest deck (24) ----
 export const CC_DECK: CardDef[] = [
   { id: 0,  text: "Advance to GO. Collect $200.",
     effect: { kind: "move-to-tile", tileIdx: 0, allowPassGo: true } },
@@ -104,6 +121,23 @@ export const CC_DECK: CardDef[] = [
     effect: { kind: "repairs", perHouse: 40, perHotel: 115 } },
   { id: 15, text: "You have won second prize in a beauty contest. Collect $10.",
     effect: { kind: "receive-bank", amount: 10 } },
+  // Phase 39: deck expansion (ids 16-23) — adds pay-each, movement, and tempo cards.
+  { id: 16, text: "Inheritance dispute settled. Pay each player $25.",
+    effect: { kind: "pay-each", amount: 25 } },
+  { id: 17, text: "Take a trip to the train station. Advance to the nearest Railroad. If unowned, you may buy. If owned, pay double rent.",
+    effect: { kind: "move-to-nearest", kinds: ["railroad"], rentMultiplier: 2 } },
+  { id: 18, text: "Annuity matures. Collect $75.",
+    effect: { kind: "receive-bank", amount: 75 } },
+  { id: 19, text: "Plumber's bill. Pay $40.",
+    effect: { kind: "pay-bank", amount: 40 } },
+  { id: 20, text: "Visit family. Advance to Vermont Avenue. If you pass GO, collect $200.",
+    effect: { kind: "move-to-tile", tileIdx: 8, allowPassGo: true } },
+  { id: 21, text: "Return parcel to the post office. Go back 2 spaces.",
+    effect: { kind: "move-relative", delta: -2 } },
+  { id: 22, text: "You win first prize at the pet show. Collect $15 from every player.",
+    effect: { kind: "receive-each", amount: 15 } },
+  { id: 23, text: "Year-end tax refund. Collect $30.",
+    effect: { kind: "receive-bank", amount: 30 } },
 ];
 
 export type DeckId = "chance" | "cc";
