@@ -19,6 +19,11 @@
 //     orbit, and idle drift on top of OrbitControls.
 //   - OrbitControls is disabled while the director holds a high-priority shot
 //     (intro / win) — communicated via onLockedChange.
+//
+// Phase 31:
+//   - Removed Phase 20 Vehicles (animated railroad cars/trains) and
+//     Pedestrians (ground-level wandering specks). Both read as low-fidelity
+//     against the rest of the city polish; HouseSmoke / SkyscraperSteam stay.
 
 import { Canvas, useThree } from "@react-three/fiber";
 import { OrbitControls, Sparkles } from "@react-three/drei";
@@ -32,8 +37,6 @@ import { DiceArena } from "./DiceArena";
 import { CardDecks } from "./CardDecks";
 import { CityCenter } from "./CityCenter";
 import { DayNightLights } from "./DayNightCycle";
-import { Vehicles } from "./Vehicles";
-import { Pedestrians } from "./Pedestrians";
 import { HouseSmoke, SkyscraperSteam } from "./Smoke";
 import { Tokens, TokenLandingFX } from "./Tokens";
 import { Fireworks } from "./Fireworks";
@@ -152,10 +155,9 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
       {/* Phase 19: stylized 3D city in the inner board area — purely visual, no physics. */}
       <CityCenter />
 
-      {/* Phase 20: tile-level life — animated cars on railroads, pedestrians on
-          select tiles, chimney smoke for houses, and steam from the centerpiece. */}
-      <Vehicles />
-      <Pedestrians />
+      {/* Phase 20 vehicles + pedestrians removed in Phase 31 — read as
+          low-fidelity against the rest of the city polish. Steam/smoke
+          systems retained: they fit the art-deco vocabulary cleanly. */}
       <HouseSmoke building={gameState.building} />
       <SkyscraperSteam />
 
@@ -225,3 +227,5 @@ void THREE;
 // in ./CameraDirector. The director owns intro flyover, dice/card/token/win
 // shots, and idle drift; OrbitControls is disabled while it holds a
 // high-priority shot.
+// Phase 31: Vehicles + Pedestrians removed — Phase 20 tile-level life regressed
+// to "specks and toy cars" against the rest of the polish.
