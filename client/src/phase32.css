@@ -638,3 +638,67 @@
 .landing-error {
   margin-top: var(--s-2);
 }
+
+/* ============================================================================
+ * Phase 32 fix-3: landing CTA + lobby button overrides.
+ *
+ * The legacy inline <style> in client/index.html declares
+ *   .btn-primary { flex: 1; }
+ * for the old compact-card landing layout, where the primary CTA was the
+ * only flex child of a `.row` and benefitted from filling the row. In the
+ * Phase 32 revamp the same `.btn-primary` is dropped into a flex-column
+ * card, so `flex: 1` makes it stretch to fill the entire column height
+ * (the column is sized by the picker on the right). Pin the new CTAs back
+ * to natural content sizing.
+ * ============================================================================
+ */
+.landing-cta,
+.landing-card-v2 .btn,
+.lobby-card-cta-v2 .btn,
+.lobby-shell-v2 .btn,
+.landing-shell-v2 .btn-primary,
+.lobby-shell-v2 .btn-primary {
+  flex: 0 0 auto;
+}
+
+.landing-join-row .btn { flex: 0 0 auto; }
+.landing-join-row .landing-input-code { flex: 1 1 auto; }
+
+/* Make the Create CTA visually substantial without letting it dominate. */
+.landing-cta {
+  align-self: stretch;
+  min-height: 56px;
+  font-weight: 700;
+}
+.landing-cta-meta {
+  opacity: 0.85;
+}
+
+/* The picker's 3D stage now anchors its own min-height so the canvas always
+ * has room to render — even if the column gets unusually narrow. */
+.token-picker-stage {
+  min-height: 240px;
+}
+
+/* ============================================================================
+ * Phase 32 fix-4: vanilla-THREE picker host.
+ *
+ * The picker now renders its preview into a self-managed THREE.WebGLRenderer
+ * (no @react-three/fiber Canvas) — the wrapper div needs to fill the stage
+ * so the renderer's domElement (which is positioned absolute / inset: 0)
+ * has a parent with non-zero size.
+ * ============================================================================
+ */
+.token-picker-canvas-host {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.token-picker-canvas-host canvas {
+  position: absolute;
+  inset: 0;
+  width: 100% !important;
+  height: 100% !important;
+  display: block;
+  pointer-events: none;
+}
