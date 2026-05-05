@@ -1,0 +1,472 @@
+/* ============================================================================
+ * Phase 32 — lobby revamp.
+ *
+ * Gold/navy glassmorphism shell + token picker. Layered on top of the
+ * Phase 15 design system tokens (--surface-*, --accent-gold, etc.) and the
+ * Phase 24 .glass-v2 conventions. Selectors are scoped to the new
+ * .lobby-shell-v2 root so the legacy .card lobby (Phase 15) is unaffected.
+ * ============================================================================
+ */
+
+/* ---- Shell ------------------------------------------------------------- */
+.lobby-shell-v2 {
+  position: relative;
+  width: min(1080px, 96vw);
+  max-height: 92vh;
+  overflow-y: auto;
+  margin: 0 auto;
+  padding: clamp(20px, 2.6vw, 36px);
+  border-radius: var(--r-xl);
+  background:
+    linear-gradient(135deg, rgba(212, 175, 55, 0.08), rgba(10, 18, 32, 0.0) 60%),
+    var(--surface-glass);
+  border: 1px solid rgba(212, 175, 55, 0.28);
+  backdrop-filter: blur(22px) saturate(1.1);
+  -webkit-backdrop-filter: blur(22px) saturate(1.1);
+  box-shadow:
+    0 28px 64px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.lobby-shell-v2::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: radial-gradient(
+    ellipse at 18% 0%,
+    rgba(244, 212, 101, 0.18),
+    transparent 60%
+  );
+  mix-blend-mode: screen;
+  opacity: 0.85;
+}
+
+/* ---- Header ------------------------------------------------------------ */
+.lobby-header-v2 {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--s-4);
+  margin-bottom: var(--s-5);
+  padding-bottom: var(--s-4);
+  border-bottom: 1px solid rgba(212, 175, 55, 0.18);
+}
+.lobby-header-titles {
+  display: flex; flex-direction: column; gap: 2px;
+}
+.lobby-header-eyebrow {
+  font-size: 11px;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--accent-gold);
+  opacity: 0.85;
+}
+.lobby-header-title {
+  margin: 0;
+  font-size: clamp(22px, 2.4vw, 30px);
+  color: var(--text-primary);
+  text-shadow: 0 0 22px rgba(212, 175, 55, 0.18);
+}
+.lobby-leave-btn {
+  align-self: center;
+}
+
+/* ---- Two-column layout ------------------------------------------------- */
+.lobby-grid-v2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  gap: var(--s-5);
+}
+@media (max-width: 880px) {
+  .lobby-grid-v2 { grid-template-columns: 1fr; }
+}
+.lobby-col-v2 {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  min-width: 0;
+}
+
+/* ---- Inner glass cards ------------------------------------------------- */
+.lobby-card-v2 {
+  position: relative;
+  padding: var(--s-4) var(--s-5);
+  border-radius: var(--r-lg);
+  background: linear-gradient(
+    180deg,
+    rgba(36, 51, 88, 0.55),
+    rgba(17, 28, 48, 0.55)
+  );
+  border: 1px solid rgba(212, 175, 55, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.lobby-card-v2::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: linear-gradient(
+    160deg,
+    rgba(244, 212, 101, 0.10),
+    transparent 55%
+  );
+  mix-blend-mode: screen;
+  opacity: 0.9;
+}
+.lobby-card-eyebrow {
+  display: block;
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: var(--s-2);
+}
+.lobby-card-meta {
+  font-family: "Cinzel", Georgia, serif;
+  font-size: 14px;
+  letter-spacing: 0.06em;
+  color: var(--accent-gold-bright);
+}
+.lobby-card-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: var(--s-3);
+  margin-bottom: var(--s-3);
+}
+.lobby-card-hint {
+  margin: var(--s-2) 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* ---- Code box ---------------------------------------------------------- */
+.code-box-v2 {
+  background: linear-gradient(
+    135deg,
+    rgba(244, 212, 101, 0.12),
+    rgba(212, 175, 55, 0.04)
+  ) !important;
+  border: 1px solid rgba(244, 212, 101, 0.35) !important;
+}
+
+/* ---- Player list ------------------------------------------------------- */
+.player-list-v2 {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex; flex-direction: column;
+  gap: 6px;
+}
+.player-row-v2 {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: 8px 10px 8px 14px;
+  border-radius: var(--r-sm);
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.04);
+  overflow: hidden;
+}
+.player-row-v2--self {
+  background: rgba(212, 175, 55, 0.08);
+  border-color: rgba(212, 175, 55, 0.30);
+}
+.player-row-rail {
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 3px;
+  background: var(--row-color, var(--accent-gold));
+  box-shadow: 0 0 10px var(--row-color, var(--accent-gold));
+}
+.player-name-v2 {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.player-row-piece {
+  font-size: 11px;
+  letter-spacing: 0.10em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.tag-self {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(212, 175, 55, 0.18);
+  color: var(--accent-gold-bright);
+  border: 1px solid rgba(212, 175, 55, 0.38);
+}
+
+.player-row-ghost-v2 {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: 8px 10px 8px 14px;
+  border-radius: var(--r-sm);
+  border: 1px dashed rgba(255, 255, 255, 0.10);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-style: italic;
+}
+.player-row-ghost-dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* ---- CTA card ---------------------------------------------------------- */
+.lobby-card-cta-v2 {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+.lobby-start-btn-v2 {
+  width: 100%;
+  padding: 14px 18px !important;
+  font-size: 16px !important;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-family: "Cinzel", Georgia, serif !important;
+  font-weight: 600 !important;
+  background: linear-gradient(135deg, #f4d465, #d4af37 45%, #b8860b) !important;
+  color: var(--text-inverse) !important;
+  border: 1px solid rgba(244, 212, 101, 0.55) !important;
+  box-shadow:
+    0 6px 24px rgba(212, 175, 55, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45) !important;
+  transition: transform var(--t-fast), box-shadow var(--t-fast), filter var(--t-fast);
+}
+.lobby-start-btn-v2:not(:disabled):hover {
+  transform: translateY(-1px);
+  filter: saturate(1.1);
+  box-shadow:
+    0 10px 28px rgba(212, 175, 55, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55) !important;
+}
+.lobby-start-btn-v2:disabled {
+  filter: saturate(0.55) brightness(0.85);
+  cursor: not-allowed;
+}
+.lobby-cta-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.lobby-card-cta-v2 .error {
+  margin-top: var(--s-2);
+}
+
+/* ============================================================================
+ * Token picker
+ * ============================================================================ */
+.token-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-4);
+  align-items: stretch;
+}
+
+/* 3D preview stage */
+.token-picker-stage {
+  --piece-color: #d4af37;
+  position: relative;
+  height: clamp(220px, 28vw, 320px);
+  border-radius: var(--r-lg);
+  background:
+    radial-gradient(
+      ellipse at 50% 75%,
+      color-mix(in srgb, var(--piece-color) 22%, transparent),
+      rgba(10, 18, 32, 0.85) 70%
+    ),
+    linear-gradient(180deg, rgba(17, 28, 48, 0.75), rgba(10, 18, 32, 0.95));
+  border: 1px solid rgba(212, 175, 55, 0.20);
+  overflow: hidden;
+  isolation: isolate;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.token-picker-stage canvas {
+  position: absolute;
+  inset: 0;
+  width: 100% !important;
+  height: 100% !important;
+  display: block;
+}
+.token-picker-stage-glow {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse at 50% 100%,
+    color-mix(in srgb, var(--piece-color) 35%, transparent),
+    transparent 65%
+  );
+  mix-blend-mode: screen;
+  opacity: 0.9;
+}
+.token-picker-stage-label {
+  position: absolute;
+  left: 0; right: 0; bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  pointer-events: none;
+}
+.token-picker-stage-eyebrow {
+  font-size: 10px;
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.token-picker-stage-name {
+  font-size: 22px;
+  letter-spacing: 0.08em;
+  color: var(--text-primary);
+  text-shadow: 0 0 18px color-mix(in srgb, var(--piece-color) 60%, transparent);
+}
+
+/* Token grid */
+.token-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 540px) {
+  .token-picker-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.token-card {
+  --piece-color: #d4af37;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 8px 10px;
+  background: linear-gradient(
+    180deg,
+    rgba(36, 51, 88, 0.55),
+    rgba(17, 28, 48, 0.55)
+  );
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: var(--r-md);
+  color: var(--text-secondary);
+  cursor: pointer;
+  font: inherit;
+  isolation: isolate;
+  overflow: hidden;
+  transition: transform var(--t-fast), border-color var(--t-fast),
+              background var(--t-fast), color var(--t-fast),
+              box-shadow var(--t-fast), filter var(--t-fast);
+}
+.token-card-glow {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  background: radial-gradient(
+    ellipse at 50% 110%,
+    color-mix(in srgb, var(--piece-color) 45%, transparent),
+    transparent 65%
+  );
+  opacity: 0;
+  mix-blend-mode: screen;
+  transition: opacity var(--t-base);
+}
+.token-card:not(:disabled):hover,
+.token-card--hover {
+  transform: translateY(-2px);
+  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--piece-color) 55%, rgba(212, 175, 55, 0.4));
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45),
+              0 0 0 1px color-mix(in srgb, var(--piece-color) 35%, transparent) inset;
+}
+.token-card:not(:disabled):hover .token-card-glow,
+.token-card--hover .token-card-glow {
+  opacity: 0.9;
+}
+
+.token-card--mine {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--piece-color) 24%, rgba(36, 51, 88, 0.65)),
+    color-mix(in srgb, var(--piece-color) 8%,  rgba(17, 28, 48, 0.85))
+  );
+  border-color: color-mix(in srgb, var(--piece-color) 70%, var(--accent-gold)) !important;
+  color: var(--text-primary);
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.55),
+    inset 0 0 0 1px color-mix(in srgb, var(--piece-color) 65%, transparent),
+    0 0 24px color-mix(in srgb, var(--piece-color) 40%, transparent);
+}
+.token-card--mine .token-card-glow { opacity: 1; }
+
+.token-card--taken {
+  filter: grayscale(0.85) brightness(0.6);
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.token-card--taken:hover { transform: none; }
+
+.token-card-icon {
+  --tile-grad: color-mix(in srgb, var(--piece-color) 28%, rgba(255, 255, 255, 0.04));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  color: var(--piece-color);
+  background: radial-gradient(
+    circle at 50% 35%,
+    var(--tile-grad),
+    rgba(10, 18, 32, 0.5) 78%
+  );
+  border: 1px solid color-mix(in srgb, var(--piece-color) 45%, rgba(255, 255, 255, 0.05));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.10),
+    0 0 14px color-mix(in srgb, var(--piece-color) 35%, transparent);
+}
+.token-card-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-align: center;
+}
+
+.token-card-tag {
+  display: inline-block;
+  font-size: 9.5px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 999px;
+  margin-top: 2px;
+  border: 1px solid currentColor;
+  color: var(--text-muted);
+}
+.token-card-tag--mine {
+  color: var(--accent-gold-bright);
+  background: rgba(212, 175, 55, 0.16);
+  border-color: rgba(244, 212, 101, 0.55);
+}
+.token-card-tag--taken {
+  color: #c08484;
+  background: rgba(231, 76, 60, 0.14);
+  border-color: rgba(231, 76, 60, 0.35);
+}
+
+/* Honour reduce-motion preferences in case the picker stage rotation is too
+ * much for some users. The Canvas is procedural; we tame it via opacity. */
+@media (prefers-reduced-motion: reduce) {
+  .token-card { transition: none; }
+}

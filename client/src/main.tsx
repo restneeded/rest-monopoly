@@ -9,6 +9,8 @@ import "./phase26.css";
 import "./phase29.css";
 // Phase 30: dice readout banner.
 import "./phase30.css";
+// Phase 32: lobby revamp — token picker + gold/navy glassmorphism.
+import "./phase32.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

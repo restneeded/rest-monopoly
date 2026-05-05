@@ -7,7 +7,7 @@ import { HudTintBridge } from "./HudTintBridge";
 // Phase 31: AmbientToggle removed from the cluster.
 import { HudControlsCluster, GameCodeCorner } from "./HudControls";
 import { TokenChip } from "./PlayerIdentity";
-import { pieceName } from "./tokens";
+import { pieceName, type PieceId } from "./tokens";
 // Phase 30: post-settle dice readout — slim glass pill at top-center.
 import { DiceRollBanner } from "./DiceRollBanner";
 // Phase 13 root component. View states: landing -> lobby -> in-game.
@@ -253,11 +253,14 @@ export default function App() {
     });
   };
 
-  const onChangeColor = (color: string) => {
+  // Phase 32: token picker — server pulls colour into lockstep with the
+  // chosen piece, so we don't send a colour from the client. The legacy
+  // lobby:change-color path is preserved on the server for any out-of-band
+  // clients but is no longer used from this UI.
+  const onPickPiece = (piece: PieceId) => {
     setError(null);
-    getSocket().emit("lobby:change-color", { color }, (ack: Ack) => {
-      if (!ack?.ok) setError(ack?.error ?? "Could not change color");
-      else persistIdentity(initialName, color);
+    getSocket().emit("lobby:pick-piece", { piece }, (ack: Ack) => {
+      if (!ack?.ok) setError(ack?.error ?? "Could not select token");
     });
   };
 
@@ -507,7 +510,7 @@ export default function App() {
             selfId={selfId}
             busy={busy}
             error={error}
-            onChangeColor={onChangeColor}
+            onPickPiece={onPickPiece}
             onStart={onStart}
             onLeave={onLeave}
           />

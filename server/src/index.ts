@@ -62,12 +62,55 @@ const PIECE_ORDER: readonly PieceId[] = [
   "iron",    "wheelbarrow", "boot", "battleship",
 ] as const;
 
+// Phase 32: piece <-> colour lockstep. The lobby token picker and the
+// in-game token loader (client/src/Tokens.tsx COLOR_TO_TOKEN) both rely on
+// these maps being canonical. Prior to Phase 32 piece was auto-assigned per
+// seat order while the in-game model was looked up by colour, so a green
+// player could be displayed as "Top Hat" but rendered as the dog model.
+const PIECE_COLOR: Record<PieceId, string> = {
+  "top-hat":     "#e74c3c",
+  "race-car":    "#3498db",
+  "dog":         "#2ecc71",
+  "thimble":     "#f1c40f",
+  "iron":        "#e67e22",
+  "wheelbarrow": "#9b59b6",
+  "boot":        "#1abc9c",
+  "battleship":  "#fd79a8",
+};
+
+const COLOR_TO_PIECE: Record<string, PieceId> = (() => {
+  const out: Record<string, PieceId> = {};
+  for (const id of PIECE_ORDER) out[PIECE_COLOR[id]] = id;
+  return out;
+})();
+
+function isPieceId(v: unknown): v is PieceId {
+  return typeof v === "string" && (PIECE_ORDER as readonly string[]).includes(v);
+}
+
+/** Phase 32: prefer the piece canonically associated with the player's
+ *  colour. If that piece is already claimed, fall back to the next available
+ *  piece in PIECE_ORDER. Defensive fallback to top-hat if all 8 are taken. */
+function pickPieceForColor(
+  color: string,
+  used: ReadonlyArray<PieceId | undefined>,
+): PieceId {
+  const taken = new Set<PieceId>();
+  for (const u of used) if (u) taken.add(u);
+  const canonical = COLOR_TO_PIECE[color];
+  if (canonical && !taken.has(canonical)) return canonical;
+  for (const p of PIECE_ORDER) if (!taken.has(p)) return p;
+  return "top-hat";
+}
+
+// Kept for legacy callers; new join paths use pickPieceForColor.
 function autoPickPiece(used: ReadonlyArray<PieceId | undefined>): PieceId {
   const taken = new Set<PieceId>();
   for (const u of used) if (u) taken.add(u);
   for (const p of PIECE_ORDER) if (!taken.has(p)) return p;
   return "top-hat";
 }
+void autoPickPiece;
 
 interface Player {
   socketId: string;
@@ -1496,8 +1539,10 @@ io.on("connection", (socket: Socket) => {
     }
 
     const code = genCode();
-    // Phase 29: host gets first piece in canonical order (top-hat).
-    const piece: PieceId = autoPickPiece([]);
+    // Phase 32: piece tracks colour 1:1 via PIECE_COLOR. Host picks a colour
+    // on Landing → server assigns the canonical piece. Both can be re-picked
+    // in the lobby via lobby:pick-piece, which keeps them in lockstep.
+    const piece: PieceId = pickPieceForColor(color, []);
     const room: Room = {
       code,
       players: [{ socketId: socket.id, name, color, piece, isHost: true }],
@@ -1540,8 +1585,9 @@ io.on("connection", (socket: Socket) => {
       if (prev) socket.leave(prev);
     }
 
-    // Phase 29: assign first piece not already taken in the room.
-    const piece: PieceId = autoPickPiece(room.players.map((p) => p.piece));
+    // Phase 32: assign the piece canonically tied to the joiner's colour
+    // (falls back to first-available if somehow already claimed).
+    const piece: PieceId = pickPieceForColor(color, room.players.map((p) => p.piece));
     room.players.push({ socketId: socket.id, name, color, piece, isHost: false });
     // Phase 15: ensure stats slot exists for newcomer.
     if (!room.playerStats[socket.id]) room.playerStats[socket.id] = emptyStats();
@@ -1582,6 +1628,50 @@ io.on("connection", (socket: Socket) => {
       return ack({ ok: false, error: "Color taken" });
     }
     me.color = color;
+    // Phase 32: keep piece in lockstep with colour. The lobby picker is the
+    // primary path; this handler is kept for any legacy clients still using
+    // colour swatches and for forward-compatibility with deep links.
+    const usedPieces = room.players
+      .filter((p) => p.socketId !== socket.id)
+      .map((p) => p.piece);
+    me.piece = pickPieceForColor(color, usedPieces);
+    ack({ ok: true });
+    broadcastRoomState(io, code);
+  });
+
+  // -------- lobby:pick-piece (Phase 32) --------
+  // Player explicitly chooses a token from the lobby picker. The picker
+  // prevents duplicate selection on the client; the server re-validates.
+  // Selecting a piece also pulls the player's colour to that piece's
+  // signature colour (the in-game token model is keyed off colour, so they
+  // must move together).
+  socket.on("lobby:pick-piece", (payload, ack) => {
+    if (typeof ack !== "function") return;
+    const piece = payload?.piece;
+    if (!isPieceId(piece)) return ack({ ok: false, error: "Invalid piece" });
+
+    const code = playerSockets.get(socket.id);
+    if (!code) return ack({ ok: false, error: "Not in a room" });
+    const room = rooms.get(code);
+    if (!room) return ack({ ok: false, error: "Room not found" });
+    if (room.phase !== "lobby") return ack({ ok: false, error: "Game already started" });
+
+    const me = room.players.find((p) => p.socketId === socket.id);
+    if (!me) return ack({ ok: false, error: "Not in room" });
+
+    if (me.piece === piece) return ack({ ok: true });
+    if (room.players.some((p) => p.socketId !== socket.id && p.piece === piece)) {
+      return ack({ ok: false, error: "Token taken" });
+    }
+
+    const newColor = PIECE_COLOR[piece];
+    if (!newColor) return ack({ ok: false, error: "Invalid piece" });
+    if (room.players.some((p) => p.socketId !== socket.id && p.color === newColor)) {
+      return ack({ ok: false, error: "Token taken" });
+    }
+
+    me.piece = piece;
+    me.color = newColor;
     ack({ ok: true });
     broadcastRoomState(io, code);
   });
