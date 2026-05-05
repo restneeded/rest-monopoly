@@ -43,7 +43,6 @@
  * Glass v2 base — applied wherever a HUD surface needs frosted glass.
  * ------------------------------------------------------------------------- */
 .glass-v2 {
-  position: relative;
   background: var(--glass-bg-v2) !important;
   backdrop-filter: blur(var(--glass-blur-v2)) saturate(var(--glass-saturate-v2)) !important;
   -webkit-backdrop-filter: blur(var(--glass-blur-v2)) saturate(var(--glass-saturate-v2)) !important;
@@ -51,6 +50,13 @@
   box-shadow: var(--glass-shadow-v2), var(--glass-rim) !important;
   isolation: isolate;
 }
+/* Phase 28 fix: glass-v2 originally forced position:relative which silently
+   overrode the fixed positioning of .my-props-rail, .stats-rail, .chat-panel
+   and modals declared in index.html (same single-class specificity lost on
+   cascade order). Use :where() so the fallback has 0 specificity and any
+   consumer's own positioning wins. ::before still gets a positioning context
+   because every consumer sets a non-static position. */
+:where(.glass-v2) { position: relative; }
 .glass-v2::before {
   /* Refractive tint layer — color is sourced from the day/night cycle. */
   content: "";
