@@ -1213,6 +1213,20 @@ function resolveLanding(gs: GameState, room?: Room): boolean {
     return true;
   }
 
+  // Phase 28: defensive Go-to-Jail handler. applyDiceMove jails the player
+  // BEFORE resolveLanding runs in the dice path, so this branch normally never
+  // fires there. But anything that puts a player on tile 30 without going
+  // through applyDiceMove (debug:force-land, future card effects) would
+  // otherwise no-op. Send them to jail.
+  if (tileIdx === GO_TO_JAIL_TILE) {
+    player.position = JAIL_TILE;
+    player.inJail = true;
+    player.jailTurns = 0;
+    player.doublesInARow = 0;
+    events.push(`${player.name} was sent to Jail`);
+    return true;
+  }
+
   // Buyable tiles
   if (isBuyable(tile)) {
     const owner = gs.propertyOwnership[tileIdx];
@@ -2101,7 +2115,8 @@ io.on("connection", (socket: Socket) => {
   // -------- DEBUG: force position (dev only) --------
   // Useful for exercising card-tile landings during browser smoke tests.
   // Disabled in production.
-  if (process.env.NODE_ENV !== "production") {
+  // Phase 28: also enabled when MONOPOLY_DEBUG=1 so QA can drive state in production.
+  if (process.env.NODE_ENV !== "production" || process.env.MONOPOLY_DEBUG === "1") {
     socket.on("debug:set-position", (payload, ack) => {
       const cb = typeof ack === "function" ? ack : () => {};
       const code = playerSockets.get(socket.id);

@@ -11,6 +11,8 @@ module.exports = {
       env: {
         NODE_ENV: "production",
         PORT: "4101",
+        // Phase 28: enable debug socket hooks for E2E QA. Safe: scoped to caller room.
+        MONOPOLY_DEBUG: "1",
       },
     },
   ],
