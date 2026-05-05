@@ -10,11 +10,13 @@
 //
 // Each child component keeps its own click behavior — we only override their
 // positioning via phase29.css so they sit inline inside the cluster.
+//
+// Phase 31: AmbientToggle removed alongside the ambient soundscape itself.
+// Cluster now holds DayNight / Cinematic / SFX / HudCompact + the reset pill.
 
 import type { RefObject } from "react";
 import { useDraggablePanel, resetHudLayout } from "./useDraggablePanel";
 import { SfxToggle } from "./SfxToggle";
-import { AmbientToggle } from "./AmbientToggle";
 import { CinematicToggle } from "./CameraDirector";
 import { DayNightIndicator } from "./DayNightCycle";
 import { HudCompactToggle } from "./HudPrefs";
@@ -39,7 +41,6 @@ export function HudControlsCluster() {
       <div className="hud-controls-cluster-inner">
         <DayNightIndicator />
         <CinematicToggle />
-        <AmbientToggle />
         <SfxToggle />
         <HudCompactToggle />
         <LayoutResetButton />

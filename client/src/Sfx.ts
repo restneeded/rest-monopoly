@@ -4,10 +4,14 @@
 //
 // Mute state persists in localStorage under "monopoly:sfx-muted".
 //
-// Phase 23: every play() also notifies the Ambient bus so the looping
-// soundscape ducks for ~600ms whenever a foreground SFX fires.
-
-import { Ambient } from "./Ambient";
+// Phase 31:
+//   * Removed the Phase 23 Ambient bus dependency. Ambient soundscape was
+//     deleted entirely; SFX no longer needs to duck the bed because there is
+//     no bed.
+//   * Default per-sound volumes lowered to ~0.35× the Phase 16 baseline. The
+//     SFX as a whole was reading too loud against the rest of the mix. Users
+//     who already toggled mute keep their preference (we only persist the
+//     mute flag, not a per-sound volume).
 
 type SoundKey =
   | "diceRoll"
@@ -28,14 +32,19 @@ const SOURCES: Record<SoundKey, string> = {
   winFanfare:  "/sfx/win-fanfare.mp3",
 };
 
+// Phase 31: each value is the previous Phase 16 volume × 0.35, clamped to
+// sensible audible floors. Win fanfare and achievement keep a slightly higher
+// share — they're scored cues that should still feel celebratory, just not
+// blast-the-headphones loud. The 0.35× target was chosen by the user; we
+// calibrate by ear post-deploy and adjust if needed.
 const VOLUMES: Record<SoundKey, number> = {
-  diceRoll: 0.55,
-  diceSettle: 0.55,
-  buttonClick: 0.35,
-  moneyChime: 0.45,
-  cardFlip: 0.5,
-  achievement: 0.6,
-  winFanfare: 0.7,
+  diceRoll:    0.19,  // was 0.55
+  diceSettle:  0.19,  // was 0.55
+  buttonClick: 0.12,  // was 0.35
+  moneyChime:  0.16,  // was 0.45
+  cardFlip:    0.18,  // was 0.50
+  achievement: 0.24,  // was 0.60
+  winFanfare:  0.28,  // was 0.70
 };
 
 const KEY = "monopoly:sfx-muted";
@@ -68,9 +77,7 @@ class SfxBus {
       const a = tpl.cloneNode(true) as HTMLAudioElement;
       a.volume = VOLUMES[k];
       void a.play().catch(() => { /* user gesture not yet — silently ignore */ });
-      // Phase 23: duck the ambient bed under foreground SFX. Cheap (just a
-      // timestamp write); does nothing if Ambient is muted/unstarted.
-      Ambient.notifySfxPlay();
+      // Phase 31: ambient ducking notification removed alongside Ambient bus.
     } catch { /* ignore */ }
   }
 

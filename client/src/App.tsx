@@ -1,9 +1,10 @@
 import { Sfx } from "./Sfx";
-import { Ambient } from "./Ambient";
+// Phase 31: Ambient bus removed — Phase 23 soundscape was deleted entirely.
 import { HudTintBridge } from "./HudTintBridge";
-// Phase 29: HudControlsCluster groups the SFX/Ambient/Cinematic/DayNight/
-// HudCompact pills + Layout-Reset into one draggable cluster. GameCodeCorner
-// extracts the room-code chip into its own draggable panel.
+// Phase 29: HudControlsCluster groups the SFX/Cinematic/DayNight/HudCompact
+// pills + Layout-Reset into one draggable cluster. GameCodeCorner extracts the
+// room-code chip into its own draggable panel.
+// Phase 31: AmbientToggle removed from the cluster.
 import { HudControlsCluster, GameCodeCorner } from "./HudControls";
 import { TokenChip } from "./PlayerIdentity";
 import { pieceName } from "./tokens";
@@ -434,26 +435,9 @@ export default function App() {
     (room as unknown as { playerStats?: Record<string, PlayerStats> })?.playerStats ?? {};
 
   // Phase 16: preload SFX once on mount.
-  // Phase 23: also preload the ambient bus (city beds + accents).
-  useEffect(() => { Sfx.preload(); Ambient.preload(); }, []);
-
-  // Phase 23: train whistle when a player lands on a railroad tile.
-  // Uses the lastMove path's final tile and fires once per move sequence.
-  const lastWhistleSeqRef = useRef<number | null>(null);
-  useEffect(() => {
-    const move = gs?.lastMove;
-    if (!move) return;
-    if (lastWhistleSeqRef.current === move.seq) return;
-    lastWhistleSeqRef.current = move.seq;
-    const dest = move.path?.[move.path.length - 1];
-    if (typeof dest !== "number") return;
-    const tile = TILES[dest];
-    if (tile?.kind === "railroad") {
-      // Delay slightly so the whistle lands as the token arrives, not at roll.
-      const delayMs = (move.path.length * 220) + 120;
-      window.setTimeout(() => Ambient.playAccent("trainWhistle", 0.6), delayMs);
-    }
-  }, [gs?.lastMove?.seq]);
+  // Phase 31: Ambient bus + train-whistle accent removed alongside the
+  // Phase 23 soundscape. SFX preload stands alone now.
+  useEffect(() => { Sfx.preload(); }, []);
 
   // Phase 16: play SFX on dice / money / card / win events.
   useEffect(() => {

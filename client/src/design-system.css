@@ -1409,9 +1409,11 @@ body {
 
 
 /* --- 22.1 Cinematic camera toggle (Phase 22) ---
-   Phase 23: shifted from right:140 → right:188 to make room for the new
-   .ambient-toggle, which slots in at right:144 between .daynight-pill (60)
-   and the cinematic toggle. */
+   Phase 23: shifted from right:140 → right:188 to make room for the
+   .ambient-toggle which sat at right:144.
+   Phase 31: ambient toggle deleted, but kept the right:188 offset so the
+   pill positions don't shift on legacy free-positioning code paths. The
+   draggable HUD cluster (Phase 29) overrides positioning anyway. */
 .cinematic-toggle {
   position: fixed;
   bottom: 16px;
@@ -1440,31 +1442,6 @@ body {
 }
 
 /* --- 23.1 Ambient soundscape toggle (Phase 23) ---
-   Sits between .daynight-pill (right:60) and .cinematic-toggle (right:188).
-   Same gold-icon visual rhythm as .sfx-toggle; muted state crossed out. */
-.ambient-toggle {
-  position: fixed;
-  bottom: 16px;
-  right: 144px;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: var(--surface-glass);
-  backdrop-filter: blur(10px);
-  border: 1px solid rgba(212, 175, 55, 0.25);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  color: var(--accent-gold-bright);
-  z-index: 90;
-  transition: transform var(--t-base), border-color var(--t-base), color var(--t-base);
-}
-.ambient-toggle:hover {
-  transform: scale(1.08);
-  border-color: var(--accent-gold);
-}
-.ambient-toggle.muted {
-  color: #6e8092;
-  opacity: 0.75;
-}
+   Removed in Phase 31 alongside the ambient soundscape itself. The
+   .ambient-toggle class no longer has any rules; if any user CSS still
+   targets it, it falls through with no styling. */

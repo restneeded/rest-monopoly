@@ -182,8 +182,9 @@ body.hud-drag-active * {
 /* Override individual fixed-positioning of the toggles when nested inside
    the cluster. Specificity (.hud-controls-cluster .sfx-toggle = 2 classes)
    beats the original (.sfx-toggle = 1 class) without !important. */
+/* Phase 31: .ambient-toggle removed from this list — selector kept for any
+   stale leftover markup but the dedicated toggle no longer ships. */
 .hud-controls-cluster .sfx-toggle,
-.hud-controls-cluster .ambient-toggle,
 .hud-controls-cluster .cinematic-toggle,
 .hud-controls-cluster .daynight-pill,
 .hud-controls-cluster .hud-compact-toggle {
@@ -198,7 +199,6 @@ body.hud-drag-active * {
 
 /* Tighten visual rhythm inside the cluster. */
 .hud-controls-cluster .sfx-toggle,
-.hud-controls-cluster .ambient-toggle,
 .hud-controls-cluster .cinematic-toggle,
 .hud-controls-cluster .hud-compact-toggle {
   width: 30px;
