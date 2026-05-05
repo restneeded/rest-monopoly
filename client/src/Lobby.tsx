@@ -1,8 +1,14 @@
 // Lobby view: room code, player list, color picker (re-pickable), start (host), leave.
+//
+// Phase 29: each player row now also shows their auto-assigned token piece
+// (top hat, race car, dog, …). The piece is read-only here — the full picker
+// UI lands in Phase 32.
 
 import { useState } from "react";
 import type { Room } from "./types";
 import { TOKEN_COLORS } from "./types";
+import { TokenChip } from "./PlayerIdentity";
+import { pieceName } from "./tokens";
 
 interface Props {
   room: Room;
@@ -59,6 +65,14 @@ export function Lobby({ room, selfId, busy, error, onChangeColor, onStart, onLea
               {p.name}
               {p.socketId === selfId && <span className="tag">you</span>}
             </span>
+            {p.piece && (
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, marginLeft: 8, color: p.color, opacity: 0.85 }} title={pieceName(p.piece)}>
+                <TokenChip piece={p.piece} color={p.color} size={12} />
+                <span style={{ fontSize: 11, letterSpacing: "0.08em", textTransform: "uppercase", color: "rgba(255,255,255,0.55)" }}>
+                  {pieceName(p.piece)}
+                </span>
+              </span>
+            )}
             {p.isHost && <span className="tag tag-host">host</span>}
           </li>
         ))}

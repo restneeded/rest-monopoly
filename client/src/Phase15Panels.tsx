@@ -4,16 +4,21 @@
 // show via <Money/> (cash icon + number, no $). Open/closed state of the
 // stats rail and chat panel persists via HudPrefs (localStorage).
 
+import type { RefObject } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Sfx as Sfx16 } from "./Sfx";
 import type { Socket } from "socket.io-client";
 import type { GamePlayer } from "./types";
 import {
   IconCaretLeft, IconCaretRight, IconCaretDown, IconCaretUp,
-  IconChat, IconStats, IconArrowRight,
+  IconChat, IconStats, IconArrowRight, IconGrip,
 } from "./Icons";
 import { Money } from "./HUD";
 import { HudPrefs } from "./HudPrefs";
+import { useDraggablePanel } from "./useDraggablePanel";
+import { TokenChip } from "./PlayerIdentity";
+import type { PieceId } from "./tokens";
+import { pieceName } from "./tokens";
 
 // -------- Live chat --------------------------------------------------------
 
@@ -22,6 +27,8 @@ export interface ChatMessage {
   authorId: string;
   name: string;
   color: string;
+  /** Phase 29: stamped server-side from Player.piece. */
+  piece?: PieceId;
   text: string;
   ts: number;
 }
@@ -42,6 +49,9 @@ export function ChatPanel({ messages, onSend, selfName: _selfName }: ChatPanelPr
     else HudPrefs.chatOpen.set(!next);
   };
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  // Phase 29: chat panel is draggable from a dedicated grip — keeps the
+  // chat-header free for collapse-toggle clicks.
+  const { panelRef, handleRef } = useDraggablePanel<HTMLDivElement, HTMLSpanElement>("chat");
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -62,12 +72,25 @@ export function ChatPanel({ messages, onSend, selfName: _selfName }: ChatPanelPr
   };
 
   return (
-    <div className={`chat-panel glass-v2 ${collapsed ? "chat-collapsed" : ""}`}>
+    <div
+      ref={panelRef as RefObject<HTMLDivElement>}
+      className={`chat-panel glass-v2 hud-panel-draggable ${collapsed ? "chat-collapsed" : ""}`}
+    >
+      <span
+        ref={handleRef as RefObject<HTMLSpanElement>}
+        className="hud-drag-handle hud-drag-handle-rail"
+        title="Drag to move chat"
+        aria-label="Drag to move chat"
+        role="button"
+      >
+        <IconGrip size={11} />
+      </span>
       <div className="chat-header" onClick={() => setCollapsed((c: boolean) => !c)}>
         <span className="chat-title"><IconChat size={14} /> Chat</span>
         {collapsed && last && (
           <span className="chat-collapsed-preview">
-            <span style={{ color: last.color, fontWeight: 600 }}>{last.name}:</span>{" "}
+            <TokenChip piece={last.piece} color={last.color} size={11} />
+            <span style={{ color: last.color, fontWeight: 600, marginLeft: 4 }}>{last.name}:</span>{" "}
             {last.text}
           </span>
         )}
@@ -81,8 +104,11 @@ export function ChatPanel({ messages, onSend, selfName: _selfName }: ChatPanelPr
             ) : (
               messages.map((m) => (
                 <div key={m.id} className="chat-message">
-                  <span className="chat-message-author" style={{ color: m.color }}>
-                    {m.name}:
+                  <span className="chat-message-author-ident">
+                    <TokenChip piece={m.piece} color={m.color} size={11} title={m.piece ? `${m.name} · ${pieceName(m.piece)}` : m.name} />
+                    <span className="chat-message-author player-ident-name" style={{ color: m.color }}>
+                      {m.name}:
+                    </span>
                   </span>
                   <span>{m.text}</span>
                 </div>
@@ -162,8 +188,22 @@ export function StatsPanel({ players, stats, ownership }: StatsPanelProps) {
     if (typeof v === "function") HudPrefs.statsOpen.set((v as (o: boolean) => boolean)(open));
     else HudPrefs.statsOpen.set(v);
   };
+  // Phase 29: stats rail is draggable.
+  const { panelRef, handleRef } = useDraggablePanel<HTMLDivElement, HTMLSpanElement>("stats");
   return (
-    <div className={`stats-rail glass-v2 ${open ? "stats-rail-open" : "stats-rail-closed"}`}>
+    <div
+      ref={panelRef as RefObject<HTMLDivElement>}
+      className={`stats-rail glass-v2 hud-panel-draggable ${open ? "stats-rail-open" : "stats-rail-closed"}`}
+    >
+      <span
+        ref={handleRef as RefObject<HTMLSpanElement>}
+        className="hud-drag-handle hud-drag-handle-rail"
+        title="Drag to move stats"
+        aria-label="Drag to move stats"
+        role="button"
+      >
+        <IconGrip size={11} />
+      </span>
       <button className="stats-toggle" onClick={() => setOpen((o: boolean) => !o)}>
         <span>{open ? <IconCaretRight size={12} /> : <IconCaretLeft size={12} />}</span>
         <IconStats size={14} />
@@ -176,17 +216,13 @@ export function StatsPanel({ players, stats, ownership }: StatsPanelProps) {
             return (
               <div key={p.socketId} className="stats-player-block">
                 <div className="stats-player-head">
-                  <span
-                    className="dot"
-                    style={{
-                      background: p.color,
-                      width: 14,
-                      height: 14,
-                      borderRadius: "50%",
-                      display: "inline-block",
-                    }}
-                  />
-                  <span>{p.name}</span>
+                  <TokenChip piece={p.piece} color={p.color} size={12} />
+                  <span style={{ marginLeft: 6 }}>{p.name}</span>
+                  {p.piece && (
+                    <span style={{ marginLeft: 6, fontSize: 10, letterSpacing: "0.08em", textTransform: "uppercase", color: "rgba(255,255,255,0.45)" }}>
+                      {pieceName(p.piece)}
+                    </span>
+                  )}
                 </div>
                 <div className="stats-grid">
                   <span className="stats-label">Rolls</span>
@@ -219,6 +255,9 @@ export interface AchievementUnlock {
   id: string;
   playerId: string;
   playerName: string;
+  /** Phase 29: server now includes player color + piece in the unlock event. */
+  playerColor?: string;
+  piece?: PieceId;
   achievementKey: string;
   iconUrl: string;
   name: string;
@@ -258,7 +297,11 @@ export function AchievementToasts({ unlocks, onDismiss }: AchievementToastsProps
             <span className="achievement-label">Achievement Unlocked</span>
             <span className="achievement-name">{u.name}</span>
             <span className="achievement-desc">
-              {u.playerName} — {u.desc}
+              <span className="achievement-player-ident">
+                <TokenChip piece={u.piece} color={u.playerColor ?? "#888"} size={11} />
+                <span>{u.playerName}</span>
+              </span>
+              — {u.desc}
             </span>
           </div>
         </div>
@@ -336,7 +379,7 @@ export function useAchievements(socket: Socket | null, enabled: boolean): {
 
   useEffect(() => {
     if (!socket || !enabled) return;
-    const onUnlock = (payload: { playerId: string; playerName: string; key: string }) => {
+    const onUnlock = (payload: { playerId: string; playerName: string; playerColor?: string; piece?: PieceId; key: string }) => {
       const meta = ACHIEVEMENT_META[payload.key] ?? { name: payload.key, desc: "" };
       const icon = ACHIEVEMENT_ICONS[payload.key] ?? "/art/achievement-tycoon.png";
       const id = `${payload.playerId}-${payload.key}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -346,6 +389,10 @@ export function useAchievements(socket: Socket | null, enabled: boolean): {
           id,
           playerId: payload.playerId,
           playerName: payload.playerName,
+          // Phase 29: forward color + piece for the chip render. Older
+          // server payloads without these fields fall back to the muted dot.
+          playerColor: payload.playerColor,
+          piece: payload.piece,
           achievementKey: payload.key,
           iconUrl: icon,
           name: meta.name,

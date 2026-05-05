@@ -1,0 +1,481 @@
+/* ===========================================================================
+ * Phase 29 — draggable HUD panels, controls cluster, token identity styles.
+ *
+ * Loaded last in main.tsx so its rules sit at the end of the cascade and win
+ * by source-order over the Phase 24/26 layers. We avoid !important except
+ * where defeating the long-standing translateX(-50%) centering anchors on
+ * .player-strip.player-dock and .action-bar.action-bar-v2 is necessary —
+ * those are composed as `translate(calc(-50% + var(--hud-dx, 0px)),
+ * var(--hud-dy, 0px))` so the saved offset stacks cleanly on top of the
+ * existing center-anchor.
+ *
+ * The actual offset comes from `--hud-dx` / `--hud-dy` CSS custom properties
+ * the useDraggablePanel hook writes onto each panel root (see Phase 24's
+ * CSS-variable singleton pattern — same idea, no React re-renders during
+ * drag).
+ * ========================================================================= */
+
+/* --- Draggable panel base ------------------------------------------------ */
+
+.hud-panel-draggable {
+  --hud-dx: 0px;
+  --hud-dy: 0px;
+}
+
+/* Default composition: offset stacks directly on the panel's natural anchor. */
+.chat-panel.hud-panel-draggable,
+.stats-rail.hud-panel-draggable,
+.my-props-rail.hud-panel-draggable,
+.event-log.hud-panel-draggable,
+.game-code-corner.hud-panel-draggable,
+.hud-controls-cluster.hud-panel-draggable {
+  transform: translate(var(--hud-dx, 0px), var(--hud-dy, 0px));
+  will-change: transform;
+}
+
+/* Centered panels — keep the existing translateX(-50%) anchor. We override
+   the long-standing rule from phase24.css so the saved offset rides on top.
+   These are written with raised specificity (two classes) but identical
+   weight to the original rule, then ordered later in the cascade by virtue
+   of phase29.css being imported last. */
+.player-strip.player-dock.hud-panel-draggable {
+  transform: translate(calc(-50% + var(--hud-dx, 0px)), var(--hud-dy, 0px));
+  will-change: transform;
+}
+.action-bar.action-bar-v2.hud-panel-draggable {
+  transform: translate(calc(-50% + var(--hud-dx, 0px)), var(--hud-dy, 0px));
+  will-change: transform;
+}
+
+/* While dragging — slightly lifted, brighter rim. Subtle, no jitter. */
+.hud-panel-draggable.hud-dragging {
+  filter: drop-shadow(0 12px 28px rgba(0,0,0,0.55))
+          drop-shadow(0 0 0.5px rgba(212, 175, 55, 0.6));
+  cursor: grabbing !important;
+}
+body.hud-drag-active,
+body.hud-drag-active * {
+  user-select: none;
+  cursor: grabbing !important;
+}
+
+/* --- Drag handle --------------------------------------------------------- */
+
+.hud-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  color: rgba(212, 175, 55, 0.6);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(212, 175, 55, 0.2);
+  border-radius: 6px;
+  cursor: grab;
+  pointer-events: auto;
+  transition: color 160ms ease, background-color 160ms ease, border-color 160ms ease, transform 160ms ease;
+  flex: 0 0 auto;
+  touch-action: none;
+}
+.hud-drag-handle:hover {
+  color: var(--accent-gold);
+  background: rgba(212, 175, 55, 0.10);
+  border-color: rgba(212, 175, 55, 0.45);
+}
+.hud-drag-handle:active,
+.hud-dragging .hud-drag-handle {
+  color: var(--accent-gold-bright);
+  background: rgba(212, 175, 55, 0.18);
+  border-color: rgba(212, 175, 55, 0.55);
+  cursor: grabbing;
+  transform: scale(0.96);
+}
+
+/* Compact inline grip (used inside corner widgets). */
+.hud-drag-handle-inline {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  margin-right: 4px;
+}
+
+/* Floating top-edge grip — for panels where the handle hovers above the
+   panel root (player strip, action bar). */
+.hud-drag-handle-floating {
+  position: absolute;
+  top: -22px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 64px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(10, 18, 32, 0.55);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(212, 175, 55, 0.22);
+  color: rgba(212, 175, 55, 0.55);
+  pointer-events: auto;
+  z-index: 4;
+  cursor: grab;
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+.player-strip.hud-panel-draggable:hover .hud-drag-handle-floating,
+.player-strip.hud-panel-draggable.hud-dragging .hud-drag-handle-floating,
+.action-bar.hud-panel-draggable:hover .hud-drag-handle-floating,
+.action-bar.hud-panel-draggable.hud-dragging .hud-drag-handle-floating {
+  opacity: 1;
+}
+.hud-drag-handle-floating:hover {
+  color: var(--accent-gold);
+  border-color: rgba(212, 175, 55, 0.55);
+}
+
+/* The action-bar version anchors below the bar instead of above — the bar
+   sits at the bottom of the screen so an above-handle is fine, but lift it
+   higher so it doesn't get clipped by the bar's own shadow. */
+.action-bar .hud-drag-handle-floating {
+  top: -16px;
+}
+
+/* Side-grip (for rails like Chat / Stats / My Properties / EventLog) — small
+   pill anchored to the panel header so it doesn't steal click area from
+   internal toggles like .chat-header or .stats-toggle. */
+.hud-drag-handle-rail {
+  position: absolute;
+  z-index: 3;
+  width: 22px;
+  height: 22px;
+}
+.chat-panel .hud-drag-handle-rail        { top: 6px; right: 8px; }
+.stats-rail .hud-drag-handle-rail        { top: 6px; right: 8px; }
+.my-props-rail .hud-drag-handle-rail     { top: 6px; right: 8px; }
+.event-log .hud-drag-handle-rail         { top: 4px; right: 6px; }
+
+/* --- HUD controls cluster (top-right pill bar) --------------------------- */
+
+.hud-controls-cluster {
+  position: fixed;
+  top: 14px;
+  right: 14px;
+  z-index: 95;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 6px 5px 8px;
+  background: rgba(10, 18, 32, 0.55);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  border: 1px solid rgba(212, 175, 55, 0.22);
+  border-radius: 999px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45),
+              inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  font-family: "Inter", sans-serif;
+}
+
+.hud-controls-cluster-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Override individual fixed-positioning of the toggles when nested inside
+   the cluster. Specificity (.hud-controls-cluster .sfx-toggle = 2 classes)
+   beats the original (.sfx-toggle = 1 class) without !important. */
+.hud-controls-cluster .sfx-toggle,
+.hud-controls-cluster .ambient-toggle,
+.hud-controls-cluster .cinematic-toggle,
+.hud-controls-cluster .daynight-pill,
+.hud-controls-cluster .hud-compact-toggle {
+  position: relative;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  left: auto;
+  z-index: auto;
+  margin: 0;
+}
+
+/* Tighten visual rhythm inside the cluster. */
+.hud-controls-cluster .sfx-toggle,
+.hud-controls-cluster .ambient-toggle,
+.hud-controls-cluster .cinematic-toggle,
+.hud-controls-cluster .hud-compact-toggle {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.hud-controls-cluster .daynight-pill {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.hud-controls-cluster .hud-drag-handle-cluster {
+  width: 18px;
+  height: 22px;
+  border: none;
+  background: transparent;
+  color: rgba(212, 175, 55, 0.45);
+  border-radius: 4px;
+}
+.hud-controls-cluster .hud-drag-handle-cluster:hover {
+  color: var(--accent-gold);
+  background: rgba(212, 175, 55, 0.10);
+}
+
+/* Layout reset pill. */
+.hud-layout-reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 175, 55, 0.18);
+  background: rgba(255, 255, 255, 0.03);
+  color: rgba(212, 175, 55, 0.85);
+  cursor: pointer;
+  transition: color 160ms ease, transform 160ms ease, border-color 160ms ease, background-color 160ms ease;
+}
+.hud-layout-reset:hover {
+  color: var(--accent-gold-bright);
+  border-color: rgba(212, 175, 55, 0.55);
+  background: rgba(212, 175, 55, 0.10);
+  transform: rotate(-12deg);
+}
+.hud-layout-reset:active { transform: scale(0.94); }
+
+/* Game-code corner now has its own internal drag-handle pill. Override the
+   inline `position: fixed; top: 12px; right: 12px;` from index.html so this
+   panel can move freely. The cluster occupies the right edge already, so
+   default the code corner just below it on the left side of the cluster. */
+.game-code-corner.game-code-corner-v2 {
+  top: 14px !important;
+  right: auto !important;
+  left: 14px !important;
+  z-index: 92 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+}
+
+/* --- Player dock + action bar — drag handle composition ------------------ */
+
+/* Both centered panels need `position: relative` semantics on their root so
+   the absolutely-positioned drag handle has somewhere to anchor. They are
+   already `position: fixed` (positioned-block context), so the handle's
+   `position: absolute` works without changes. */
+
+.player-strip.hud-panel-draggable,
+.action-bar.hud-panel-draggable {
+  /* Pointer-events for dock are 'none' on the strip itself (so children
+     receive events). Re-enable on the floating drag handle explicitly. */
+  position: fixed;
+}
+
+/* --- Player identity (color dot + token icon + name) --------------------- */
+
+.player-ident {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: "Inter", sans-serif;
+  white-space: nowrap;
+}
+.player-ident-name {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.player-ident-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 2px;
+  border-radius: 6px;
+  background: linear-gradient(180deg, rgba(255,255,255,0.04), rgba(0,0,0,0.18));
+  border: 1px solid currentColor;
+  filter: drop-shadow(0 1px 2px rgba(0,0,0,0.45));
+}
+.player-ident-chip > svg { display: block; }
+.player-ident-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.token-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1px solid currentColor;
+  background: linear-gradient(180deg, rgba(255,255,255,0.04), rgba(0,0,0,0.20));
+  flex: 0 0 auto;
+  filter: drop-shadow(0 1px 2px rgba(0,0,0,0.45));
+}
+.token-chip > svg { display: block; }
+.token-chip-fallback {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+
+/* --- Token integration in the player dock cards -------------------------- */
+
+/* Replace the avatar's plain initial with the token icon. The avatar still
+   renders its color background (initial element is now styled smaller as a
+   tiny corner-fade for accent). */
+.player-strip .dock-card .dock-avatar-token {
+  position: absolute;
+  inset: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.96);
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.65));
+  pointer-events: none;
+}
+.player-strip .dock-card .dock-avatar-token > svg {
+  width: 78%;
+  height: 78%;
+}
+.player-strip .dock-card .dock-avatar {
+  position: relative;
+}
+.player-strip .dock-card .dock-avatar-initial {
+  font-size: 9px;
+  position: absolute;
+  bottom: -1px;
+  right: -1px;
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 50%;
+  width: 13px;
+  height: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  letter-spacing: 0;
+  color: rgba(255, 255, 255, 0.92);
+  border: 1px solid currentColor;
+}
+
+/* Piece label under the player name. */
+.player-strip .dock-card-piece {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: "Inter", sans-serif;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.55);
+  margin-top: 2px;
+}
+.player-strip .dock-card-piece > svg {
+  color: currentColor;
+  opacity: 0.85;
+}
+
+/* --- Token integration in chat author labels ----------------------------- */
+
+.chat-message-author-ident {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  margin-right: 4px;
+}
+.chat-message-author-ident .token-chip {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+}
+.chat-message-author-ident .player-ident-name {
+  font-weight: 600;
+}
+
+/* --- Achievement toast — token chip prefix ------------------------------- */
+
+.achievement-toast .achievement-player-ident {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 6px;
+}
+
+/* --- Trade UX — partner pickers / chips with token --------------------- */
+
+.trade-v2-partner .trade-v2-partner-token {
+  display: inline-flex;
+  margin-left: 8px;
+  color: var(--accent-gold);
+  opacity: 0.78;
+}
+.trade-v2-partner-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.trade-v2-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.trade-v2-target .token-chip {
+  width: 18px;
+  height: 18px;
+}
+
+/* --- Win celebration scoreboard — token icon column --------------------- */
+
+.winx-scoreboard .winx-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.winx-scoreboard .winx-name-cell .token-chip {
+  width: 18px;
+  height: 18px;
+}
+
+/* --- Lobby player list — show piece pill -------------------------------- */
+
+.player-row .player-ident {
+  margin-left: 6px;
+}
+
+/* --- Mobile / narrow viewport --------------------------------------------
+   Keep panels on a single column stack and disable the drag-induced offsets
+   so a saved layout from desktop doesn't strand panels off-screen. */
+@media (max-width: 640px) {
+  .hud-panel-draggable {
+    --hud-dx: 0px !important;
+    --hud-dy: 0px !important;
+  }
+  .hud-drag-handle,
+  .hud-drag-handle-floating,
+  .hud-drag-handle-rail {
+    display: none !important;
+  }
+  .hud-controls-cluster {
+    flex-wrap: wrap;
+    max-width: calc(100vw - 28px);
+  }
+}
+
+/* --- Win celebration overrides ------------------------------------------
+   Phase 26 hides background panels with display:none — make sure their
+   transform offsets aren't recomputed mid-celebration (the offsets stay
+   intact via CSS variables, but we explicitly null out the will-change
+   so we don't promote dead layers to GPU). */
+body.winx-active .hud-panel-draggable {
+  will-change: auto;
+}

@@ -1,12 +1,19 @@
 // Types shared between client and server.
 // KEEP IN SYNC with server/src/index.ts (Player + Room + GameState).
 
+import type { PieceId } from "./tokens";
+
 export type Phase = "lobby" | "in-game";
 
 export interface Player {
   socketId: string;
   name: string;
   color: string;
+  /** Phase 29: server-assigned token piece (top hat, race car, …). The lobby
+   *  picker for letting users choose lands in Phase 32 — for now this field
+   *  is auto-assigned per seat order on join. Optional only for backward
+   *  compatibility; the server always sets it. */
+  piece?: PieceId;
   isHost: boolean;
   disconnected?: boolean;
 }
@@ -20,6 +27,8 @@ export interface GamePlayer {
   socketId: string;
   name: string;
   color: string;
+  /** Phase 29: copied from Player.piece into game state at start. */
+  piece?: PieceId;
   position: number;
   money: number;
   inJail: boolean;

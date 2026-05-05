@@ -45,10 +45,37 @@ const HOST = "127.0.0.1";
 
 type Phase = "lobby" | "in-game";
 
+// Phase 29: token piece. Auto-assigned per seat order on join — Phase 32
+// will replace this with a real lobby picker.
+type PieceId =
+  | "top-hat"
+  | "race-car"
+  | "dog"
+  | "thimble"
+  | "iron"
+  | "wheelbarrow"
+  | "boot"
+  | "battleship";
+
+const PIECE_ORDER: readonly PieceId[] = [
+  "top-hat", "race-car", "dog", "thimble",
+  "iron",    "wheelbarrow", "boot", "battleship",
+] as const;
+
+function autoPickPiece(used: ReadonlyArray<PieceId | undefined>): PieceId {
+  const taken = new Set<PieceId>();
+  for (const u of used) if (u) taken.add(u);
+  for (const p of PIECE_ORDER) if (!taken.has(p)) return p;
+  return "top-hat";
+}
+
 interface Player {
   socketId: string;
   name: string;
   color: string;
+  /** Phase 29: token piece, auto-assigned on join. Optional only for tests
+   *  fabricating Player[] inline — the lobby flow always assigns one. */
+  piece?: PieceId;
   isHost: boolean;
   // Set when the underlying socket disconnects mid-game. Phase 3 has no rejoin.
   disconnected?: boolean;
@@ -63,6 +90,9 @@ interface GamePlayer {
   socketId: string;
   name: string;
   color: string;
+  /** Phase 29: copied from Player.piece when game starts. Optional for tests
+   *  that synthesize GamePlayer[] inline. */
+  piece?: PieceId;
   position: number;
   money: number;
   inJail: boolean;
@@ -238,6 +268,8 @@ interface ChatMessage {
   authorId: string;
   name: string;
   color: string;
+  /** Phase 29: author's token piece, surfaced inline in chat. */
+  piece?: PieceId;
   text: string;
   ts: number;
 }
@@ -377,6 +409,9 @@ function unlockAchievement(
   io.to(room.code).emit("achievement:unlock", {
     playerId: player.socketId,
     playerName: player.name,
+    // Phase 29: include color + piece so toasts can render the player chip.
+    playerColor: player.color,
+    piece: player.piece,
     key,
   });
 }
@@ -465,6 +500,9 @@ function initGameState(players: Player[]): GameState {
       socketId: p.socketId,
       name: p.name,
       color: p.color,
+      // Phase 29: snapshot piece into game state (immutable for the duration
+      // of the game).
+      piece: p.piece,
       position: 0,
       money: STARTING_MONEY,
       inJail: false,
@@ -1458,9 +1496,11 @@ io.on("connection", (socket: Socket) => {
     }
 
     const code = genCode();
+    // Phase 29: host gets first piece in canonical order (top-hat).
+    const piece: PieceId = autoPickPiece([]);
     const room: Room = {
       code,
-      players: [{ socketId: socket.id, name, color, isHost: true }],
+      players: [{ socketId: socket.id, name, color, piece, isHost: true }],
       phase: "lobby",
       createdAt: Date.now(),
       gameState: null,
@@ -1500,7 +1540,9 @@ io.on("connection", (socket: Socket) => {
       if (prev) socket.leave(prev);
     }
 
-    room.players.push({ socketId: socket.id, name, color, isHost: false });
+    // Phase 29: assign first piece not already taken in the room.
+    const piece: PieceId = autoPickPiece(room.players.map((p) => p.piece));
+    room.players.push({ socketId: socket.id, name, color, piece, isHost: false });
     // Phase 15: ensure stats slot exists for newcomer.
     if (!room.playerStats[socket.id]) room.playerStats[socket.id] = emptyStats();
     playerSockets.set(socket.id, codeRaw);
@@ -2285,6 +2327,9 @@ io.on("connection", (socket: Socket) => {
       authorId: me.socketId,
       name: me.name,
       color: me.color,
+      // Phase 29: stamp the author's token piece on each message so chat can
+      // render it inline (and stays correct when re-replayed via history).
+      piece: me.piece,
       text,
       ts: Date.now(),
     };

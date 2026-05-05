@@ -23,6 +23,7 @@
 //
 // Server protocol unchanged.
 
+import type { RefObject } from "react";
 import { useEffect, useMemo, useState } from "react";
 import type {
   BuildingState, GamePlayer, GameState, LastCardDrawn, Player,
@@ -35,8 +36,12 @@ import {
   IconHandshake, IconSwap, IconArrowRight, IconArrowLeft,
   IconClose, IconCheck, IconCaretRight, IconCaretLeft, IconCaretDown,
   IconWarn, IconBag, IconPin, IconStar, IconHost, IconDie, IconDice, IconHouseRow,
+  IconGrip, TokenIcon,
 } from "./Icons";
 import { HudPrefs, useHudPref } from "./HudPrefs";
+import { useDraggablePanel } from "./useDraggablePanel";
+import { TokenChip, PlayerIdentity } from "./PlayerIdentity";
+import { pieceName } from "./tokens";
 
 // ---------------------------------------------------------------------------
 // <Money /> — numerical money rendering with the IconCash glyph instead of $.
@@ -84,6 +89,8 @@ interface PlayerStripProps {
 export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, ownership, building, moneyPulses }: PlayerStripProps) {
   const [openOwnerId, setOpenOwnerId] = useState<string | null>(null);
   const [compact] = useHudPref("compact");
+  // Phase 29: drag-to-reposition the whole player dock as a single panel.
+  const { panelRef, handleRef } = useDraggablePanel<HTMLDivElement, HTMLSpanElement>("playerStrip");
 
   const ownedByPlayer: Record<string, number[]> = {};
   for (const [tileIdxStr, ownerId] of Object.entries(ownership)) {
@@ -95,7 +102,19 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
   }
 
   return (
-    <div className={`player-strip player-dock ${compact ? "player-dock-compact" : ""}`}>
+    <div
+      ref={panelRef as RefObject<HTMLDivElement>}
+      className={`player-strip player-dock hud-panel-draggable ${compact ? "player-dock-compact" : ""}`}
+    >
+      <span
+        ref={handleRef as RefObject<HTMLSpanElement>}
+        className="hud-drag-handle hud-drag-handle-floating"
+        title="Drag to move player dock"
+        aria-label="Drag to move player dock"
+        role="button"
+      >
+        <IconGrip size={14} />
+      </span>
       {players.map((p, i) => {
         const isActive = i === currentTurnIdx;
         const isSelf = p.socketId === selfId;
@@ -129,6 +148,13 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
 
             <div className="pcard-row dock-card-row">
               <span className="dot dock-avatar" style={{ background: p.color }}>
+                {/* Phase 29: token icon overlays the avatar disc when a piece is
+                    assigned. Initial drops to a small corner badge. */}
+                {p.piece ? (
+                  <span className="dock-avatar-token" aria-hidden>
+                    <TokenIcon piece={p.piece} size={26} />
+                  </span>
+                ) : null}
                 <span className="dock-avatar-initial">{p.name.slice(0, 1).toUpperCase()}</span>
                 {isActive && (
                   <span className="dock-avatar-ring" aria-hidden />
@@ -136,6 +162,12 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
               </span>
               <span className="dock-card-ident">
                 <span className="pcard-name dock-name">{p.name}</span>
+                {p.piece && (
+                  <span className="dock-card-piece" title={pieceName(p.piece)}>
+                    <TokenIcon piece={p.piece} size={11} />
+                    <span>{pieceName(p.piece)}</span>
+                  </span>
+                )}
                 <span className="dock-card-tags">
                   {isSelf && <span className="tag tag-you">YOU</span>}
                   {isHost && (
@@ -265,6 +297,8 @@ export function MyPropertiesPanel({ selfId, myMoney, ownership, building, onBuil
     if (typeof v === "function") HudPrefs.propsOpen.set((v as (o: boolean) => boolean)(open));
     else HudPrefs.propsOpen.set(v);
   };
+  // Phase 29: rail is draggable.
+  const { panelRef, handleRef } = useDraggablePanel<HTMLDivElement, HTMLSpanElement>("myProps");
 
   const owned = useMemo(() => {
     const o: number[] = [];
@@ -276,7 +310,19 @@ export function MyPropertiesPanel({ selfId, myMoney, ownership, building, onBuil
   }, [ownership, selfId]);
 
   return (
-    <div className={`my-props-rail glass-v2 ${open ? "" : "my-props-rail-closed"}`}>
+    <div
+      ref={panelRef as RefObject<HTMLDivElement>}
+      className={`my-props-rail glass-v2 hud-panel-draggable ${open ? "" : "my-props-rail-closed"}`}
+    >
+      <span
+        ref={handleRef as RefObject<HTMLSpanElement>}
+        className="hud-drag-handle hud-drag-handle-rail"
+        title="Drag to move properties panel"
+        aria-label="Drag to move properties panel"
+        role="button"
+      >
+        <IconGrip size={11} />
+      </span>
       <button className="my-props-toggle" onClick={() => setOpen((o: boolean) => !o)}>
         <span className="my-props-toggle-caret">{open ? <IconCaretRight size={14} /> : <IconCaretLeft size={14} />}</span>
         <span><IconBag size={14} /> My Properties</span>
@@ -508,9 +554,23 @@ export function DicePanel({ gameState, selfId, onRoll, rolling, onUseJailFree, o
   const inJail = isMyTurn && me?.inJail && gameState.turnPhase === "awaiting-roll";
   const jfChance = me?.jailFreeCards?.chance ?? 0;
   const jfCC = me?.jailFreeCards?.cc ?? 0;
+  // Phase 29: action-bar is draggable as a single panel (Roll + Trade move together).
+  const { panelRef, handleRef } = useDraggablePanel<HTMLDivElement, HTMLSpanElement>("actionBar");
 
   return (
-    <div className="action-bar action-bar-v2 glass-v2">
+    <div
+      ref={panelRef as RefObject<HTMLDivElement>}
+      className="action-bar action-bar-v2 glass-v2 hud-panel-draggable"
+    >
+      <span
+        ref={handleRef as RefObject<HTMLSpanElement>}
+        className="hud-drag-handle hud-drag-handle-floating"
+        title="Drag to move action bar"
+        aria-label="Drag to move action bar"
+        role="button"
+      >
+        <IconGrip size={14} />
+      </span>
       <div className="action-bar-left">
         {gameState.lastRoll && d1 != null && d2 != null && (
           <div className="action-bar-roll">
@@ -589,9 +649,25 @@ interface EventLogProps {
 }
 
 export function EventLog({ events }: EventLogProps) {
+  // Phase 29: event log is draggable. We always mount the panel (even when
+  // empty) so the drag handle stays available and the user's saved offset
+  // applies as soon as a row appears.
+  const { panelRef, handleRef } = useDraggablePanel<HTMLDivElement, HTMLSpanElement>("eventLog");
   if (!events.length) return null;
   return (
-    <div className="event-log glass-v2">
+    <div
+      ref={panelRef as RefObject<HTMLDivElement>}
+      className="event-log glass-v2 hud-panel-draggable"
+    >
+      <span
+        ref={handleRef as RefObject<HTMLSpanElement>}
+        className="hud-drag-handle hud-drag-handle-rail"
+        title="Drag to move event log"
+        aria-label="Drag to move event log"
+        role="button"
+      >
+        <IconGrip size={11} />
+      </span>
       {events.slice(-6).map((e, i, arr) => (
         <div key={i} className="event-row" style={{ opacity: 0.4 + (0.6 * (i + 1)) / arr.length }}>{e}</div>
       ))}
@@ -1006,10 +1082,14 @@ export function SimpleTradeModal(props: SimpleTradeModalProps) {
                 >
                   <span className="trade-v2-partner-dot" style={{ background: p.color }} />
                   <div className="trade-v2-partner-info">
-                    <div className="trade-v2-partner-name">{p.name}</div>
+                    <div className="trade-v2-partner-name">
+                      <span>{p.name}</span>
+                      <TokenChip piece={p.piece} color={p.color} size={11} />
+                    </div>
                     <div className="trade-v2-partner-meta">
                       <Money value={p.money} size={11} bare />
                       <span> · {tokens} {tokens === 1 ? "property" : "properties"}</span>
+                      {p.piece && <span> · {pieceName(p.piece)}</span>}
                     </div>
                   </div>
                   <span className="trade-v2-partner-arrow"><IconArrowRight size={16} /></span>
@@ -1036,8 +1116,13 @@ export function SimpleTradeModal(props: SimpleTradeModalProps) {
           <h2>
             <IconHandshake size={16} /> Trade with{" "}
             <span className="trade-v2-target">
-              <span className="dot" style={{ background: target?.color ?? "#888" }} />
-              {target?.name ?? "?"}
+              <TokenChip piece={target?.piece} color={target?.color ?? "#888"} size={12} />
+              <span>{target?.name ?? "?"}</span>
+              {target?.piece && (
+                <span style={{ color: "rgba(255,255,255,0.55)", fontSize: 12, marginLeft: 4 }}>
+                  ({pieceName(target.piece)})
+                </span>
+              )}
             </span>
           </h2>
           <button className="btn-icon" onClick={onClose} title="Close"><IconClose size={16} /></button>
@@ -1192,8 +1277,12 @@ export function IncomingTradeModal({ trade, proposer, target: _target, onAccept,
     <div className="trade-v2-backdrop">
       <div className="trade-v2-incoming glass-v2" onClick={(e) => e.stopPropagation()}>
         <div className="trade-v2-incoming-head" style={{ borderTopColor: proposer?.color ?? "#888" }}>
-          <span className="dot" style={{ background: proposer?.color ?? "#888" }} />
-          <span><strong>{proposer?.name ?? "?"}</strong> wants to trade!</span>
+          <TokenChip piece={proposer?.piece} color={proposer?.color ?? "#888"} size={14} />
+          <span>
+            <strong>{proposer?.name ?? "?"}</strong>
+            {proposer?.piece && <em style={{ marginLeft: 4, color: "rgba(255,255,255,0.55)", fontStyle: "normal" }}>· {pieceName(proposer.piece)}</em>}
+            {" "}wants to trade!
+          </span>
         </div>
         <div className="trade-v2-incoming-body">
           <div className="trade-v2-incoming-row">
@@ -1232,8 +1321,8 @@ interface OutgoingTradeIndicatorProps {
 export function OutgoingTradeIndicator({ trade: _trade, target, onCancel }: OutgoingTradeIndicatorProps) {
   return (
     <div className="trade-outgoing-indicator glass-v2">
-      <span className="dot" style={{ background: target?.color ?? "#888" }} />
-      Waiting for {target?.name ?? "…"} to respond
+      <TokenChip piece={target?.piece} color={target?.color ?? "#888"} size={12} />
+      <span>Waiting for <strong>{target?.name ?? "…"}</strong> to respond</span>
       <button className="btn btn-ghost" onClick={onCancel} style={{ marginLeft: 12 }}>Cancel</button>
     </div>
   );
@@ -1377,7 +1466,7 @@ export function GameOverOverlay({ winnerId, players, ownership, building, onBack
                 <tr key={p.socketId} className={p.socketId === winnerId ? "scoreboard-winner" : ""}>
                   <td>{i + 1}</td>
                   <td>
-                    <span className="dot" style={{ background: p.color }} /> {p.name}
+                    <PlayerIdentity name={p.name} color={p.color} piece={p.piece} size={12} />
                     {p.socketId === winnerId && <IconCrown size={14} />}
                   </td>
                   <td><Money value={netWorth(p, ownership, building)} size={12} bare /></td>

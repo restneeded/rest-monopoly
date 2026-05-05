@@ -606,6 +606,170 @@ export function IconSpread({ size, title, ...rest }: IconProps) {
 }
 
 // ---------------------------------------------------------------------------
+// Phase 29 — token piece icons + draggable HUD chrome
+// ---------------------------------------------------------------------------
+
+import type { PieceId } from "./tokens";
+
+interface TokenIconProps {
+  piece?: PieceId | null;
+  size?: number | string;
+  title?: string;
+  className?: string;
+}
+
+/** Inline SVG for a Monopoly piece. Stroked single-color glyph (24x24 viewBox)
+ *  matching the rest of the Phase 24 icon set. Inherits `currentColor` so the
+ *  piece visually picks up the player's accent color. */
+export function TokenIcon({ piece, size = 16, title, className }: TokenIconProps) {
+  if (!piece) return null;
+  const common = baseSvg(size, { className });
+  switch (piece) {
+    case "top-hat":
+      return (
+        <svg {...common}>
+          {withTitle(title ?? "Top Hat",
+            <>
+              <path d="M3 18 H21" />
+              <path d="M5.5 18 V12 H18.5 V18" />
+              <path d="M7 12 V5.5 Q7 4 8.5 4 H15.5 Q17 4 17 5.5 V12" />
+              <path d="M5.5 14.6 H18.5" />
+            </>,
+          )}
+        </svg>
+      );
+    case "race-car":
+      return (
+        <svg {...common}>
+          {withTitle(title ?? "Race Car",
+            <>
+              <path d="M2.5 14.5 L4.2 11.5 L7.5 9.5 L12 9.5 L13.6 7.8 L17 7.8 L19.5 11 L21.5 14.5 Z" />
+              <line x1="2.5" y1="14.5" x2="21.5" y2="14.5" />
+              <circle cx="7"  cy="16.4" r="1.4" />
+              <circle cx="17" cy="16.4" r="1.4" />
+              <path d="M9.5 12 H14.5" />
+            </>,
+          )}
+        </svg>
+      );
+    case "dog":
+      return (
+        <svg {...common}>
+          {withTitle(title ?? "Dog",
+            <>
+              {/* Stylised Scottie silhouette */}
+              <path d="M4 14 V11 L5.5 9.5 L8 9 L9 7 L10.5 5.5 L11 7 L13 7 L15.5 5 L15 7.5 L17.5 8 L19 9.5 V14 H17.5 V16 H15.5 V14 H8.5 V16 H6.5 V14 Z" />
+              <circle cx="14.4" cy="9.5" r="0.5" fill="currentColor" stroke="none" />
+            </>,
+          )}
+        </svg>
+      );
+    case "thimble":
+      return (
+        <svg {...common}>
+          {withTitle(title ?? "Thimble",
+            <>
+              <path d="M7 5.5 Q7 3.5 12 3.5 Q17 3.5 17 5.5 L16.4 16 Q16.2 19 12 19 Q7.8 19 7.6 16 Z" />
+              <path d="M9 7 V14" />
+              <path d="M12 6.5 V13.5" />
+              <path d="M15 7 V14" />
+              <path d="M7.4 5.5 H16.6" />
+            </>,
+          )}
+        </svg>
+      );
+    case "iron":
+      return (
+        <svg {...common}>
+          {withTitle(title ?? "Iron",
+            <>
+              <path d="M3 16 L21 16 L18 9.5 L6 9.5 Z" />
+              <path d="M9 9.5 V7.5 Q12 5.8 15 7.5 V9.5" />
+              <line x1="6.5" y1="16" x2="17.5" y2="16" strokeOpacity="0" />
+            </>,
+          )}
+        </svg>
+      );
+    case "wheelbarrow":
+      return (
+        <svg {...common}>
+          {withTitle(title ?? "Wheelbarrow",
+            <>
+              <circle cx="7" cy="16.5" r="2" />
+              <path d="M3 10.5 L9 10.5 L11 14 L17 14 L21 9 L21.5 11 L18 14.5" />
+              <path d="M9 14 L17 14" />
+              <path d="M16 14 L20 16.5" />
+            </>,
+          )}
+        </svg>
+      );
+    case "boot":
+      return (
+        <svg {...common}>
+          {withTitle(title ?? "Boot",
+            <>
+              <path d="M7 4 L7 13 L4 13 L4 18 L20 18 L20 14 L13.5 14 L13.5 11 L17 11 L17 8 L13 8 L11 6 L11 4 Z" />
+              <path d="M7 13 L13.5 13" />
+            </>,
+          )}
+        </svg>
+      );
+    case "battleship":
+      return (
+        <svg {...common}>
+          {withTitle(title ?? "Battleship",
+            <>
+              <path d="M2 15.5 L4.2 18.5 L19.8 18.5 L22 15.5 Z" />
+              <path d="M5 15.5 V11.5 L11 11.5 V7.5 L13 7.5 V11.5 L19 11.5 V15.5" />
+              <line x1="14" y1="11.5" x2="14" y2="5" />
+              <line x1="11.5" y1="9.5" x2="13" y2="9.5" />
+              <circle cx="7.5"  cy="13.4" r="0.7" />
+              <circle cx="16.5" cy="13.4" r="0.7" />
+            </>,
+          )}
+        </svg>
+      );
+    default:
+      return null;
+  }
+}
+
+/** Drag handle grip — six-dot pattern. Used by Phase 29 draggable panels. */
+export function IconGrip({ size = 12, title, ...rest }: IconProps) {
+  return (
+    <svg {...baseSvg(size, rest)} viewBox="0 0 12 16" stroke="none" fill="currentColor">
+      {withTitle(title,
+        <>
+          <circle cx="3.5"  cy="3"  r="1.1" />
+          <circle cx="8.5"  cy="3"  r="1.1" />
+          <circle cx="3.5"  cy="8"  r="1.1" />
+          <circle cx="8.5"  cy="8"  r="1.1" />
+          <circle cx="3.5"  cy="13" r="1.1" />
+          <circle cx="8.5"  cy="13" r="1.1" />
+        </>,
+      )}
+    </svg>
+  );
+}
+
+/** "Reset layout" button glyph — a layout grid with a circular reset arrow. */
+export function IconLayoutReset({ size, title, ...rest }: IconProps) {
+  return (
+    <svg {...baseSvg(size, rest)}>
+      {withTitle(title,
+        <>
+          <rect x="3"  y="3"  width="7" height="7" rx="1" />
+          <rect x="14" y="3"  width="7" height="4" rx="1" />
+          <rect x="3"  y="14" width="4" height="7" rx="1" />
+          <path d="M21 13.5 a 4.5 4.5 0 1 1 -3.5 -2.4" />
+          <path d="M21 11 V13.5 H18.5" />
+        </>,
+      )}
+    </svg>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 

@@ -1,11 +1,12 @@
 import { Sfx } from "./Sfx";
-import { SfxToggle } from "./SfxToggle";
 import { Ambient } from "./Ambient";
-import { AmbientToggle } from "./AmbientToggle";
-import { DayNightIndicator } from "./DayNightCycle";
-import { CinematicToggle } from "./CameraDirector";
-import { HudCompactToggle } from "./HudPrefs";
 import { HudTintBridge } from "./HudTintBridge";
+// Phase 29: HudControlsCluster groups the SFX/Ambient/Cinematic/DayNight/
+// HudCompact pills + Layout-Reset into one draggable cluster. GameCodeCorner
+// extracts the room-code chip into its own draggable panel.
+import { HudControlsCluster, GameCodeCorner } from "./HudControls";
+import { TokenChip } from "./PlayerIdentity";
+import { pieceName } from "./tokens";
 // Phase 13 root component. View states: landing -> lobby -> in-game.
 // HUD reorganized: top-row player cards, big bottom action bar with
 // integrated Roll/Trade/Wait, right-rail My Properties, left-bottom event log.
@@ -532,16 +533,8 @@ export default function App() {
           <Suspense fallback={null}><MoneyFlow gameState={room.gameState} /></Suspense>
 
           <HudTintBridge />
-          <SfxToggle />
-          <DayNightIndicator />
-          <AmbientToggle />
-          <CinematicToggle />
-          <HudCompactToggle />
-          <div className="game-code-corner game-code-corner-v2">
-            <span className="game-code-label">CODE</span>
-            <span className="mono game-code-value">{room.code}</span>
-            <button className="btn btn-ghost btn-leave-mini" onClick={onLeave}>Leave</button>
-          </div>
+          <HudControlsCluster />
+          <GameCodeCorner code={room.code} onLeave={onLeave} />
 
           <PlayerStrip
             players={room.gameState.players}
@@ -601,9 +594,17 @@ export default function App() {
 
           {otherDeciding && gs?.pendingPurchase && (
             <div className="other-deciding">
-              <span className="dot" style={{ background: otherDeciding.color }} />
-              {otherDeciding.name} is deciding whether to buy{" "}
-              <strong>{tileNameForIdx(gs.pendingPurchase.tileIdx)}</strong>…
+              <TokenChip piece={otherDeciding.piece} color={otherDeciding.color} size={12} />
+              <span style={{ marginLeft: 6 }}>
+                <strong>{otherDeciding.name}</strong>
+                {otherDeciding.piece && (
+                  <em style={{ marginLeft: 4, color: "rgba(255,255,255,0.55)", fontStyle: "normal" }}>
+                    · {pieceName(otherDeciding.piece)}
+                  </em>
+                )}{" "}
+                is deciding whether to buy{" "}
+                <strong>{tileNameForIdx(gs.pendingPurchase.tileIdx)}</strong>…
+              </span>
             </div>
           )}
 

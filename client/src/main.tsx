@@ -5,6 +5,8 @@ import App from "./App";
 import "./design-system.css";
 import "./phase24.css";
 import "./phase26.css";
+// Phase 29: draggable HUD panels + token identity.
+import "./phase29.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

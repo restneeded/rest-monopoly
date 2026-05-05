@@ -33,6 +33,8 @@ import {
 } from "./Phase15Panels";
 import type { BuildingState, GamePlayer } from "./types";
 import { Sfx } from "./Sfx";
+import { TokenChip } from "./PlayerIdentity";
+import { pieceName } from "./tokens";
 
 interface WinCelebrationProps {
   winnerId: string | null;
@@ -181,8 +183,13 @@ export function WinCelebration({
                   >
                     <td className="winx-rank">{i + 1}</td>
                     <td className="winx-name-cell">
-                      <span className="winx-dot" style={{ background: p.color }} />
+                      <TokenChip piece={p.piece} color={p.color} size={12} title={p.piece ? `${p.name} · ${pieceName(p.piece)}` : p.name} />
                       <span>{p.name}</span>
+                      {p.piece && (
+                        <span style={{ marginLeft: 4, fontSize: 10, letterSpacing: "0.08em", textTransform: "uppercase", color: "rgba(255,255,255,0.45)" }}>
+                          {pieceName(p.piece)}
+                        </span>
+                      )}
                       {isWinner && <IconCrown size={14} />}
                     </td>
                     <td><Money value={netWorth(p, ownership, building)} size={12} bare /></td>
