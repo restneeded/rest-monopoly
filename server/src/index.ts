@@ -348,7 +348,7 @@ const NAME_MAX = 16;
 const CODE_LEN = 6;
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
-const STARTING_MONEY = 1500;
+const STARTING_MONEY = 2000;
 const PASS_GO_AWARD = 200;
 const JAIL_FINE = 50;
 const JAIL_TILE = 10;
@@ -416,6 +416,24 @@ function notifyPaymentIn(
   if (!io) return;
   if (amount <= 0) return;
   io.to(recipientSocketId).emit("payment:received", { amount, reason });
+}
+
+/**
+ * Phase 35: mirror of notifyPaymentIn for the payer. Whenever a player loses
+ * money — rent owed, taxes, card pay-bank/pay-each, deferred debt settled —
+ * the server emits payment:sent so the client can paint a red "you paid"
+ * toast + screen flash. Goal is zero ambiguity for either party that money
+ * just changed hands. No-op when amount<=0 or io is missing.
+ */
+function notifyPaymentOut(
+  io: SocketIOServer | undefined,
+  payerSocketId: string,
+  amount: number,
+  reason: string,
+): void {
+  if (!io) return;
+  if (amount <= 0) return;
+  io.to(payerSocketId).emit("payment:sent", { amount, reason });
 }
 
 // ---------- Phase 15 helpers ----------------------------------------------
@@ -633,6 +651,10 @@ function tryDeductOrPend(
     } else if (room) {
       trackMoneyDelta(room, debtor.socketId, -amount);
     }
+    // Phase 35: notify the payer with a "you paid" toast (red variant +
+    // screen flash). Fires regardless of creditor — paying the bank still
+    // hurts and should register.
+    notifyPaymentOut(io, debtor.socketId, amount, reason);
     return true;
   }
   // Insufficient — pend. Money flow tracking deferred until settle/bankrupt.
@@ -845,8 +867,15 @@ function executeTrade(
 
   // Phase 34: notify each side that received cash. Properties/jail-free cards
   // don't trigger a cash toast — only money in does.
-  if (trade.give.money > 0) notifyPaymentIn(io, target.socketId, trade.give.money, `trade with ${proposer.name}`);
-  if (trade.want.money > 0) notifyPaymentIn(io, proposer.socketId, trade.want.money, `trade with ${target.name}`);
+  // Phase 35: also toast the payer side of each cash leg.
+  if (trade.give.money > 0) {
+    notifyPaymentIn(io, target.socketId, trade.give.money, `trade with ${proposer.name}`);
+    notifyPaymentOut(io, proposer.socketId, trade.give.money, `trade with ${target.name}`);
+  }
+  if (trade.want.money > 0) {
+    notifyPaymentIn(io, proposer.socketId, trade.want.money, `trade with ${target.name}`);
+    notifyPaymentOut(io, target.socketId, trade.want.money, `trade with ${proposer.name}`);
+  }
 
   // Properties: proposer → target.
   for (const idx of trade.give.properties) {
@@ -1121,6 +1150,9 @@ function applyCurrentCardEffect(gs: GameState, room?: Room, io?: SocketIOServer)
       }
       player.money -= total;
       if (room && total > 0) trackMoneyDelta(room, player.socketId, -total);
+      // Phase 35: single "you paid" toast for the active player covering the
+      // total outflow. Each opponent already gets their own payment:received.
+      if (total > 0) notifyPaymentOut(io, player.socketId, total, "card to each player");
       events.push(`${player.name} paid $${effect.amount} to each player ($${total} total)`);
       if (player.money < 0) {
         const deficit = -player.money;
@@ -1145,6 +1177,9 @@ function applyCurrentCardEffect(gs: GameState, room?: Room, io?: SocketIOServer)
         if (other.disconnected || other.bankrupt) continue;
         other.money -= effect.amount;
         if (room) trackMoneyDelta(room, other.socketId, -effect.amount);
+        // Phase 35: each opponent loses money to the active player — toast
+        // them too so they feel it.
+        notifyPaymentOut(io, other.socketId, effect.amount, `card to ${player.name}`);
         total += effect.amount;
       }
       player.money += total;
@@ -2255,6 +2290,9 @@ io.on("connection", (socket: Socket) => {
         notifyPaymentIn(io, cred.socketId, pp.amount, pp.reason);
       }
     }
+    // Phase 35: matching "you paid" toast for the debtor when they finally
+    // settle a deferred debt (rent shortfall etc.).
+    notifyPaymentOut(io, debtor.socketId, pp.amount, pp.reason);
     const credName = pp.creditor === "bank"
       ? "the bank"
       : gs.players.find((p) => p.socketId === pp.creditor)?.name ?? "creditor";

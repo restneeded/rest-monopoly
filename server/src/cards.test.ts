@@ -93,7 +93,7 @@ console.log("\n== pay-bank deducts amount ==");
   forceNextChance(gs, 13); // "Speeding fine $15"
   beginCardDraw(gs, "chance");
   applyCurrentCardEffect(gs);
-  assertEq("speeding fine", gs.players[0].money, 1500 - 15);
+  assertEq("speeding fine", gs.players[0].money, 2000 - 15);
 }
 
 console.log("\n== receive-each: collects from all others ==");
@@ -103,10 +103,10 @@ console.log("\n== receive-each: collects from all others ==");
   forceNextCC(gs, 9); // "It is your birthday. Collect $10 from each player."
   beginCardDraw(gs, "cc");
   applyCurrentCardEffect(gs);
-  assertEq("birthday collector", gs.players[0].money, 1500 + 30);
-  assertEq("birthday giver 1", gs.players[1].money, 1500 - 10);
-  assertEq("birthday giver 2", gs.players[2].money, 1500 - 10);
-  assertEq("birthday giver 3", gs.players[3].money, 1500 - 10);
+  assertEq("birthday collector", gs.players[0].money, 2000 + 30);
+  assertEq("birthday giver 1", gs.players[1].money, 2000 - 10);
+  assertEq("birthday giver 2", gs.players[2].money, 2000 - 10);
+  assertEq("birthday giver 3", gs.players[3].money, 2000 - 10);
 }
 
 console.log("\n== pay-each: chairman of the board ==");
@@ -116,9 +116,9 @@ console.log("\n== pay-each: chairman of the board ==");
   forceNextChance(gs, 15); // "Pay each player $50"
   beginCardDraw(gs, "chance");
   applyCurrentCardEffect(gs);
-  assertEq("chairman pays $100 total (3p)", gs.players[0].money, 1500 - 100);
-  assertEq("recipient 1 +$50", gs.players[1].money, 1550);
-  assertEq("recipient 2 +$50", gs.players[2].money, 1550);
+  assertEq("chairman pays $100 total (3p)", gs.players[0].money, 2000 - 100);
+  assertEq("recipient 1 +$50", gs.players[1].money, 2050);
+  assertEq("recipient 2 +$50", gs.players[2].money, 2050);
 }
 
 console.log("\n== move-to-tile with passGo awards $200 ==");
@@ -129,7 +129,7 @@ console.log("\n== move-to-tile with passGo awards $200 ==");
   beginCardDraw(gs, "chance");
   applyCurrentCardEffect(gs);
   assertEq("advanced to GO", gs.players[0].position, 0);
-  assertEq("got $200", gs.players[0].money, 1500 + 200);
+  assertEq("got $200", gs.players[0].money, 2000 + 200);
 }
 
 console.log("\n== move-to-tile Boardwalk no-passGo (only forward) ==");
@@ -140,7 +140,7 @@ console.log("\n== move-to-tile Boardwalk no-passGo (only forward) ==");
   beginCardDraw(gs, "chance");
   applyCurrentCardEffect(gs);
   assertEq("advanced to Boardwalk", gs.players[0].position, 39);
-  assertEq("no $200", gs.players[0].money, 1500);
+  assertEq("no $200", gs.players[0].money, 2000);
 }
 
 console.log("\n== move-to-nearest railroad: 7 → 15 ==");
@@ -162,7 +162,7 @@ console.log("\n== move-to-nearest railroad: 36 → 5 (wrap, $200 pass GO) ==");
   beginCardDraw(gs, "chance");
   applyCurrentCardEffect(gs);
   assertEq("wrapped to Reading RR", gs.players[0].position, 5);
-  assertEq("got $200 pass-GO", gs.players[0].money, 1500 + 200);
+  assertEq("got $200 pass-GO", gs.players[0].money, 2000 + 200);
 }
 
 console.log("\n== go-to-jail card ==");
@@ -176,7 +176,7 @@ console.log("\n== go-to-jail card ==");
   assertTrue("inJail set", gs.players[0].inJail === true);
   assertEq("jailTurns reset", gs.players[0].jailTurns, 0);
   // Should not have collected pass-GO money.
-  assertEq("no $200 from passGo", gs.players[0].money, 1500);
+  assertEq("no $200 from passGo", gs.players[0].money, 2000);
 }
 
 console.log("\n== move-relative -3 ==");
@@ -187,7 +187,7 @@ console.log("\n== move-relative -3 ==");
   beginCardDraw(gs, "chance");
   applyCurrentCardEffect(gs);
   assertEq("moved back 3", gs.players[0].position, 33);
-  assertEq("no money change yet", gs.players[0].money, 1500);
+  assertEq("no money change yet", gs.players[0].money, 2000);
 }
 
 console.log("\n== get-out-of-jail-free held in player state ==");
@@ -245,7 +245,7 @@ console.log("\n== bank-error-in-favor (CC #1) credits $200 ==");
   forceNextCC(gs, 1);
   beginCardDraw(gs, "cc");
   applyCurrentCardEffect(gs);
-  assertEq("bank error", gs.players[0].money, 1500 + 200);
+  assertEq("bank error", gs.players[0].money, 2000 + 200);
 }
 
 console.log("\n== repairs is $0 with no houses/hotels ==");
@@ -255,7 +255,7 @@ console.log("\n== repairs is $0 with no houses/hotels ==");
   forceNextChance(gs, 12); // "general repairs"
   beginCardDraw(gs, "chance");
   applyCurrentCardEffect(gs);
-  assertEq("repairs no-op", gs.players[0].money, 1500);
+  assertEq("repairs no-op", gs.players[0].money, 2000);
 }
 
 console.log("\n== Phase 7: repairs cards deduct based on houses/hotels ==");
@@ -275,7 +275,7 @@ console.log("\n== Phase 7: repairs cards deduct based on houses/hotels ==");
   forceNextChance(gs, 12);
   beginCardDraw(gs, "chance");
   applyCurrentCardEffect(gs);
-  assertEq("Chance repairs: 75 + 100", gs.players[0].money, 1500 - 175);
+  assertEq("Chance repairs: 75 + 100", gs.players[0].money, 2000 - 175);
 }
 {
   // Same setup, CC street repairs: $40/house + $115/hotel = 120 + 115 = 235.
@@ -290,7 +290,7 @@ console.log("\n== Phase 7: repairs cards deduct based on houses/hotels ==");
   forceNextCC(gs, 14); // street repairs
   beginCardDraw(gs, "cc");
   applyCurrentCardEffect(gs);
-  assertEq("CC repairs: 120 + 115", gs.players[0].money, 1500 - 235);
+  assertEq("CC repairs: 120 + 115", gs.players[0].money, 2000 - 235);
 }
 {
   // Player owns properties of someone else in addition — repairs only count own.
@@ -305,7 +305,7 @@ console.log("\n== Phase 7: repairs cards deduct based on houses/hotels ==");
   forceNextChance(gs, 12);
   beginCardDraw(gs, "chance");
   applyCurrentCardEffect(gs);
-  assertEq("repairs only own: -$25", gs.players[0].money, 1500 - 25);
+  assertEq("repairs only own: -$25", gs.players[0].money, 2000 - 25);
 }
 
 console.log("\n== Phase 7: building gameState defaults ==");

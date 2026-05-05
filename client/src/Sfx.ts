@@ -69,13 +69,17 @@ class SfxBus {
     }
   }
 
-  play(k: SoundKey) {
+  play(k: SoundKey, opts?: { playbackRate?: number }) {
     if (this._muted) return;
     const tpl = this.buffers[k];
     if (!tpl) return;
     try {
       const a = tpl.cloneNode(true) as HTMLAudioElement;
       a.volume = VOLUMES[k];
+      // Phase 35: optional playbackRate lets callers detune a cue (used by
+      // PaymentToasts to make the outbound "you paid" chime sound lower
+      // than the inbound "you got paid" version, without adding a new asset).
+      if (opts?.playbackRate && opts.playbackRate > 0) a.playbackRate = opts.playbackRate;
       void a.play().catch(() => { /* user gesture not yet — silently ignore */ });
       // Phase 31: ambient ducking notification removed alongside Ambient bus.
     } catch { /* ignore */ }

@@ -15,6 +15,8 @@ import "./phase32.css";
 import "./phase33.css";
 // Phase 34: per-property income on My Properties + payment-received toast.
 import "./phase34.css";
+// Phase 35: payment FX boost — bigger pill, screen flash, outbound "you paid" toast.
+import "./phase35.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

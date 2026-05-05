@@ -462,7 +462,7 @@ export default function App() {
   // Phase 34: subscribe to per-recipient payment events from the server.
   // Hook is statically imported (always-loaded) so the listener attaches the
   // moment we enter a game; the toast renderer below is colocated.
-  const { toasts: paymentToasts } = usePaymentToasts(socket, inGame);
+  const { toasts: paymentToasts, flash: paymentFlash } = usePaymentToasts(socket, inGame);
   // Server attaches `playerStats` to the room object (not part of GameState
   // serialization for unit tests — Phase 15 addition).
   const playerStats: Record<string, PlayerStats> =
@@ -727,7 +727,7 @@ export default function App() {
           {/* Phase 34: payment-received toasts — not lazy. The component is
               tiny and the listener that feeds it must attach immediately
               after entering a game (no initial Suspense fallback). */}
-          <PaymentReceivedToasts toasts={paymentToasts} />
+          <PaymentReceivedToasts toasts={paymentToasts} flash={paymentFlash} />
 
           {error && (
             <div className="game-error">{error}</div>
