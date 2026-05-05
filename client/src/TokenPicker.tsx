@@ -14,7 +14,7 @@
 
 import { Suspense, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
-import { Environment, useGLTF } from "@react-three/drei";
+import { useGLTF } from "@react-three/drei";
 import * as THREE from "three";
 import type { Group } from "three";
 import type { PieceId } from "./tokens";
@@ -49,6 +49,13 @@ function PreviewModel({ piece }: PreviewModelProps) {
   // We mirror the in-game tint pass from Tokens.tsx so the preview matches
   // what the player will see on the board: a soft 55% lerp toward the piece
   // colour with a faint emissive lift.
+  //
+  // Phase 32 bugfix: anchor the model's BOTTOM at y=0 (same convention as
+  // Tokens.tsx in-game) and target the camera at the model's mid-height in
+  // the JSX below. The previous offset (-PREVIEW_TARGET_SIZE * 0.18) parked
+  // the model's center near the world origin, which made the disc/podium
+  // share screen-space with the model's feet under the chosen camera angle
+  // and effectively hid the token in the preview.
   const cloned = useMemo(() => {
     const c = scene.clone(true);
     const box = new THREE.Box3().setFromObject(c);
@@ -57,7 +64,7 @@ function PreviewModel({ piece }: PreviewModelProps) {
     const scale = PREVIEW_TARGET_SIZE / maxDim;
     c.scale.setScalar(scale);
     const box2 = new THREE.Box3().setFromObject(c);
-    c.position.y = -box2.min.y - PREVIEW_TARGET_SIZE * 0.18;
+    c.position.y = -box2.min.y;
 
     const tintColor = new THREE.Color(tint);
     c.traverse((node) => {
@@ -74,10 +81,23 @@ function PreviewModel({ piece }: PreviewModelProps) {
         }
         if ("metalness" in cl) cl.metalness = Math.min(0.35, cl.metalness ?? 0);
         if ("roughness" in cl) cl.roughness = Math.max(0.42, cl.roughness ?? 0.6);
+        // Phase 32 bugfix: a few of the GLBs ship with transparent or
+        // alpha-tested materials whose flags survive material.clone() and
+        // hide the model in the preview's minimal lighting. Force-opaque
+        // here — the in-game Tokens.tsx scene gets away with the GLB flags
+        // because it has IBL/shadows that the tiny picker canvas doesn't.
+        cl.transparent = false;
+        cl.opacity = 1;
+        cl.alphaTest = 0;
+        cl.depthWrite = true;
+        cl.depthTest = true;
+        cl.needsUpdate = true;
         return cl;
       });
       mesh.castShadow = false;
       mesh.receiveShadow = false;
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 1;
     });
     return c;
   }, [scene, tint]);
@@ -89,19 +109,18 @@ function PreviewModel({ piece }: PreviewModelProps) {
   return (
     <group ref={groupRef}>
       <primitive object={cloned} />
-      {/* Soft glowing disc under the piece, tinted to the piece's colour. */}
-      <mesh position={[0, -PREVIEW_TARGET_SIZE * 0.22, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-        <ringGeometry args={[0.55, 0.92, 64]} />
-        <meshBasicMaterial color={tint} transparent opacity={0.32} side={THREE.DoubleSide} />
-      </mesh>
-      <mesh position={[0, -PREVIEW_TARGET_SIZE * 0.22 + 0.001, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-        <circleGeometry args={[0.5, 48]} />
-        <meshStandardMaterial
+      {/* Soft glowing pedestal disc beneath the token. Single transparent
+       *  ring (no solid inner disc) with depthWrite:false + renderOrder:-1
+       *  so it can never occlude the model, even when the GLB scene has
+       *  geometry that dips slightly below y=0. */}
+      <mesh position={[0, -0.02, 0]} rotation={[-Math.PI / 2, 0, 0]} renderOrder={-1}>
+        <ringGeometry args={[0.55, 1.05, 64]} />
+        <meshBasicMaterial
           color={tint}
-          emissive={tint}
-          emissiveIntensity={0.45}
-          roughness={0.3}
-          metalness={0.55}
+          transparent
+          opacity={0.32}
+          side={THREE.DoubleSide}
+          depthWrite={false}
         />
       </mesh>
     </group>
@@ -134,17 +153,24 @@ export function TokenPicker({
         <div className="token-picker-stage-glow" aria-hidden />
         <Canvas
           dpr={[1, 1.5]}
-          camera={{ position: [0, 0.95, 2.4], fov: 32 }}
+          camera={{ position: [0, 0.85, 2.5], fov: 32 }}
           gl={{ antialias: true, alpha: true }}
+          onCreated={({ camera }) => {
+            // Phase 32 bugfix: aim the camera at the model's mid-height
+            // (model bottom now sits at y=0). Without an explicit lookAt,
+            // R3F leaves the camera staring at world origin which framed
+            // the disc/podium and clipped the token out of view.
+            camera.lookAt(0, PREVIEW_TARGET_SIZE * 0.5, 0);
+            camera.updateProjectionMatrix();
+          }}
           style={{ background: "transparent" }}
         >
-          <ambientLight intensity={0.55} />
-          <directionalLight position={[3, 5, 4]} intensity={1.05} castShadow={false} />
-          <directionalLight position={[-3, 2, -2]} intensity={0.35} />
-          <pointLight position={[0, 1.2, 1.6]} color={previewColor} intensity={0.9} distance={5} />
+          <ambientLight intensity={0.85} />
+          <directionalLight position={[3, 5, 4]} intensity={1.4} castShadow={false} />
+          <directionalLight position={[-3, 2, -2]} intensity={0.5} />
+          <pointLight position={[0, 1.4, 1.6]} color={previewColor} intensity={1.2} distance={6} />
           <Suspense fallback={null}>
             <PreviewModel key={previewPiece} piece={previewPiece} />
-            <Environment preset="city" />
           </Suspense>
         </Canvas>
         <div className="token-picker-stage-label">
