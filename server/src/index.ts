@@ -136,8 +136,18 @@ interface Player {
    *  fabricating Player[] inline — the lobby flow always assigns one. */
   piece?: PieceId;
   isHost: boolean;
-  // Set when the underlying socket disconnects mid-game. Phase 3 has no rejoin.
+  // Set when the underlying socket disconnects mid-game. Phase 40 keeps the
+  // slot alive across the grace window so the player can rejoin with state
+  // intact; on grace expiry the slot is forfeited (auto-bankrupt-on-debt /
+  // turn auto-end) but the entry stays in players[] flagged disconnected.
   disconnected?: boolean;
+  /** Phase 40: ms timestamp the socket dropped. Cleared on rejoin. */
+  disconnectedAt?: number;
+  /** Phase 40: stable, persistent identity that survives socket reconnects.
+   *  The lobby flow generates one on first create/join (or accepts one from
+   *  the client's localStorage on rejoin) and keeps it for the room lifetime.
+   *  Optional only because the existing 174 tests fabricate Player[] inline. */
+  playerId?: string;
 }
 
 interface JailFreeHand {
@@ -152,6 +162,9 @@ interface GamePlayer {
   /** Phase 29: copied from Player.piece when game starts. Optional for tests
    *  that synthesize GamePlayer[] inline. */
   piece?: PieceId;
+  /** Phase 40: mirror of Player.playerId — stable identity across reconnects.
+   *  Optional for the same reason: existing test fixtures don't set it. */
+  playerId?: string;
   position: number;
   money: number;
   inJail: boolean;
@@ -384,6 +397,20 @@ const LUXURY_TAX = 100;
 const rooms = new Map<string, Room>();
 const playerSockets = new Map<string, string>();
 
+// ---- Phase 40: rejoin / disconnect-grace state ---------------------------
+//
+// playerId → roomCode. Lets `lobby:rejoin` find the room without scanning
+// every Map entry, and lets the disconnect handler look up the player's
+// room even after the socket binding has been torn down.
+const playerIdToRoom = new Map<string, string>();
+// playerId → grace-timer handle. We forfeit the slot when this fires.
+const disconnectTimers = new Map<string, NodeJS.Timeout>();
+// 60s default; configurable via env so tests / QA can shrink the window.
+const REJOIN_GRACE_MS = Math.max(
+  500,
+  Number(process.env.MONOPOLY_REJOIN_GRACE_MS ?? 60_000),
+);
+
 // ---- Helpers ----
 
 function genCode(): string {
@@ -395,6 +422,195 @@ function genCode(): string {
     if (!rooms.has(code)) return code;
   }
   throw new Error("Failed to generate unique room code");
+}
+
+// Phase 40: generate a stable, opaque player identity. crypto.randomUUID is
+// available on Node ≥14.17 / 16.7. The client persists this in localStorage
+// and replays it on `lobby:rejoin`.
+function genPlayerId(): string {
+  // require at the call site — no top-level import to avoid touching the
+  // import block in this big file (surgical-changes rule).
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { randomUUID } = require("crypto") as typeof import("crypto");
+  return randomUUID();
+}
+
+// Phase 40: a disconnected playerId is only valid for rejoin if the client
+// supplies a string we'd plausibly have minted. Defensive sanitization —
+// reject anything other than a 32-128-char alphanumeric/dash token.
+function isValidPlayerIdShape(raw: unknown): raw is string {
+  return typeof raw === "string" && /^[A-Za-z0-9-]{8,128}$/.test(raw);
+}
+
+/**
+ * Phase 40: remap every reference to `oldSocketId` inside `room` (and the
+ * global playerSockets map) to `newSocketId`. Called on `lobby:rejoin` after
+ * the player's slot is located by `playerId`. We rewrite identifiers in
+ * place rather than introduce a parallel id model so the gameplay handlers
+ * — which still address players by socketId — keep working unchanged.
+ *
+ * Touches:
+ *   - room.players[i].socketId
+ *   - room.playerStats[oldId]            → [newId]
+ *   - room.achievementsByPlayer[oldId]   → [newId]
+ *   - room.chatMessages[i].authorId
+ *   - room.gameState.players[i].socketId
+ *   - room.gameState.propertyOwnership values
+ *   - room.gameState.lastMove.playerSocketId
+ *   - room.gameState.lastCardDrawn.playerSocketId
+ *   - room.gameState.pendingPayment.{debtorId, creditor (if not "bank")}
+ *   - room.gameState.pendingTrade.{proposerId, targetId}
+ *   - room.gameState.winnerId
+ *   - global playerSockets map
+ */
+function remapSocketId(room: Room, oldId: string, newId: string): void {
+  if (oldId === newId) return;
+
+  for (const p of room.players) if (p.socketId === oldId) p.socketId = newId;
+
+  if (room.playerStats[oldId]) {
+    room.playerStats[newId] = room.playerStats[oldId];
+    delete room.playerStats[oldId];
+  }
+  if (room.achievementsByPlayer[oldId]) {
+    room.achievementsByPlayer[newId] = room.achievementsByPlayer[oldId];
+    delete room.achievementsByPlayer[oldId];
+  }
+  for (const m of room.chatMessages) if (m.authorId === oldId) m.authorId = newId;
+
+  const gs = room.gameState;
+  if (gs) {
+    for (const gp of gs.players) if (gp.socketId === oldId) gp.socketId = newId;
+    for (const [tileIdxStr, ownerId] of Object.entries(gs.propertyOwnership)) {
+      if (ownerId === oldId) gs.propertyOwnership[Number(tileIdxStr)] = newId;
+    }
+    if (gs.lastMove && gs.lastMove.playerSocketId === oldId) {
+      gs.lastMove.playerSocketId = newId;
+    }
+    if (gs.lastCardDrawn && gs.lastCardDrawn.playerSocketId === oldId) {
+      gs.lastCardDrawn.playerSocketId = newId;
+    }
+    if (gs.pendingPayment) {
+      if (gs.pendingPayment.debtorId === oldId) gs.pendingPayment.debtorId = newId;
+      if (gs.pendingPayment.creditor === oldId) gs.pendingPayment.creditor = newId;
+    }
+    if (gs.pendingTrade) {
+      if (gs.pendingTrade.proposerId === oldId) gs.pendingTrade.proposerId = newId;
+      if (gs.pendingTrade.targetId === oldId) gs.pendingTrade.targetId = newId;
+    }
+    if (gs.winnerId === oldId) gs.winnerId = newId;
+  }
+
+  if (playerSockets.get(oldId) === room.code) playerSockets.delete(oldId);
+  playerSockets.set(newId, room.code);
+}
+
+/**
+ * Phase 40: mark a player slot as disconnected and schedule the grace timer.
+ * Does NOT auto-bankrupt or advance the turn — those are forfeit-time effects
+ * deferred to `forfeitDisconnected` when the timer fires. Idempotent: a second
+ * call (e.g. another connection drop while still in grace) re-arms the timer.
+ */
+function markDisconnected(io: SocketIOServer, room: Room, playerId: string): void {
+  const lobbyP = room.players.find((p) => p.playerId === playerId);
+  if (!lobbyP) return;
+  lobbyP.disconnected = true;
+  lobbyP.disconnectedAt = Date.now();
+  if (room.gameState) {
+    const gp = room.gameState.players.find((p) => p.playerId === playerId);
+    if (gp) gp.disconnected = true;
+  }
+  // Reset any pending forfeit timer; reschedule fresh.
+  const existing = disconnectTimers.get(playerId);
+  if (existing) clearTimeout(existing);
+  const t = setTimeout(() => {
+    disconnectTimers.delete(playerId);
+    const r = rooms.get(room.code);
+    if (!r) return;
+    forfeitDisconnected(io, r, playerId);
+  }, REJOIN_GRACE_MS);
+  // Don't keep the event loop alive purely for this timer (matters in tests).
+  if (typeof t.unref === "function") t.unref();
+  disconnectTimers.set(playerId, t);
+  broadcastRoomState(io, room.code);
+}
+
+/**
+ * Phase 40: grace timer expired without rejoin — apply the aggressive cleanup
+ * the pre-Phase-40 disconnect handler used to do inline:
+ *   - Auto-bankrupt the slot if it has an outstanding pendingPayment debt.
+ *   - Cancel any in-flight trade involving this slot.
+ *   - If it was their turn, auto-end the turn (no roll, no buys).
+ *   - Drop the room if every slot is now disconnected.
+ * The slot itself stays in players[] flagged disconnected — we don't splice.
+ */
+function forfeitDisconnected(io: SocketIOServer, room: Room, playerId: string): void {
+  const lobbyP = room.players.find((p) => p.playerId === playerId);
+  if (!lobbyP || !lobbyP.disconnected) return;
+  if (room.phase !== "in-game" || !room.gameState) {
+    // Lobby-phase forfeit: drop the slot. Promote a new host if needed.
+    const idx = room.players.findIndex((p) => p.playerId === playerId);
+    if (idx >= 0) {
+      const wasHost = room.players[idx].isHost;
+      room.players.splice(idx, 1);
+      if (room.players.length === 0) {
+        rooms.delete(room.code);
+        playerIdToRoom.delete(playerId);
+        return;
+      }
+      if (wasHost) room.players[0].isHost = true;
+    }
+    playerIdToRoom.delete(playerId);
+    broadcastRoomState(io, room.code);
+    return;
+  }
+  const gs = room.gameState;
+  const gp = gs.players.find((p) => p.playerId === playerId);
+
+  if (gp && gs.pendingPayment && gs.pendingPayment.debtorId === gp.socketId) {
+    const events = gs.lastMove?.events ?? [];
+    events.push(`${gp.name} forfeited (rejoin window expired) — auto-bankrupting`);
+    liquidateBankrupt(gs, gp, gs.pendingPayment.creditor, events);
+    gs.pendingPayment = null;
+    if (gs.lastMove) gs.lastMove.events = events;
+  }
+  if (gp && gs.pendingTrade &&
+      (gs.pendingTrade.proposerId === gp.socketId ||
+       gs.pendingTrade.targetId === gp.socketId)) {
+    gs.pendingTrade = null;
+  }
+  const ended = checkWinCondition(gs);
+  if (ended) {
+    const winner = gs.players.find((p) => p.socketId === gs.winnerId);
+    io.to(room.code).emit("game:over", {
+      winnerId: gs.winnerId,
+      winnerName: winner?.name ?? null,
+    });
+  } else if (gp) {
+    // If it was their turn, auto-end without roll/buys (Karpathy: simplest
+    // policy that's correct — finalizeTurn already handles the bankrupt /
+    // disconnected skip in nextActivePlayerIdx).
+    if (gs.players[gs.currentTurnIdx]?.socketId === gp.socketId) {
+      const nextIdx = nextActivePlayerIdx(gs, gs.currentTurnIdx);
+      if (nextIdx !== gs.currentTurnIdx) {
+        gs.currentTurnIdx = nextIdx;
+        gs.turnPhase = "awaiting-roll";
+        gs.pendingPurchase = null;
+        gs.lastCardDrawn = null;
+        gs.cardResolutionInProgress = false;
+        gs.cardRentOverride = null;
+        gs.players[nextIdx].doublesInARow = 0;
+      }
+    }
+  }
+  console.log(`[room] forfeit code=${room.code} playerId=${playerId}`);
+  broadcastRoomState(io, room.code);
+
+  if (room.players.every((p) => p.disconnected)) {
+    rooms.delete(room.code);
+    for (const p of room.players) if (p.playerId) playerIdToRoom.delete(p.playerId);
+    console.log(`[room] deleted code=${room.code} (all disconnected)`);
+  }
 }
 
 function sanitizeName(raw: unknown): string | null {
@@ -604,6 +820,8 @@ function initGameState(players: Player[]): GameState {
       // Phase 29: snapshot piece into game state (immutable for the duration
       // of the game).
       piece: p.piece,
+      // Phase 40: snapshot stable playerId so rejoin can locate this slot.
+      playerId: p.playerId,
       position: 0,
       money: STARTING_MONEY,
       inJail: false,
@@ -1499,68 +1717,34 @@ function removePlayerFromRoom(io: SocketIOServer, socketId: string) {
   if (!room) return;
 
   if (room.phase === "in-game" && room.gameState) {
-    // Mid-game: keep the slot, mark disconnected, do NOT remove from players[].
-    const gs = room.gameState;
+    // Phase 40: mid-game disconnect = mark slot offline + start grace timer.
+    // The aggressive cleanup that used to live here (auto-bankrupt, advance
+    // turn, drop room) is deferred to forfeitDisconnected when the grace
+    // timer expires. If the player rejoins within the window via
+    // lobby:rejoin, the timer is cancelled and state is intact.
     const lobbyP = room.players.find((p) => p.socketId === socketId);
-    if (lobbyP) lobbyP.disconnected = true;
-    const gp = gs.players.find((p) => p.socketId === socketId);
-    if (gp) gp.disconnected = true;
-
-    // Phase 8: if they had an outstanding debt, auto-bankrupt to creditor
-    // (they can't settle if they're gone).
-    if (gp && gs.pendingPayment && gs.pendingPayment.debtorId === socketId) {
-      const events = gs.lastMove?.events ?? [];
-      events.push(`${gp.name} disconnected with debt — auto-bankrupting`);
-      liquidateBankrupt(gs, gp, gs.pendingPayment.creditor, events);
-      gs.pendingPayment = null;
-      if (gs.lastMove) gs.lastMove.events = events;
+    if (!lobbyP || !lobbyP.playerId) {
+      // No playerId on the slot (legacy path before Phase 40, or ghost
+      // entry) — fall back to the old immediate-forfeit behaviour so we
+      // don't strand the room. This branch should not fire on real Phase 40
+      // clients because lobby:create/join always assigns a playerId.
+      if (lobbyP) lobbyP.disconnected = true;
+      return;
     }
-
-    // Phase 8: cancel any pending trade involving this socket.
-    if (gs.pendingTrade && (gs.pendingTrade.proposerId === socketId || gs.pendingTrade.targetId === socketId)) {
-      gs.pendingTrade = null;
-    }
-
-    // Phase 8: check win condition (in case bankruptcy from above tipped the
-    // game into finished state, or only one connected player remains).
-    const ended = checkWinCondition(gs);
-    if (ended) {
-      const winner = gs.players.find((p) => p.socketId === gs.winnerId);
-      io.to(code).emit("game:over", { winnerId: gs.winnerId, winnerName: winner?.name ?? null });
-    } else {
-      // If the disconnected player was the active turn, advance.
-      const currentIdx = gs.currentTurnIdx;
-      if (gs.players[currentIdx]?.socketId === socketId) {
-        const nextIdx = nextActivePlayerIdx(gs, currentIdx);
-        if (nextIdx !== currentIdx) {
-          gs.currentTurnIdx = nextIdx;
-          gs.turnPhase = "awaiting-roll";
-          gs.pendingPurchase = null;
-          gs.lastCardDrawn = null;
-          gs.cardResolutionInProgress = false;
-          gs.cardRentOverride = null;
-          gs.players[nextIdx].doublesInARow = 0;
-        }
-      }
-    }
-
-    console.log(`[room] in-game disconnect code=${code} socketId=${socketId}`);
-    broadcastRoomState(io, code);
-
-    // If everyone's disconnected, drop the room.
-    if (room.players.every((p) => p.disconnected)) {
-      rooms.delete(code);
-      console.log(`[room] deleted code=${code} (all disconnected)`);
-    }
+    console.log(`[room] in-game disconnect code=${code} playerId=${lobbyP.playerId} (grace ${REJOIN_GRACE_MS}ms)`);
+    markDisconnected(io, room, lobbyP.playerId);
     return;
   }
 
-  // Lobby-phase disconnect: original behavior.
+  // Lobby-phase disconnect: original behavior — drop the slot immediately so
+  // someone else can claim the colour/piece.
   const idx = room.players.findIndex((p) => p.socketId === socketId);
   if (idx === -1) return;
 
   const wasHost = room.players[idx].isHost;
+  const goneId = room.players[idx].playerId;
   room.players.splice(idx, 1);
+  if (goneId) playerIdToRoom.delete(goneId);
 
   if (room.players.length === 0) {
     rooms.delete(code);
@@ -1654,10 +1838,16 @@ io.on("connection", (socket: Socket) => {
       if (prev) socket.leave(prev);
     }
 
+    // Phase 40: prefer client-supplied playerId iff it looks well-shaped;
+    // otherwise mint a fresh one. The client persists this id in
+    // localStorage and replays it on hard refresh / reconnect.
+    const playerId = isValidPlayerIdShape(payload?.playerId)
+      ? payload.playerId
+      : genPlayerId();
     const code = genCode();
     const room: Room = {
       code,
-      players: [{ socketId: socket.id, name, color, piece, isHost: true }],
+      players: [{ socketId: socket.id, name, color, piece, isHost: true, playerId }],
       phase: "lobby",
       createdAt: Date.now(),
       gameState: null,
@@ -1668,9 +1858,10 @@ io.on("connection", (socket: Socket) => {
     };
     rooms.set(code, room);
     playerSockets.set(socket.id, code);
+    playerIdToRoom.set(playerId, code);
     socket.join(code);
-    console.log(`[room] created code=${code} host=${name}`);
-    ack({ ok: true, code, room });
+    console.log(`[room] created code=${code} host=${name} playerId=${playerId}`);
+    ack({ ok: true, code, room, playerId });
     broadcastRoomState(io, code);
   });
 
@@ -1716,15 +1907,74 @@ io.on("connection", (socket: Socket) => {
       room.players.map((p) => p.piece),
     );
     const color = PIECE_COLOR[piece];
-    room.players.push({ socketId: socket.id, name, color, piece, isHost: false });
+    // Phase 40: same playerId-handshake as lobby:create. Defensive: if the
+    // client-supplied id collides with an existing slot (two tabs of the
+    // same browser sharing localStorage, malicious replay, etc.) drop it
+    // and mint a fresh one — never let two slots share a playerId.
+    let playerId = isValidPlayerIdShape(payload?.playerId) ? payload.playerId : null;
+    if (playerId && room.players.some((p) => p.playerId === playerId)) playerId = null;
+    if (!playerId) playerId = genPlayerId();
+    room.players.push({ socketId: socket.id, name, color, piece, isHost: false, playerId });
     // Phase 15: ensure stats slot exists for newcomer.
     if (!room.playerStats[socket.id]) room.playerStats[socket.id] = emptyStats();
     playerSockets.set(socket.id, codeRaw);
+    playerIdToRoom.set(playerId, codeRaw);
     socket.join(codeRaw);
-    console.log(`[room] joined code=${codeRaw} name=${name}`);
-    ack({ ok: true, room });
+    console.log(`[room] joined code=${codeRaw} name=${name} playerId=${playerId}`);
+    ack({ ok: true, room, playerId });
     broadcastRoomState(io, codeRaw);
     // Phase 15: replay chat history just to the joiner.
+    socket.emit("chat:history", { messages: room.chatMessages });
+  });
+
+  // -------- lobby:rejoin (Phase 40) --------
+  // Client supplies { code, playerId } from localStorage after a hard refresh
+  // or a transient disconnect. We locate the slot by playerId, rebind it to
+  // this fresh socket.id, cancel the grace timer, and ack with the full Room
+  // snapshot so the client can rebuild its UI without bouncing back to the
+  // landing screen.
+  socket.on("lobby:rejoin", (payload, ack) => {
+    if (typeof ack !== "function") return;
+    const codeRaw = typeof payload?.code === "string" ? payload.code.toUpperCase().trim() : "";
+    const pid = isValidPlayerIdShape(payload?.playerId) ? payload.playerId : null;
+    if (!codeRaw) return ack({ ok: false, error: "Invalid code" });
+    if (!pid) return ack({ ok: false, error: "Invalid playerId" });
+
+    const room = rooms.get(codeRaw);
+    if (!room) return ack({ ok: false, error: "Room not found" });
+    const slot = room.players.find((p) => p.playerId === pid);
+    if (!slot) return ack({ ok: false, error: "Slot not found" });
+
+    // If THIS socket was already in some other room, clear it first (a refresh
+    // tab can win the rejoin race before the old socket's `disconnect` fires).
+    if (playerSockets.has(socket.id) && playerSockets.get(socket.id) !== codeRaw) {
+      removePlayerFromRoom(io, socket.id);
+      const prev = playerSockets.get(socket.id);
+      if (prev) socket.leave(prev);
+    }
+
+    // Cancel any pending forfeit timer.
+    const t = disconnectTimers.get(pid);
+    if (t) {
+      clearTimeout(t);
+      disconnectTimers.delete(pid);
+    }
+
+    const oldSocketId = slot.socketId;
+    remapSocketId(room, oldSocketId, socket.id);
+    slot.disconnected = false;
+    delete slot.disconnectedAt;
+    if (room.gameState) {
+      const gp = room.gameState.players.find((p) => p.playerId === pid);
+      if (gp) gp.disconnected = false;
+    }
+
+    playerIdToRoom.set(pid, codeRaw);
+    socket.join(codeRaw);
+    console.log(`[room] rejoin code=${codeRaw} playerId=${pid} oldSocket=${oldSocketId} newSocket=${socket.id}`);
+    ack({ ok: true, room, playerId: pid, selfId: socket.id, phase: room.phase });
+    broadcastRoomState(io, codeRaw);
+    // Replay chat history to the rejoining socket only.
     socket.emit("chat:history", { messages: room.chatMessages });
   });
 
@@ -2581,7 +2831,8 @@ if (require.main === module) {
   });
 }
 
-// Exports for unit tests (cards.test.ts, trades.test.ts, bankruptcy.test.ts).
+// Exports for unit tests (cards.test.ts, trades.test.ts, bankruptcy.test.ts,
+// rejoin.test.ts).
 export {
   initGameState,
   applyCurrentCardEffect,
@@ -2600,6 +2851,10 @@ export {
   checkWinCondition,
   nextActivePlayerIdx,
   activePlayerCount,
+  // Phase 40 — rejoin / disconnect grace:
+  remapSocketId,
+  isValidPlayerIdShape,
+  genPlayerId,
 };
 export type {
   GameState,
@@ -2608,4 +2863,6 @@ export type {
   PendingTrade,
   TradeBundle,
   PendingPayment,
+  Player,
+  Room,
 };

@@ -16,6 +16,12 @@ export interface Player {
   piece?: PieceId;
   isHost: boolean;
   disconnected?: boolean;
+  /** Phase 40: ms timestamp the player's socket dropped, set when
+   *  `disconnected: true`. The grace timer expires REJOIN_GRACE_MS after this. */
+  disconnectedAt?: number;
+  /** Phase 40: stable identity that survives socket reconnects. Persisted
+   *  client-side in localStorage, replayed on `lobby:rejoin`. */
+  playerId?: string;
 }
 
 export interface JailFreeHand {
@@ -29,6 +35,8 @@ export interface GamePlayer {
   color: string;
   /** Phase 29: copied from Player.piece into game state at start. */
   piece?: PieceId;
+  /** Phase 40: mirror of Player.playerId — stable across reconnects. */
+  playerId?: string;
   position: number;
   money: number;
   inJail: boolean;

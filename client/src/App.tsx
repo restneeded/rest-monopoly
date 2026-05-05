@@ -22,7 +22,9 @@ import { DiceRollBanner } from "./DiceRollBanner";
 //   - SimpleTradeModal replaces TradeModal.
 
 import { useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
-import { getSocket } from "./socket";
+// Phase 40: rejoin session helpers persist roomCode+playerId across hard
+// refresh so a flaky network or accidental close doesn't drop the slot.
+import { getSocket, loadSession, saveSession, clearSession } from "./socket";
 import { Landing } from "./Landing";
 import { Lobby } from "./Lobby";
 import { getDicePhaseMs } from "./anim";
@@ -122,6 +124,11 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [rolling, setRolling] = useState(false);
   const [tradeModalOpen, setTradeModalOpen] = useState(false);
+  // Phase 40: shows the "Reconnecting…" splash while we replay
+  // `lobby:rejoin` on app boot. Initialised from localStorage so the splash
+  // appears on the very first render rather than flashing the landing UI
+  // while the websocket is still negotiating.
+  const [reconnecting, setReconnecting] = useState<boolean>(() => !!loadSession());
 
   const [moneyPulses, setMoneyPulses] = useState<Record<string, { delta: number; key: number; label: string }>>({});
 
@@ -192,6 +199,11 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastMoveSeq, selfId]);
 
+  // Phase 40: ensure we only attempt the auto-rejoin once per page load.
+  // Without this guard a transient network blip would re-fire `connect` and
+  // spam the server with rejoin requests for an already-rebound slot.
+  const rejoinAttemptedRef = useRef(false);
+
   useEffect(() => {
     const socket = getSocket();
     const onConnect = () => {
@@ -199,6 +211,34 @@ export default function App() {
       setSelfId(socket.id ?? "");
       const t = socket.io?.engine?.transport?.name ?? "";
       setTransport(t);
+
+      // Phase 40: replay localStorage session if present. Fires only on the
+      // first connect after a page load; subsequent transient reconnects
+      // just refresh socket.id (Socket.IO already re-binds to the same
+      // socket-side room, but if it doesn't the user can refresh).
+      if (!rejoinAttemptedRef.current) {
+        rejoinAttemptedRef.current = true;
+        const sess = loadSession();
+        if (sess) {
+          setReconnecting(true);
+          socket.emit(
+            "lobby:rejoin",
+            { code: sess.roomCode, playerId: sess.playerId },
+            (ack: Ack<{ room: Room; playerId: string; selfId: string }>) => {
+              setReconnecting(false);
+              if (ack?.ok && ack.room) {
+                setRoom(ack.room);
+                setView(ack.room.phase === "in-game" ? "in-game" : "lobby");
+                if (ack.selfId) setSelfId(ack.selfId);
+              } else {
+                // Session is stale (room dead, slot forfeited, etc.) — wipe
+                // and let the user fall through to the landing screen.
+                clearSession();
+              }
+            },
+          );
+        }
+      }
     };
     const onDisconnect = () => {
       setConnected(false);
@@ -245,10 +285,14 @@ export default function App() {
     setError(null);
     persistIdentity(name, piece);
     const color = PIECE_COLOR[piece];
+    // Phase 40: forward any cached playerId so a hard refresh that hits
+    // create-instead-of-rejoin (e.g. session was cleared but the user opened
+    // another tab) keeps a stable identity.
+    const cached = loadSession();
     getSocket().emit(
       "lobby:create",
-      { name, color, piece },
-      (ack: Ack<{ code: string; room: Room }>) => {
+      { name, color, piece, playerId: cached?.playerId },
+      (ack: Ack<{ code: string; room: Room; playerId: string }>) => {
         setBusy(false);
         if (!ack?.ok) {
           setError(ack?.error ?? "Failed to create room");
@@ -256,6 +300,9 @@ export default function App() {
         }
         setRoom(ack.room);
         setView("lobby");
+        if (ack.code && ack.playerId) {
+          saveSession({ roomCode: ack.code, playerId: ack.playerId });
+        }
       },
     );
   };
@@ -265,10 +312,11 @@ export default function App() {
     setError(null);
     persistIdentity(name, piece);
     const color = PIECE_COLOR[piece];
+    const cached = loadSession();
     getSocket().emit(
       "lobby:join",
-      { code: code.toUpperCase(), name, color, piece },
-      (ack: Ack<{ room: Room }>) => {
+      { code: code.toUpperCase(), name, color, piece, playerId: cached?.playerId },
+      (ack: Ack<{ room: Room; playerId: string }>) => {
         setBusy(false);
         if (!ack?.ok) {
           setError(ack?.error ?? "Failed to join");
@@ -276,6 +324,9 @@ export default function App() {
         }
         setRoom(ack.room);
         setView("lobby");
+        if (ack.room?.code && ack.playerId) {
+          saveSession({ roomCode: ack.room.code, playerId: ack.playerId });
+        }
       },
     );
   };
@@ -302,6 +353,10 @@ export default function App() {
 
   const onLeave = () => {
     setBusy(true);
+    // Phase 40: leaving is an explicit "give up the slot" action — clear the
+    // rejoin session so a refresh doesn't try to re-enter a room the user
+    // just walked out of.
+    clearSession();
     getSocket().emit("lobby:leave", {}, () => {
       setBusy(false);
       setRoom(null);
@@ -488,6 +543,10 @@ export default function App() {
     // Phase enum may be a string union; guard via stringly comparison.
     if ((gs?.phase as string) === "game-over" || (gs?.phase as string) === "ended" || (gs?.phase as string) === "finished") {
       Sfx.play("winFanfare");
+      // Phase 40: game ended → wipe the rejoin session so a refresh on the
+      // win screen doesn't try to re-enter a finished game (which would
+      // succeed and replant the same finished state, but: confusing UX).
+      clearSession();
     }
   }, [gs?.phase]);
 
@@ -516,7 +575,29 @@ export default function App() {
         </div>
       )}
 
-      {view === "landing" && (
+      {/* Phase 40: while we replay lobby:rejoin from localStorage, mask the
+          UI with a brief "Reconnecting…" splash so the user doesn't see the
+          landing screen flicker before being warped back into their game. */}
+      {reconnecting && view === "landing" && (
+        <div
+          className="overlay"
+          style={{
+            background: "linear-gradient(rgba(10,22,40,0.65), rgba(10,22,40,0.65)), #0a1628",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <div style={{ textAlign: "center", color: "rgba(255,255,255,0.85)", fontFamily: "Cinzel, serif" }}>
+            <div style={{ fontSize: 28, letterSpacing: "0.2em" }}>RECONNECTING…</div>
+            <div style={{ fontSize: 13, marginTop: 12, opacity: 0.65, letterSpacing: "0.05em" }}>
+              Restoring your slot
+            </div>
+          </div>
+        </div>
+      )}
+
+      {view === "landing" && !reconnecting && (
         <div
           className="overlay"
           style={{

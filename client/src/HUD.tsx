@@ -178,7 +178,7 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
                       <IconHost size={11} />
                     </span>
                   )}
-                  {p.disconnected && <span className="tag tag-off">offline</span>}
+                  {p.disconnected && <span className="tag tag-off" title="Player disconnected — waiting for them to rejoin">reconnecting…</span>}
                 </span>
               </span>
               {isActive && (
