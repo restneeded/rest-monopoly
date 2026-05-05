@@ -88,3 +88,21 @@ export const PAD_CENTER_X = 0.3;
 export const PAD_CENTER_Z = 0.3;
 export const PAD_HALF_X = 1.2;
 export const PAD_HALF_Z = 1.1;
+
+
+// ─── Phase 38: dice trajectory-aware durations ────────────────────────────
+// The Phase 38 server records a real physics trajectory whose duration
+// varies per roll. The constants above (DICE_ROLL_MS / DICE_PHASE_MS) are
+// kept as fallbacks for code paths without a trajectory (card-driven moves,
+// pre-Phase-38 transitions). Callers that DO have a trajectory should
+// derive their delays via these helpers instead.
+import type { DiceTrajectory } from "./types";
+
+export function getDiceRollMs(traj: DiceTrajectory | null | undefined): number {
+  if (!traj) return DICE_ROLL_MS + DICE_SNAP_MS; // legacy roll+snap budget
+  return traj.durationMs;
+}
+
+export function getDicePhaseMs(traj: DiceTrajectory | null | undefined): number {
+  return getDiceRollMs(traj) + DICE_HOLD_MS;
+}

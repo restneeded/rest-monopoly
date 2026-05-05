@@ -17,7 +17,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import type { Group, Mesh } from "three";
 import { TILE_THICKNESS, tileTransform } from "./board";
-import { DICE_PHASE_MS } from "./anim";
+import { getDicePhaseMs } from "./anim";
 import { easeInOutCubic, easeOutCubic, tokenHopEase, clamp01 } from "./anim";
 import type { GamePlayer, LastMove } from "./types";
 
@@ -304,9 +304,11 @@ interface TokenProps {
   isActiveTurn: boolean;
   spotlightLevel: 1 | 0.4 | 1.0;
   isSpotlightWinner: boolean;
+  /** Phase 38: ms to wait after the move arrives before stepping along the path. */
+  rollDelayMs: number;
 }
 
-function PlayerToken({ player, slot, slotCount, animPath, teleportLast, isActiveTurn, spotlightLevel, isSpotlightWinner }: TokenProps) {
+function PlayerToken({ player, slot, slotCount, animPath, teleportLast, isActiveTurn, spotlightLevel, isSpotlightWinner, rollDelayMs }: TokenProps) {
   const ref = useRef<Group>(null!);
   const innerRef = useRef<Group>(null!);
   const ringRef = useRef<Mesh>(null!);
@@ -332,7 +334,7 @@ function PlayerToken({ player, slot, slotCount, animPath, teleportLast, isActive
         tileIdx,
         isTeleport: teleportLast && i === animPath.length - 1,
       })),
-      stepStart: performance.now() + DICE_PHASE_MS,
+      stepStart: performance.now() + rollDelayMs,
       stepIdx: 0,
       done: false,
       landedAt: 0,
@@ -537,7 +539,7 @@ export function Tokens({ players, lastMove, onMoveComplete, currentTurnIdx, spot
     );
     const delayMs = !moverPresent
       ? 0
-      : DICE_PHASE_MS + lastMove.path.length * HOP_MS + 80;
+      : getDicePhaseMs(lastMove.trajectory) + lastMove.path.length * HOP_MS + 80;
 
     const seq = lastMove.seq;
     const t = window.setTimeout(() => {
@@ -575,6 +577,7 @@ export function Tokens({ players, lastMove, onMoveComplete, currentTurnIdx, spot
             slotCount={slotData.slotCount}
             animPath={path}
             teleportLast={!!lastMove?.teleportLast && isMover}
+            rollDelayMs={getDicePhaseMs(lastMove?.trajectory)}
             isActiveTurn={isActiveTurn}
             spotlightLevel={spotlightLevel}
             isSpotlightWinner={isSpotlightWinner}
@@ -627,7 +630,7 @@ export function TokenLandingFX({ players, lastMove }: FXProps) {
     })();
     const { x, z } = tokenAnchor(finalIdx, slotInfo.slot, slotInfo.slotCount);
 
-    const delay = DICE_PHASE_MS + lastMove.path.length * HOP_MS;
+    const delay = getDicePhaseMs(lastMove.trajectory) + lastMove.path.length * HOP_MS;
     const tDust = window.setTimeout(() => {
       dustRef.current = {
         seq: lastMove.seq,

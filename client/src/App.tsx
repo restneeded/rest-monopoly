@@ -25,7 +25,7 @@ import { useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
 import { getSocket } from "./socket";
 import { Landing } from "./Landing";
 import { Lobby } from "./Lobby";
-import { DICE_PHASE_MS } from "./anim";
+import { getDicePhaseMs } from "./anim";
 import { HOP_MS } from "./anim";
 import {
   BuyModal, CardModal, DicePanel, EventLog, PlayerStrip,
@@ -172,7 +172,7 @@ export default function App() {
       (p) => p.socketId === move.playerSocketId && !p.disconnected,
     );
     const isCardMove = move.d1 === 0 && move.d2 === 0;
-    const baseDelay = isCardMove ? 100 : DICE_PHASE_MS;
+    const baseDelay = isCardMove ? 100 : getDicePhaseMs(move.trajectory);
     const delayMs = !moverPresent
       ? 0
       : baseDelay + move.path.length * HOP_MS + 60;

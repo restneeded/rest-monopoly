@@ -23,10 +23,11 @@
 
 import { useEffect, useState } from "react";
 import type { GameState } from "./types";
-import { DICE_ROLL_MS, DICE_SNAP_MS } from "./anim";
+import { getDiceRollMs } from "./anim";
 
-const REVEAL_DELAY_MS = DICE_ROLL_MS + DICE_SNAP_MS - 80; // 80ms early so the
-// pop coincides with the slerp finishing rather than catching the tail of it.
+// Phase 38: reveal delay is derived per-roll from the recorded trajectory
+// duration, since simulated rolls vary in length. 80ms early so the pop
+// coincides with landing rather than catching the tail of it.
 const HOLD_MS = 2400;
 const FADE_MS = 600;
 
@@ -54,6 +55,7 @@ export function DiceRollBanner({ gameState }: DiceRollBannerProps) {
 
     const seq = move.seq;
     const isDoubles = !!move.isDoubles;
+    const REVEAL_DELAY_MS = Math.max(0, getDiceRollMs(move.trajectory) - 80);
 
     const tIn = window.setTimeout(() => {
       setVisible({ d1, d2, doubles: isDoubles, seq, state: "in" });

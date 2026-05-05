@@ -1,232 +1,88 @@
-// Phase 36: server-authoritative DETERMINISTIC dice.
+// Phase 38: trajectory REPLAY of server-recorded rigid-body physics.
 //
-// ─── Why no physics anymore ───────────────────────────────────────────────
-// Pre-phase-36 dice were a Rapier RigidBody with per-client random initial
-// conditions, then a 500ms snap+slerp at the end to put the server-rolled
-// face up. Two problems:
-//   - Every client saw a different trajectory (random spawn jitter/impulse).
-//   - The face that "landed" was a snap, not the result of physics.
+// Pre-phase-36 dice were per-client randomized Rapier rigid-bodies +
+// snap-to-target rotation. Two problems: every viewer saw a different
+// trajectory, and the landed face was a snap, not physics.
 //
-// Phase 36 reverses both: the server now broadcasts a uint32 `rollSeed`
-// alongside the rolled (d1, d2). The client runs a purely deterministic
-// kinematic animation seeded by that uint32 — every viewer in the room
-// sees the exact same trajectory frame-for-frame, and the final
-// orientation is *constructed* to place the rolled face up. No snap.
+// Phase 36 went the opposite direction: pure deterministic kinematic
+// from a uint32 seed. Same trajectory everywhere, but the bounces were
+// scripted parabolas, not emergent — felt fake.
 //
-// We don't lean on Rapier for this because @dimforge/rapier3d-compat
-// doesn't ship with the `enhanced-determinism` Cargo feature; cross-client
-// wasm-fp determinism is not guaranteed. Pure JS arithmetic seeded by a
-// uint32 is. Doc'd trade-off (vs real seeded physics): bounces are
-// scripted parabolas, not emergent — visually we still get 4-5 bounces
-// over 2.9s, with seeded impact points + decaying amplitude, so it still
-// feels weighty. If Rapier ever ships an opt-in deterministic build that
-// proves stable across browsers, we can revisit.
+// Phase 38: REAL rigid-body physics, but on the SERVER. The server
+// simulates two dice (cannon-es) into the dice tray with randomized
+// initial conditions, records 60Hz pos+quat keyframes, broadcasts the
+// recording + the up-face integers to every client. Clients here
+// interpolate between keyframes — no client-side simulation, so
+// cross-browser fp determinism stops mattering.
 //
-// ─── Determinism contract ────────────────────────────────────────────────
-//   posAt(plan, t)  — one die's centre at time t.
-//   quatAt(plan, t) — one die's orientation at time t.
-//   quatAt(plan, LANDING_MS) places FACE_DIR_FOR_VALUE[value] on world up.
-//   By construction. No correction step.
-//
-// Two dice per roll: one uses (seed*2) as PRNG seed, the other (seed*2+1).
-// Server emits one uint32; we split client-side.
-//
-// Phase 30 ROLL PAD bounds (from anim.ts) still apply: rest position is
-// clamped inside the pad, and the deterministic XZ drift from spawn is
-// designed to stay inside it without runtime walls.
+// Position: linear interpolation between keyframes.
+// Orientation: spherical-linear interpolation (THREE.Quaternion.slerp).
+// Banner / camera / end-turn timing: derived from trajectory.durationMs
+// (see anim.ts and getDiceTotalMs in this file).
 
 import { useFrame } from "@react-three/fiber";
 import { Sparkles } from "@react-three/drei";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import type { GameState } from "./types";
+import type { DiceTrajectory, GameState } from "./types";
 import { clamp01 } from "./anim";
 import { triggerShake } from "./shake";
 
 import {
-  DICE_ROLL_MS as ROLL_MS,
-  DICE_SNAP_MS as SNAP_MS,
   DICE_HOLD_MS as HOLD_MS,
   DICE_PHASE_MS,
   PAD_CENTER_X,
   PAD_CENTER_Z,
-  PAD_HALF_X,
-  PAD_HALF_Z,
 } from "./anim";
 export { DICE_PHASE_MS };
 
 const DICE_SIZE = 0.46;
-const SPAWN_Y = 5.6;
-const REST_Y = DICE_SIZE / 2 + 0.02; // tiny lift above the felt
-// Animation runs t=0 → LANDING_MS, ending at the target orientation. We
-// reuse ROLL_MS + SNAP_MS so all timing-dependent callers (App.tsx delays,
-// Tokens.tsx, CameraDirector, DiceRollBanner) keep working unchanged.
-const LANDING_MS = ROLL_MS + SNAP_MS;
+// Camera-shake fires at the first impact. We approximate it as a fixed
+// fraction of the recorded roll duration, since impact times vary per roll.
+const FIRST_IMPACT_FRAC = 0.18;
 const SPARKLE_MS = 850;
 const FADE_MS = 280;
-// First visible impact with the bounce schedule below ≈ 0.21 * LANDING_MS.
-const FIRST_IMPACT_MS = Math.round(0.21 * LANDING_MS);
 const SETTLED_GLOW_INTENSITY = 0.55;
 
 const FACE_VALUES = [1, 6, 2, 5, 3, 4] as const;
-const FACE_DIR_FOR_VALUE: Record<number, THREE.Vector3> = {
-  1: new THREE.Vector3(1, 0, 0),
-  6: new THREE.Vector3(-1, 0, 0),
-  2: new THREE.Vector3(0, 1, 0),
-  5: new THREE.Vector3(0, -1, 0),
-  3: new THREE.Vector3(0, 0, 1),
-  4: new THREE.Vector3(0, 0, -1),
-};
+// Local-die-axis → face value (must match server/src/dicephysics.ts FACE_AXES).
+const FACE_AXES: Array<{ axis: THREE.Vector3; value: number }> = [
+  { axis: new THREE.Vector3(+1, 0, 0), value: 1 },
+  { axis: new THREE.Vector3(-1, 0, 0), value: 6 },
+  { axis: new THREE.Vector3(0, +1, 0), value: 2 },
+  { axis: new THREE.Vector3(0, -1, 0), value: 5 },
+  { axis: new THREE.Vector3(0, 0, +1), value: 3 },
+  { axis: new THREE.Vector3(0, 0, -1), value: 4 },
+];
 const MATERIAL_INDEX_FOR_VALUE: Record<number, number> = {
   1: 0, 6: 1, 2: 2, 5: 3, 3: 4, 4: 5,
 };
 
-// ─── Seeded PRNG (mulberry32) ─────────────────────────────────────────────
-// Identical math everywhere → identical numbers everywhere. The server-
-// emitted uint32 `rollSeed` enters here; nothing else uses Math.random().
-function mulberry32(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s = (s + 0x6D2B79F5) >>> 0;
-    let t = s;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+/** Total visible roll-phase duration (rolling + post-landing hold), in ms. */
+export function getDiceTotalMs(traj: DiceTrajectory | null | undefined): number {
+  if (!traj) return DICE_PHASE_MS;
+  return traj.durationMs + HOLD_MS;
 }
 
-// ─── Vertical bounce schedule ────────────────────────────────────────────
-// Six segments expressed as fractions of LANDING_MS so the schedule scales
-// if anim.ts constants change. Segment 0 is the initial drop (descent only);
-// segments 1..5 are full parabolic bounces with decaying peak heights.
-type Segment = { aFrac: number; bFrac: number; peakY: number; descentOnly: boolean };
-const BOUNCE_SEGMENTS: Segment[] = [
-  { aFrac: 0.00, bFrac: 0.21, peakY: SPAWN_Y, descentOnly: true },
-  { aFrac: 0.21, bFrac: 0.42, peakY: 1.55, descentOnly: false },
-  { aFrac: 0.42, bFrac: 0.62, peakY: 0.85, descentOnly: false },
-  { aFrac: 0.62, bFrac: 0.79, peakY: 0.50, descentOnly: false },
-  { aFrac: 0.79, bFrac: 0.92, peakY: 0.30, descentOnly: false },
-  { aFrac: 0.92, bFrac: 1.00, peakY: 0.18, descentOnly: false },
-];
+/** Rolling duration only (no hold). */
+export function getDiceRollMs(traj: DiceTrajectory | null | undefined): number {
+  if (!traj) return DICE_PHASE_MS - HOLD_MS;
+  return traj.durationMs;
+}
 
-/** Vertical centre of the die at time `t` (ms since spawn). */
-function diceY(t: number): number {
-  if (t <= 0) return SPAWN_Y;
-  if (t >= LANDING_MS) return REST_Y;
-  const f = t / LANDING_MS;
-  for (const seg of BOUNCE_SEGMENTS) {
-    if (f <= seg.bFrac) {
-      const u = (f - seg.aFrac) / (seg.bFrac - seg.aFrac); // 0..1 in segment
-      if (seg.descentOnly) {
-        // Half parabola: SPAWN_Y → REST_Y as u goes 0 → 1.
-        return SPAWN_Y - (SPAWN_Y - REST_Y) * (u * u);
-      }
-      // Symmetric bounce: REST_Y at u=0 and u=1, peakY at u=0.5.
-      const arc = 4 * u * (1 - u); // 0..1..0
-      return REST_Y + (seg.peakY - REST_Y) * arc;
+/** Read whichever local axis points closest to world +Y at the given quat. */
+function readUpFace(q: THREE.Quaternion): number {
+  let bestVal = 1;
+  let bestY = -Infinity;
+  const v = new THREE.Vector3();
+  for (const f of FACE_AXES) {
+    v.copy(f.axis).applyQuaternion(q);
+    if (v.y > bestY) {
+      bestY = v.y;
+      bestVal = f.value;
     }
   }
-  return REST_Y;
-}
-
-// ─── Per-die deterministic motion plan ───────────────────────────────────
-// Built once per roll from the (seed, value, spawnXZ). Pure derivation; no
-// state. Same inputs → same output on every client.
-interface MotionPlan {
-  spawnX: number;
-  spawnZ: number;
-  restX: number;
-  restZ: number;
-  // XZ drift "kick" so the path looks like a thrown die rather than a glide.
-  kickX: number;
-  kickZ: number;
-  qInit: THREE.Quaternion;
-  qTarget: THREE.Quaternion;
-  tumbleAxis: THREE.Vector3;
-  tumbleSpins: number; // total revolutions during the flight
-}
-
-function clampPad(v: number, centre: number, halfRange: number): number {
-  const lo = centre - halfRange;
-  const hi = centre + halfRange;
-  return v < lo ? lo : v > hi ? hi : v;
-}
-
-function buildPlan(seed: number, value: number, spawnX: number, spawnZ: number): MotionPlan {
-  const rng = mulberry32(seed);
-
-  // Rest position: small seeded offset around spawn, clamped inside pad.
-  const offX = (rng() - 0.5) * 0.55;
-  const offZ = (rng() - 0.5) * 0.55;
-  const restX = clampPad(spawnX + offX, PAD_CENTER_X, PAD_HALF_X - 0.15);
-  const restZ = clampPad(spawnZ + offZ, PAD_CENTER_Z, PAD_HALF_Z - 0.15);
-
-  // Lateral kick — visible drift across the pad while in flight.
-  const kickX = (rng() - 0.5) * 0.55;
-  const kickZ = (rng() - 0.5) * 0.55;
-
-  // Random initial orientation.
-  const qInit = new THREE.Quaternion().setFromEuler(
-    new THREE.Euler(rng() * Math.PI * 2, rng() * Math.PI * 2, rng() * Math.PI * 2),
-  );
-
-  // Target orientation: the rotation that maps the face-local up direction
-  // for `value` to world (0,1,0), composed with a seeded yaw quarter-turn
-  // around the world up axis — that way two dice with the same face value
-  // don't always land in identical visual orientation.
-  const yawSteps = Math.floor(rng() * 4); // 0..3
-  const qYaw = new THREE.Quaternion().setFromAxisAngle(
-    new THREE.Vector3(0, 1, 0),
-    (yawSteps * Math.PI) / 2,
-  );
-  const qFaceUp = new THREE.Quaternion().setFromUnitVectors(
-    FACE_DIR_FOR_VALUE[value].clone(),
-    new THREE.Vector3(0, 1, 0),
-  );
-  const qTarget = qYaw.clone().multiply(qFaceUp);
-
-  // Tumble axis: random unit vector. Number of revolutions the die does
-  // around this axis during the flight (winds down to zero at landing).
-  const ax = rng() * 2 - 1;
-  const ay = rng() * 2 - 1;
-  const az = rng() * 2 - 1;
-  let len = Math.hypot(ax, ay, az);
-  if (len < 1e-4) len = 1; // degenerate guard
-  const tumbleAxis = new THREE.Vector3(ax / len, ay / len, az / len);
-  const tumbleSpins = 2.0 + rng() * 1.6; // 2.0 .. 3.6 full revolutions
-
-  return { spawnX, spawnZ, restX, restZ, kickX, kickZ, qInit, qTarget, tumbleAxis, tumbleSpins };
-}
-
-/** Deterministic XYZ at time `t`. */
-function posAt(plan: MotionPlan, t: number): { x: number; y: number; z: number } {
-  const u = clamp01(t / LANDING_MS);
-  // smoothstep spawn → rest
-  const e = u * u * (3 - 2 * u);
-  // Lateral kick — sinusoidal hump that returns to zero at u=1, so the
-  // landing position is exactly (restX, restZ).
-  const hump = Math.sin(u * Math.PI);
-  const x = plan.spawnX + (plan.restX - plan.spawnX) * e + plan.kickX * hump;
-  const z = plan.spawnZ + (plan.restZ - plan.spawnZ) * e + plan.kickZ * hump;
-  return { x, y: diceY(t), z };
-}
-
-const _tumbleQ = new THREE.Quaternion();
-
-/** Deterministic orientation at time `t`. quatAt(plan, LANDING_MS) === qTarget. */
-function quatAt(plan: MotionPlan, t: number, out: THREE.Quaternion): THREE.Quaternion {
-  const u = clamp01(t / LANDING_MS);
-  // Slerp init → target with smoothstep ease so the slow-down is gentle.
-  const e = u * u * (3 - 2 * u);
-  out.copy(plan.qInit).slerp(plan.qTarget, e);
-  // Tumble decoration: full revolutions around tumbleAxis, decaying to 0.
-  const wind = 1 - u;
-  const tumbleAngle = wind * plan.tumbleSpins * Math.PI * 2;
-  if (tumbleAngle !== 0) {
-    _tumbleQ.setFromAxisAngle(plan.tumbleAxis, tumbleAngle);
-    out.multiply(_tumbleQ);
-  }
-  return out;
+  return bestVal;
 }
 
 // ─── Pip face textures (unchanged from phase 18) ──────────────────────────
@@ -277,16 +133,22 @@ function buildPipTextures(): THREE.CanvasTexture[] {
 }
 
 interface DieProps {
+  /** Server-broadcast face value. Only used for emissive glow + dev assertion. */
   value: number;
-  spawnX: number;
-  spawnZ: number;
+  /** Which die this is — 'A' or 'B'. Selects which fields of each frame to read. */
+  which: "A" | "B";
   rollKey: number;
-  seed: number;
+  trajectory: DiceTrajectory;
 }
 
 const GLOW_COLOR = new THREE.Color("#ffd23a");
 
-function Die({ value, spawnX, spawnZ, rollKey, seed }: DieProps) {
+const _pos = new THREE.Vector3();
+const _qa = new THREE.Quaternion();
+const _qb = new THREE.Quaternion();
+const _qOut = new THREE.Quaternion();
+
+function Die({ value, which, rollKey, trajectory }: DieProps) {
   const groupRef = useRef<THREE.Group>(null);
   const sparkleRef = useRef<THREE.Group>(null);
   const shadowRef = useRef<THREE.Mesh>(null);
@@ -307,65 +169,125 @@ function Die({ value, spawnX, spawnZ, rollKey, seed }: DieProps) {
     );
   }, []);
 
-  // Plan is rebuilt each time the seed/face/spawn changes. Pure function of
-  // (seed, value, spawnX, spawnZ); identical on every client.
-  const plan = useMemo(
-    () => buildPlan(seed, value, spawnX, spawnZ),
-    [seed, value, spawnX, spawnZ],
-  );
-
   const phase = useRef<{ spawnedAt: number }>({ spawnedAt: 0 });
-  const tmpQuat = useMemo(() => new THREE.Quaternion(), []);
+
+  const rollMs = trajectory.durationMs;
+
+  // Sample a frame at simulated time `simT` (seconds) into out vars.
+  function sampleAt(simT: number, outPos: THREE.Vector3, outQ: THREE.Quaternion) {
+    const frames = trajectory.frames;
+    const last = frames[frames.length - 1];
+    if (simT >= last.t || frames.length < 2) {
+      readFrame(last, outPos, outQ);
+      return;
+    }
+    if (simT <= 0) {
+      readFrame(frames[0], outPos, outQ);
+      return;
+    }
+    // Binary search for the first frame whose t > simT.
+    let lo = 0, hi = frames.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (frames[mid].t <= simT) lo = mid;
+      else hi = mid;
+    }
+    const a = frames[lo];
+    const b = frames[hi];
+    const dt = b.t - a.t;
+    const u = dt > 0 ? (simT - a.t) / dt : 0;
+    // Position: linear interpolation.
+    if (which === "A") {
+      outPos.set(
+        a.ax + (b.ax - a.ax) * u,
+        a.ay + (b.ay - a.ay) * u,
+        a.az + (b.az - a.az) * u,
+      );
+      _qa.set(a.aqx, a.aqy, a.aqz, a.aqw);
+      _qb.set(b.aqx, b.aqy, b.aqz, b.aqw);
+    } else {
+      outPos.set(
+        a.bx + (b.bx - a.bx) * u,
+        a.by + (b.by - a.by) * u,
+        a.bz + (b.bz - a.bz) * u,
+      );
+      _qa.set(a.bqx, a.bqy, a.bqz, a.bqw);
+      _qb.set(b.bqx, b.bqy, b.bqz, b.bqw);
+    }
+    // Orientation: slerp.
+    outQ.copy(_qa).slerp(_qb, u);
+  }
+
+  function readFrame(f: DiceTrajectory["frames"][0], outPos: THREE.Vector3, outQ: THREE.Quaternion) {
+    if (which === "A") {
+      outPos.set(f.ax, f.ay, f.az);
+      outQ.set(f.aqx, f.aqy, f.aqz, f.aqw);
+    } else {
+      outPos.set(f.bx, f.by, f.bz);
+      outQ.set(f.bqx, f.bqy, f.bqz, f.bqw);
+    }
+  }
 
   useEffect(() => {
     phase.current.spawnedAt = performance.now();
-    // Reset materials for the new roll.
     for (const m of materials) {
       m.emissive.setRGB(0, 0, 0);
       m.emissiveIntensity = 0;
       m.opacity = 1;
       m.needsUpdate = true;
     }
-    // Snap the visual to the t=0 pose immediately so we don't render a
-    // stale frame from the previous roll.
     const g = groupRef.current;
     if (g) {
-      const p = posAt(plan, 0);
-      g.position.set(p.x, p.y, p.z);
-      quatAt(plan, 0, tmpQuat);
-      g.quaternion.copy(tmpQuat);
+      sampleAt(0, _pos, _qOut);
+      g.position.copy(_pos);
+      g.quaternion.copy(_qOut);
     }
-  }, [rollKey, plan, materials, tmpQuat]);
+    // Dev sanity: the face our final quat puts up should equal `value`.
+    if (import.meta.env.DEV) {
+      const fLast = trajectory.frames[trajectory.frames.length - 1];
+      _qOut.set(
+        which === "A" ? fLast.aqx : fLast.bqx,
+        which === "A" ? fLast.aqy : fLast.bqy,
+        which === "A" ? fLast.aqz : fLast.bqz,
+        which === "A" ? fLast.aqw : fLast.bqw,
+      );
+      const computed = readUpFace(_qOut);
+      if (computed !== value) {
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[DiceArena] up-face mismatch: server says ${value}, client computes ${computed} (die ${which}, roll ${rollKey})`,
+        );
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rollKey]);
 
   useFrame(() => {
     const g = groupRef.current;
     const ph = phase.current;
     if (!g || ph.spawnedAt === 0) return;
 
-    const now = performance.now();
-    const t = now - ph.spawnedAt;
+    const tMs = performance.now() - ph.spawnedAt;
+    const tClampedMs = Math.min(tMs, rollMs);
+    const simT = (tClampedMs / 1000); // seconds since start
+    sampleAt(simT, _pos, _qOut);
+    g.position.copy(_pos);
+    g.quaternion.copy(_qOut);
 
-    // Drive position + orientation from the deterministic plan.
-    const tClamped = Math.min(t, LANDING_MS);
-    const p = posAt(plan, tClamped);
-    g.position.set(p.x, p.y, p.z);
-    quatAt(plan, tClamped, tmpQuat);
-    g.quaternion.copy(tmpQuat);
-
-    // Contact shadow tracks XZ + scales with altitude.
+    // Contact shadow
     if (shadowRef.current) {
-      shadowRef.current.position.x = p.x;
-      shadowRef.current.position.z = p.z;
-      const h = Math.max(0, p.y - DICE_SIZE / 2);
+      shadowRef.current.position.x = _pos.x;
+      shadowRef.current.position.z = _pos.z;
+      const h = Math.max(0, _pos.y - DICE_SIZE / 2);
       const s = 1 + Math.min(h, 4) * 0.18;
       shadowRef.current.scale.set(s, s, 1);
       const mat = shadowRef.current.material as THREE.MeshBasicMaterial;
       mat.opacity = 0.45 * Math.max(0, 1 - h * 0.18);
     }
 
-    // Settled glow on the up face, plus fade-out near the end of HOLD.
-    if (t >= LANDING_MS) {
-      const sinceLanding = t - LANDING_MS;
+    // Settled glow + fade
+    if (tMs >= rollMs) {
+      const sinceLanding = tMs - rollMs;
       const upFaceMatIdx = MATERIAL_INDEX_FOR_VALUE[value];
       const mat = materials[upFaceMatIdx];
       if (sinceLanding < HOLD_MS) {
@@ -376,7 +298,6 @@ function Die({ value, spawnX, spawnZ, rollKey, seed }: DieProps) {
       } else {
         mat.emissiveIntensity = 0;
       }
-
       const fadeStart = HOLD_MS - FADE_MS;
       if (sinceLanding >= fadeStart) {
         const f = clamp01((sinceLanding - fadeStart) / FADE_MS);
@@ -388,17 +309,20 @@ function Die({ value, spawnX, spawnZ, rollKey, seed }: DieProps) {
   const [showSparkles, setShowSparkles] = useState(false);
   useEffect(() => {
     setShowSparkles(false);
-    const t1 = window.setTimeout(() => setShowSparkles(true), LANDING_MS);
-    const t2 = window.setTimeout(() => setShowSparkles(false), LANDING_MS + SPARKLE_MS);
+    const t1 = window.setTimeout(() => setShowSparkles(true), rollMs);
+    const t2 = window.setTimeout(() => setShowSparkles(false), rollMs + SPARKLE_MS);
     return () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [rollKey]);
+  }, [rollKey, rollMs]);
+
+  // Spawn anchor (used while the trajectory hasn't taken over yet).
+  const spawnX = which === "A" ? PAD_CENTER_X - 0.6 : PAD_CENTER_X + 0.6;
 
   return (
     <>
-      <group ref={groupRef} position={[spawnX, SPAWN_Y, spawnZ]}>
+      <group ref={groupRef}>
         <mesh castShadow receiveShadow>
           <boxGeometry args={[DICE_SIZE, DICE_SIZE, DICE_SIZE]} />
           {materials.map((m, i) => (
@@ -407,10 +331,9 @@ function Die({ value, spawnX, spawnZ, rollKey, seed }: DieProps) {
         </mesh>
       </group>
 
-      {/* Contact shadow that follows the die in XZ and grows/fades with altitude. */}
       <mesh
         ref={shadowRef}
-        position={[spawnX, 0.012, spawnZ]}
+        position={[spawnX, 0.012, PAD_CENTER_Z]}
         rotation={[-Math.PI / 2, 0, 0]}
         renderOrder={2}
       >
@@ -419,7 +342,7 @@ function Die({ value, spawnX, spawnZ, rollKey, seed }: DieProps) {
       </mesh>
 
       {showSparkles && (
-        <group ref={sparkleRef} position={[spawnX, DICE_SIZE / 2 + 0.4, spawnZ]}>
+        <group ref={sparkleRef} position={[spawnX, DICE_SIZE / 2 + 0.4, PAD_CENTER_Z]}>
           <Sparkles
             count={20}
             scale={[1.1, 0.6, 1.1]}
@@ -439,29 +362,30 @@ interface DiceArenaProps {
 }
 
 /**
- * Renders the active pair of dice when a roll is in flight. Phase 36: no
- * RigidBody, no walls, no snap — animation is a pure function of the
- * server-broadcast `rollSeed`.
- *
- * Still mounts inside <Physics> in Scene.tsx so it remains a sibling of
- * Tokens + Board; we just don't use any rapier features here.
+ * Renders the active pair of dice when a roll is in flight (Phase 38).
+ * The trajectory is server-recorded; we just interpolate keyframes here.
  */
 export function DiceArena({ gameState }: DiceArenaProps) {
   const seq = gameState.lastMove?.seq ?? null;
   const lastRoll = gameState.lastRoll;
-  const rollSeed = gameState.lastMove?.rollSeed ?? null;
+  const trajectory = gameState.lastMove?.trajectory ?? null;
   const [active, setActive] = useState<{
     d1: number;
     d2: number;
-    seed: number;
+    trajectory: DiceTrajectory;
     key: number;
   } | null>(null);
 
   useEffect(() => {
-    if (seq == null || !lastRoll || rollSeed == null) return;
-    setActive({ d1: lastRoll[0], d2: lastRoll[1], seed: rollSeed, key: seq });
-    const tShake = window.setTimeout(() => triggerShake(1.0), FIRST_IMPACT_MS);
-    const t = window.setTimeout(() => setActive(null), DICE_PHASE_MS);
+    if (seq == null || !lastRoll || !trajectory) return;
+    setActive({ d1: lastRoll[0], d2: lastRoll[1], trajectory, key: seq });
+
+    const totalMs = trajectory.durationMs + HOLD_MS;
+    const tShake = window.setTimeout(
+      () => triggerShake(1.0),
+      Math.round(trajectory.durationMs * FIRST_IMPACT_FRAC),
+    );
+    const t = window.setTimeout(() => setActive(null), totalMs);
     return () => {
       window.clearTimeout(t);
       window.clearTimeout(tShake);
@@ -470,26 +394,19 @@ export function DiceArena({ gameState }: DiceArenaProps) {
   }, [seq]);
 
   if (!active) return null;
-  // Two dice → two PRNG streams from the same server seed. Splitting with
-  // odd/even rather than independent seeds keeps the wire payload to one
-  // uint32.
-  const seedA = (active.seed * 2) >>> 0;
-  const seedB = (active.seed * 2 + 1) >>> 0;
   return (
     <>
       <Die
         value={active.d1}
-        spawnX={PAD_CENTER_X - 0.6}
-        spawnZ={PAD_CENTER_Z}
+        which="A"
         rollKey={active.key * 2}
-        seed={seedA}
+        trajectory={active.trajectory}
       />
       <Die
         value={active.d2}
-        spawnX={PAD_CENTER_X + 0.6}
-        spawnZ={PAD_CENTER_Z}
+        which="B"
         rollKey={active.key * 2 + 1}
-        seed={seedB}
+        trajectory={active.trajectory}
       />
     </>
   );

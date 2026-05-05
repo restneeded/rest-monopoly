@@ -87,11 +87,26 @@ export interface LastMove {
   passedGo: boolean;
   events: string[];
   /**
-   * Phase 36: server-broadcast uint32 seed driving the deterministic dice
-   * trajectory. Same seed → same animation across all clients in the room.
-   * `null` for synthetic card-driven moves (no dice are rendered).
+   * Phase 38: server-recorded rigid-body physics trajectory. Same recording
+   * → identical replay on every client. `null` for card-driven moves
+   * (no dice are rendered).
    */
-  rollSeed: number | null;
+  trajectory: DiceTrajectory | null;
+}
+
+/** A single 60Hz pose sample for the two dice (Phase 38). */
+export interface DiceFrame {
+  t: number;
+  ax: number; ay: number; az: number;
+  aqx: number; aqy: number; aqz: number; aqw: number;
+  bx: number; by: number; bz: number;
+  bqx: number; bqy: number; bqz: number; bqw: number;
+}
+
+/** Recorded server-side dice physics roll (Phase 38). */
+export interface DiceTrajectory {
+  durationMs: number;
+  frames: DiceFrame[];
 }
 
 export interface PendingPurchase {
