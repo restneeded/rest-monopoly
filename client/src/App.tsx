@@ -7,6 +7,8 @@ import { HudTintBridge } from "./HudTintBridge";
 import { HudControlsCluster, GameCodeCorner } from "./HudControls";
 import { TokenChip } from "./PlayerIdentity";
 import { pieceName } from "./tokens";
+// Phase 30: post-settle dice readout — slim glass pill at top-center.
+import { DiceRollBanner } from "./DiceRollBanner";
 // Phase 13 root component. View states: landing -> lobby -> in-game.
 // HUD reorganized: top-row player cards, big bottom action bar with
 // integrated Roll/Trade/Wait, right-rail My Properties, left-bottom event log.
@@ -559,6 +561,11 @@ export default function App() {
               onUnmortgage={onUnmortgage}
             />
           )}
+
+          {/* Phase 30: post-settle dice readout banner. Pops in ~2.9s into
+              a roll (just after the snap completes), persists ~2.4s, then
+              fades. Fixed top-center, pointer-events:none. */}
+          <DiceRollBanner gameState={room.gameState} />
 
           {/* Bottom action bar — Roll / Wait + Trade button. */}
           <DicePanel

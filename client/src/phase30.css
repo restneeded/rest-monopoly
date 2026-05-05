@@ -1,0 +1,133 @@
+/* Phase 30 — dice containment polish.
+ *
+ * The visible CSS surface is small: the new top-center DiceRollBanner
+ * (post-settle readout). Everything else in Phase 30 is engine-side
+ * (DiceArena pad, CameraDirector retarget). Layered last so it can
+ * override Phase 24/26/29 if needed.
+ */
+
+/* ---------------------------------------------------------------
+ * .dice-roll-banner — slim glass pill, top-center, pointer-none.
+ * Pops in ~2.9s into a roll, holds ~2.4s, fades 600ms.
+ * --------------------------------------------------------------- */
+.dice-roll-banner {
+  position: fixed;
+  top: 22px;
+  left: 50%;
+  transform: translate(-50%, -8px) scale(0.96);
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  pointer-events: none;
+  user-select: none;
+  font-family: "Inter", system-ui, sans-serif;
+  font-size: 14px;
+  letter-spacing: 0.04em;
+  color: rgba(245, 240, 224, 0.95);
+  border: 1px solid rgba(212, 175, 55, 0.42);
+  box-shadow:
+    0 8px 28px rgba(0, 0, 0, 0.45),
+    0 0 24px rgba(212, 175, 55, 0.18),
+    inset 0 1px 0 rgba(255, 240, 200, 0.08);
+  opacity: 0;
+  will-change: opacity, transform;
+  transition:
+    opacity 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.dice-roll-banner-in {
+  opacity: 1;
+  transform: translate(-50%, 0) scale(1);
+}
+
+.dice-roll-banner-out {
+  opacity: 0;
+  transform: translate(-50%, -6px) scale(0.98);
+  transition:
+    opacity 600ms ease-out,
+    transform 600ms ease-out;
+}
+
+/* Inline die face — keep the in-game ivory + indented-pip look. */
+.dice-roll-banner-die {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.55));
+}
+.dice-roll-banner-die svg {
+  display: block;
+}
+
+.dice-roll-banner-plus,
+.dice-roll-banner-eq {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 14px;
+  color: rgba(212, 175, 55, 0.75);
+  margin: 0 -2px;
+}
+
+.dice-roll-banner-total {
+  font-family: "Cinzel", Georgia, serif;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--accent-gold-bright, #f4d465);
+  text-shadow: 0 0 14px rgba(212, 175, 55, 0.55);
+  min-width: 28px;
+  text-align: center;
+}
+
+.dice-roll-banner-doubles {
+  margin-left: 8px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-family: "Cinzel", Georgia, serif;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  color: #1a1410;
+  background: linear-gradient(
+    180deg,
+    var(--accent-gold-bright, #f4d465) 0%,
+    var(--accent-gold, #d4af37) 100%
+  );
+  box-shadow:
+    0 0 16px rgba(244, 212, 101, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.4);
+  animation: phase30-doubles-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes phase30-doubles-pulse {
+  0%, 100% {
+    box-shadow:
+      0 0 14px rgba(244, 212, 101, 0.45),
+      inset 0 1px 0 rgba(255, 255, 255, 0.4);
+  }
+  50% {
+    box-shadow:
+      0 0 24px rgba(244, 212, 101, 0.85),
+      inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  }
+}
+
+/* Reduce motion accessibility — skip the slide/scale, just fade. */
+@media (prefers-reduced-motion: reduce) {
+  .dice-roll-banner {
+    transform: translate(-50%, 0) scale(1);
+    transition: opacity 240ms linear;
+  }
+  .dice-roll-banner-in,
+  .dice-roll-banner-out {
+    transform: translate(-50%, 0) scale(1);
+  }
+  .dice-roll-banner-doubles {
+    animation: none;
+  }
+}

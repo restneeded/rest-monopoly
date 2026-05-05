@@ -26,7 +26,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import type { PerspectiveCamera } from "three";
 import { tileTransform } from "./board";
-import { lerp, clamp01, easeInOutCubic } from "./anim";
+import {
+  lerp,
+  clamp01,
+  easeInOutCubic,
+  PAD_CENTER_X,
+  PAD_CENTER_Z,
+} from "./anim";
 import { shakeEnvelope } from "./shake";
 import type { GameState } from "./types";
 
@@ -42,7 +48,12 @@ const SHAKE_AMPLITUDE = 0.18;
 // Shot timings
 const INTRO_DURATION_MS = 4000;
 const DICE_FOCUS_IN_MS = 400;
-const DICE_FOCUS_HOLD_MS = 2400;
+// Phase 30: dice hold extended from 2400 → 3000ms so the camera frames
+// the pad through the entire ROLL+SNAP+HOLD window (3800ms total) plus a
+// short readability beat after the snap settles. IN(400)+HOLD(3000)+OUT(500)
+// = 3900ms, ~100ms past DICE_PHASE_MS so the camera is already easing back
+// just as the dice despawn.
+const DICE_FOCUS_HOLD_MS = 3000;
 const DICE_FOCUS_OUT_MS = 500;
 const TOKEN_FOCUS_SAFETY_MS = 4000;
 const IDLE_TRIGGER_MS = 15_000;
@@ -320,7 +331,11 @@ export function CameraDirector({ gameState, controlsRef, onLockedChange }: Camer
     currentLook.x = lerp(currentLook.x, tmpLook.x, posAlpha);
     currentLook.y = lerp(currentLook.y, tmpLook.y, posAlpha);
     currentLook.z = lerp(currentLook.z, tmpLook.z, posAlpha);
-    if (cur.kind === "intro" || cur.kind === "win") {
+    if (cur.kind === "intro" || cur.kind === "win" || cur.kind === "dice") {
+      // Phase 30: dice shot also applies lookAt so the camera tracks the
+      // ROLL PAD (which is offset from origin) rather than fighting
+      // OrbitControls' default origin target. OrbitControls is suppressed
+      // during the dice shot anyway (no drag = no conflict).
       cam.lookAt(currentLook.x, currentLook.y, currentLook.z);
     }
 
@@ -459,7 +474,10 @@ function computeShotTarget(
       return;
     }
     case "dice": {
-      // Pull slightly closer + lower over IN, hold, then ease back over OUT.
+      // Phase 30: retargeted at the ROLL PAD (between center and GO corner).
+      // Pull slightly closer + lower + nudge x toward pad center over IN,
+      // hold, then ease back over OUT. The lookAt walks from the origin to
+      // pad center so OrbitControls' target (origin) doesn't yank us.
       let z01: number;
       if (elapsed < DICE_FOCUS_IN_MS) {
         z01 = elapsed / DICE_FOCUS_IN_MS;
@@ -470,12 +488,19 @@ function computeShotTarget(
         z01 = 1;
       }
       const ez = easeInOutCubic(z01);
+      // Camera nudges slightly toward the pad (small x shift, lower y, closer
+      // z). Magnitudes kept conservative so the framing change reads as a
+      // gentle dolly rather than a cut.
       outPos.set(
-        DEFAULT_CAMERA_POS[0],
-        lerp(DEFAULT_CAMERA_POS[1], DEFAULT_CAMERA_POS[1] - 1.5, ez),
-        lerp(DEFAULT_CAMERA_POS[2], DEFAULT_CAMERA_POS[2] - 2.0, ez),
+        lerp(DEFAULT_CAMERA_POS[0], DEFAULT_CAMERA_POS[0] + PAD_CENTER_X * 0.55, ez),
+        lerp(DEFAULT_CAMERA_POS[1], DEFAULT_CAMERA_POS[1] - 1.8, ez),
+        lerp(DEFAULT_CAMERA_POS[2], DEFAULT_CAMERA_POS[2] - 2.4, ez),
       );
-      outLook.set(0, 0, 0);
+      outLook.set(
+        lerp(0, PAD_CENTER_X, ez),
+        lerp(0, 0.4, ez),
+        lerp(0, PAD_CENTER_Z, ez),
+      );
       return;
     }
     case "card": {

@@ -7,6 +7,8 @@ import "./phase24.css";
 import "./phase26.css";
 // Phase 29: draggable HUD panels + token identity.
 import "./phase29.css";
+// Phase 30: dice readout banner.
+import "./phase30.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

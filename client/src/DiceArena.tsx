@@ -1,4 +1,5 @@
 // Phase 18 dice physics overhaul.
+// Phase 30 dice containment (see ROLL PAD section below).
 //
 // Goals: WEIGHTY roll. 4-6 visible bounces, 2-3s total settle. Dice never
 // dies on first impact, and never wedges in a tile crack — invisible walls
@@ -24,6 +25,41 @@
 //     mesh slightly overhang — looks bevelled in motion.
 //   - Contact shadow ring under each die that scales/fades with height.
 //
+// ─── Phase 30 ROLL PAD ────────────────────────────────────────────────────
+// Problem: phase 19 added an art-deco city to the inner board (centerpiece
+// at +X,-Z; mirror tower at -X,+Z; side-midpoint clusters at ±X≈3 and ±Z≈3;
+// front/back row clusters around z=±3.05). Original dice spawned at the
+// origin with ±3.5 impulse and walls at ±3.8 — they regularly drifted into
+// the city visuals (which are pure-visual, no colliders) and clipped the
+// rolled face out of view.
+//
+// Fix: confine dice to a small RECTANGULAR PAD between dead-center and
+// the GO corner. The pad is well clear of every city building footprint:
+//
+//   Pad bounds:   x ∈ [-0.9, +1.5]   (width 2.4u)
+//                 z ∈ [-0.8, +1.4]   (depth 2.2u)
+//   Pad center:   (+0.3, +0.3)
+//
+// Clearances (pad edge → nearest obstacle):
+//   chance deck   (1.32, 1.49)→(2.38, 2.21)  ≥ 0.10u  (pad ends at +1.5/+1.4)
+//   mirror tower  (-1.85, +1.85)              ≥ 1.05u
+//   centerpiece   (+1.85, -1.85)              ≥ 0.55u
+//   cc deck       (-1.85, -1.85)              ≥ 1.41u
+//   front cluster (z≈+3.05)                   ≥ 1.65u
+//   side clusters (|x|≈3.05)                  ≥ 1.55u
+//
+// Containment strategy (belt + suspenders):
+//   1. Spawn the two dice INSIDE the pad with smaller jitter (±0.18).
+//   2. Reduced impulse (±1.0 vs ±3.5) and torque (±0.7 vs ±1.0).
+//   3. Tight invisible walls EXACTLY on the pad rim (replaces the old
+//      ±3.8 play-area walls).
+//   4. Per-frame "pull-back" force if a die ever leaks past the wall (e.g.
+//      stacked tunneling) — restores it to pad center smoothly.
+//
+// The dice still tumble + bounce visibly — they just never escape the pad,
+// so the camera (Phase 22 dice shot, retargeted at the pad) and the new
+// post-settle banner can guarantee the rolled faces are readable.
+//
 // Roll lifecycle (per `lastMove.seq`):
 //   1. Spawn two dynamic RigidBodies at SPAWN_Y above the board, apply random
 //      impulse + torque. Physics runs for ROLL_MS (multiple bounces).
@@ -43,9 +79,30 @@ import { triggerShake } from "./shake";
 
 const DICE_SIZE = 0.46;
 const SPAWN_Y = 5.6;
+
+// Phase 30: roll-pad geometry lives in anim.ts (zero-dep) so CameraDirector
+// + the readout banner can target the pad without dragging rapier into
+// their bundles. We just import it above.
+//
+// Per-frame containment ramps in past these soft edges (pad rim minus a
+// small inset so we start nudging before the die has fully tunneled).
+const PAD_SOFT_HALF_X = PAD_HALF_X - 0.05;
+const PAD_SOFT_HALF_Z = PAD_HALF_Z - 0.05;
+// Hard escape threshold — past this we slam the die back via setTranslation.
+const PAD_HARD_HALF_X = PAD_HALF_X + 0.25;
+const PAD_HARD_HALF_Z = PAD_HALF_Z + 0.25;
 // Phase 27: timing constants moved to anim.ts (zero-deps module) so callers
 // can import DICE_PHASE_MS without pulling rapier into the main bundle.
-import { DICE_ROLL_MS as ROLL_MS, DICE_SNAP_MS as SNAP_MS, DICE_HOLD_MS as HOLD_MS, DICE_PHASE_MS } from "./anim";
+import {
+  DICE_ROLL_MS as ROLL_MS,
+  DICE_SNAP_MS as SNAP_MS,
+  DICE_HOLD_MS as HOLD_MS,
+  DICE_PHASE_MS,
+  PAD_CENTER_X,
+  PAD_CENTER_Z,
+  PAD_HALF_X,
+  PAD_HALF_Z,
+} from "./anim";
 export { DICE_PHASE_MS };
 const SPARKLE_MS = 850;
 const FADE_MS = 280;
@@ -172,8 +229,10 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
     const body = bodyRef.current;
     if (!body) return;
 
-    const jitterX = (Math.random() - 0.5) * 0.7;
-    const jitterZ = (Math.random() - 0.5) * 0.7;
+    // Phase 30: smaller spawn jitter + tighter spawn around pad — keeps
+    // the throw arc short enough to settle inside PAD_HALF_*.
+    const jitterX = (Math.random() - 0.5) * 0.36;
+    const jitterZ = (Math.random() - 0.5) * 0.36;
 
     body.setTranslation({ x: spawnX + jitterX, y: SPAWN_Y, z: spawnZ + jitterZ }, true);
     const eul = new THREE.Euler(
@@ -186,22 +245,26 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
     body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     body.setAngvel({ x: 0, y: 0, z: 0 }, true);
 
-    // Phase 18: ~3x impulse, ~3x torque vs phase 12. Slight downward bias on
-    // y so the first impact is decisive (not a feather drop). Walls at the
-    // inner edges keep them in the play area.
+    // Phase 30: trimmed impulse (±1.0 was ±3.5) + torque (±0.7 was ±1.0).
+    // The dice still tumble visibly across the pad in 4-5 bounces, but no
+    // longer fly across the felt into the city. Slight inward bias on the
+    // horizontal impulse pulls dice toward pad center if spawned at the
+    // edge, reducing the rate of soft-wall ramp interventions.
+    const inwardX = (PAD_CENTER_X - (spawnX + jitterX)) * 0.35;
+    const inwardZ = (PAD_CENTER_Z - (spawnZ + jitterZ)) * 0.35;
     body.applyImpulse(
       {
-        x: (Math.random() - 0.5) * 3.5,
+        x: inwardX + (Math.random() - 0.5) * 1.0,
         y: -0.30,
-        z: (Math.random() - 0.5) * 3.5,
+        z: inwardZ + (Math.random() - 0.5) * 1.0,
       },
       true,
     );
     body.applyTorqueImpulse(
       {
-        x: (Math.random() - 0.5) * 1.0,
-        y: (Math.random() - 0.5) * 1.0,
-        z: (Math.random() - 0.5) * 1.0,
+        x: (Math.random() - 0.5) * 0.7,
+        y: (Math.random() - 0.5) * 0.7,
+        z: (Math.random() - 0.5) * 0.7,
       },
       true,
     );
@@ -244,7 +307,45 @@ function Die({ value, spawnX, spawnZ, rollKey }: DieProps) {
     const now = performance.now();
     const elapsed = now - ph.spawnedAt;
 
-    if (elapsed < ROLL_MS) return;
+    // Phase 30: per-frame pad containment. Runs every frame during the
+    // ROLL window. Three bands:
+    //   |xz - center| < PAD_SOFT_HALF_*  → no-op (free physics).
+    //   PAD_SOFT_HALF_* < |..| < PAD_HARD_HALF_*  → linear pull-back impulse,
+    //     so the die curves back gently. Magnitude scales with overshoot.
+    //   |..| > PAD_HARD_HALF_*  → hard teleport: reset position to pad rim,
+    //     zero outward velocity. Should be rare; defends against tunneling.
+    if (elapsed < ROLL_MS) {
+      const pos = body.translation();
+      const dx = pos.x - PAD_CENTER_X;
+      const dz = pos.z - PAD_CENTER_Z;
+      const ovX = Math.abs(dx) - PAD_SOFT_HALF_X;
+      const ovZ = Math.abs(dz) - PAD_SOFT_HALF_Z;
+      let pullX = 0;
+      let pullZ = 0;
+      if (ovX > 0) pullX = -Math.sign(dx) * Math.min(ovX, 0.3) * 0.9;
+      if (ovZ > 0) pullZ = -Math.sign(dz) * Math.min(ovZ, 0.3) * 0.9;
+      if (pullX !== 0 || pullZ !== 0) {
+        body.applyImpulse({ x: pullX, y: 0, z: pullZ }, true);
+      }
+      // Hard escape — yank back to the rim and damp outward motion.
+      const hardX = Math.abs(dx) - PAD_HARD_HALF_X;
+      const hardZ = Math.abs(dz) - PAD_HARD_HALF_Z;
+      if (hardX > 0 || hardZ > 0) {
+        const clampedX = Math.sign(dx) * Math.min(Math.abs(dx), PAD_HARD_HALF_X);
+        const clampedZ = Math.sign(dz) * Math.min(Math.abs(dz), PAD_HARD_HALF_Z);
+        body.setTranslation({
+          x: PAD_CENTER_X + clampedX,
+          y: Math.max(pos.y, DICE_SIZE),
+          z: PAD_CENTER_Z + clampedZ,
+        }, true);
+        const v = body.linvel();
+        // Zero only the outward components; keep tangential motion.
+        const newVx = (hardX > 0 && Math.sign(v.x) === Math.sign(dx)) ? 0 : v.x * 0.6;
+        const newVz = (hardZ > 0 && Math.sign(v.z) === Math.sign(dz)) ? 0 : v.z * 0.6;
+        body.setLinvel({ x: newVx, y: v.y, z: newVz }, true);
+      }
+      return;
+    }
 
     if (!ph.snapStarted) {
       ph.snapStarted = true;
@@ -405,32 +506,68 @@ export function DiceArena({ gameState }: DiceArenaProps) {
       <PlayAreaWalls />
       {active && (
         <>
-          <Die value={active.d1} spawnX={-1.0} spawnZ={0} rollKey={active.key * 2} />
-          <Die value={active.d2} spawnX={1.0} spawnZ={0} rollKey={active.key * 2 + 1} />
+          {/* Phase 30: spawn the pair near pad center, separated on x so they
+              never spawn co-located. Pad is ~2.4×2.2u so 0.6u offset gives
+              both dice room to bounce. */}
+          <Die
+            value={active.d1}
+            spawnX={PAD_CENTER_X - 0.6}
+            spawnZ={PAD_CENTER_Z}
+            rollKey={active.key * 2}
+          />
+          <Die
+            value={active.d2}
+            spawnX={PAD_CENTER_X + 0.6}
+            spawnZ={PAD_CENTER_Z}
+            rollKey={active.key * 2 + 1}
+          />
         </>
       )}
     </>
   );
 }
 
-// Phase 18: invisible static walls at the inner-board edges. The play area
-// runs from x = -3.8 to +3.8 and z = -3.8 to +3.8 — just inside the tile
-// inner face but well clear of the deck stacks at (±1.8, _, ±1.8).
-const WALL_HALF = 3.8;
+// Phase 30: invisible static walls at the ROLL PAD rim (replaces the
+// original ±3.8 play-area walls). They form a tight box around the pad so
+// dice always settle inside it. Per-frame pull-back in useFrame is the
+// secondary safety net for any rare tunneling case.
+//
+//   Pad rim (world):  x ∈ [PAD_CENTER_X ± PAD_HALF_X]
+//                     z ∈ [PAD_CENTER_Z ± PAD_HALF_Z]
+//
+// Walls are 2.0u tall (more than enough to deflect a die at SPAWN_Y=5.6 by
+// the time it crosses), 0.1u thick, with phase-18-tuned felt friction +
+// restitution so bounces feel weighty.
 const WALL_H = 2.0;
 const WALL_T = 0.1;
 
 function PlayAreaWalls() {
+  const xPlus = PAD_CENTER_X + PAD_HALF_X + WALL_T;
+  const xMinus = PAD_CENTER_X - PAD_HALF_X - WALL_T;
+  const zPlus = PAD_CENTER_Z + PAD_HALF_Z + WALL_T;
+  const zMinus = PAD_CENTER_Z - PAD_HALF_Z - WALL_T;
   return (
     <RigidBody type="fixed" friction={0.4} restitution={0.45}>
-      {/* +X wall */}
-      <CuboidCollider args={[WALL_T, WALL_H / 2, WALL_HALF]} position={[WALL_HALF + WALL_T, WALL_H / 2, 0]} />
-      {/* -X wall */}
-      <CuboidCollider args={[WALL_T, WALL_H / 2, WALL_HALF]} position={[-(WALL_HALF + WALL_T), WALL_H / 2, 0]} />
-      {/* +Z wall */}
-      <CuboidCollider args={[WALL_HALF, WALL_H / 2, WALL_T]} position={[0, WALL_H / 2, WALL_HALF + WALL_T]} />
-      {/* -Z wall */}
-      <CuboidCollider args={[WALL_HALF, WALL_H / 2, WALL_T]} position={[0, WALL_H / 2, -(WALL_HALF + WALL_T)]} />
+      {/* +X wall (right edge of pad) */}
+      <CuboidCollider
+        args={[WALL_T, WALL_H / 2, PAD_HALF_Z]}
+        position={[xPlus, WALL_H / 2, PAD_CENTER_Z]}
+      />
+      {/* -X wall (left edge of pad) */}
+      <CuboidCollider
+        args={[WALL_T, WALL_H / 2, PAD_HALF_Z]}
+        position={[xMinus, WALL_H / 2, PAD_CENTER_Z]}
+      />
+      {/* +Z wall (front edge of pad — toward camera) */}
+      <CuboidCollider
+        args={[PAD_HALF_X, WALL_H / 2, WALL_T]}
+        position={[PAD_CENTER_X, WALL_H / 2, zPlus]}
+      />
+      {/* -Z wall (back edge of pad) */}
+      <CuboidCollider
+        args={[PAD_HALF_X, WALL_H / 2, WALL_T]}
+        position={[PAD_CENTER_X, WALL_H / 2, zMinus]}
+      />
     </RigidBody>
   );
 }

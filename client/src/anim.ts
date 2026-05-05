@@ -76,3 +76,15 @@ export const DICE_ROLL_MS = 2400;
 export const DICE_SNAP_MS = 500;
 export const DICE_HOLD_MS = 900;
 export const DICE_PHASE_MS = DICE_ROLL_MS + DICE_SNAP_MS + DICE_HOLD_MS;
+
+// Phase 30: dice ROLL PAD geometry (world units). Source of truth is here
+// so CameraDirector + the new readout banner can target the pad without
+// importing DiceArena (which would drag rapier into their bundles).
+//
+// The pad is a tight rectangle between dead-center and the GO corner,
+// well clear of every Phase 19 city building / Phase 18 card deck. See
+// the header of DiceArena.tsx for the clearance breakdown.
+export const PAD_CENTER_X = 0.3;
+export const PAD_CENTER_Z = 0.3;
+export const PAD_HALF_X = 1.2;
+export const PAD_HALF_Z = 1.1;
