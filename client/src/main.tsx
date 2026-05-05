@@ -11,6 +11,8 @@ import "./phase29.css";
 import "./phase30.css";
 // Phase 32: lobby revamp — token picker + gold/navy glassmorphism.
 import "./phase32.css";
+// Phase 33: settle-debts modal must not block sell/mortgage/trade.
+import "./phase33.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

@@ -1,0 +1,29 @@
+/* ---------------------------------------------------------------------------
+ * Phase 33 — settle-debts UI must not block sell-house / mortgage / trade.
+ *
+ * The settle-debts UI is the PendingPaymentModal in HUD.tsx. The base
+ * .payment-modal-backdrop (defined in index.html) is `position: fixed; inset:0;
+ * z-index: 95` and has no pointer-events override, so it captures all clicks
+ * across the viewport. The My Properties rail (z-index 16) and bottom action
+ * bar / Trade button (z-index 18) sit beneath it and become unreachable
+ * while a debt is pending — leaving Declare Bankruptcy as the only working
+ * option. The modal's own help text ("Open My Properties to sell houses or
+ * mortgage…") instructs the player to do something the backdrop prevents.
+ *
+ * Fix: make the backdrop modeless and re-anchor the modal at bottom-left so
+ * it stays prominent without covering the right-side My Properties rail or
+ * the centered action bar. Clicks on dimmed-out areas pass through to the
+ * panels behind; only the modal card itself captures pointer events.
+ * ------------------------------------------------------------------------- */
+.payment-modal-backdrop {
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  pointer-events: none !important;
+  align-items: flex-end !important;
+  justify-content: flex-start !important;
+  padding: 20px 20px 140px 20px !important;
+}
+.payment-modal {
+  pointer-events: auto !important;
+}
