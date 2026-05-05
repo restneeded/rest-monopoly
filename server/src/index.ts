@@ -46,7 +46,12 @@ const HOST = "127.0.0.1";
 type Phase = "lobby" | "in-game";
 
 // Phase 29: token piece. Auto-assigned per seat order on join — Phase 32
-// will replace this with a real lobby picker.
+// replaced this with a real lobby picker.
+//
+// Phase 37: roster expanded from 8 → 12 pieces. The classic 8 keep their
+// IDs and colours; the 4 modern additions (cat / penguin / t-rex / crown)
+// are appended so the existing 174 server tests' fixture orderings keep
+// yielding the same first-8 picks. Room cap remains 8 players.
 type PieceId =
   | "top-hat"
   | "race-car"
@@ -55,11 +60,16 @@ type PieceId =
   | "iron"
   | "wheelbarrow"
   | "boot"
-  | "battleship";
+  | "battleship"
+  | "cat"
+  | "penguin"
+  | "t-rex"
+  | "crown";
 
 const PIECE_ORDER: readonly PieceId[] = [
   "top-hat", "race-car", "dog", "thimble",
   "iron",    "wheelbarrow", "boot", "battleship",
+  "cat",     "penguin",     "t-rex", "crown",
 ] as const;
 
 // Phase 32: piece <-> colour lockstep. The lobby token picker and the
@@ -76,6 +86,10 @@ const PIECE_COLOR: Record<PieceId, string> = {
   "wheelbarrow": "#9b59b6",
   "boot":        "#1abc9c",
   "battleship":  "#fd79a8",
+  "cat":         "#a0522d",
+  "penguin":     "#34495e",
+  "t-rex":       "#badc58",
+  "crown":       "#d4af37",
 };
 
 const COLOR_TO_PIECE: Record<string, PieceId> = (() => {
@@ -90,7 +104,8 @@ function isPieceId(v: unknown): v is PieceId {
 
 /** Phase 32: prefer the piece canonically associated with the player's
  *  colour. If that piece is already claimed, fall back to the next available
- *  piece in PIECE_ORDER. Defensive fallback to top-hat if all 8 are taken. */
+ *  piece in PIECE_ORDER. Defensive fallback to top-hat if all 12 are taken
+ *  (impossible — only 8 player slots). */
 function pickPieceForColor(
   color: string,
   used: ReadonlyArray<PieceId | undefined>,

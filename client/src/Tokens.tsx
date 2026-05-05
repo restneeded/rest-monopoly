@@ -143,6 +143,38 @@ function tokenIdle(tokenName: string, tMs: number, seed: number, activeFactor: n
       out.rotX = Math.cos(t * 0.45) * 0.018;
       break;
     }
+    // Phase 37 additions — same "alive, not jittery" aesthetic as the
+    // classic 8 (amplitudes ≤ ~0.05 rad / ~0.02 m).
+    case "cat": {
+      // Aloof tail-twitch + slow head bob.
+      out.rotY = Math.sin(t * 4.6) * 0.045;
+      out.rotZ = Math.sin(t * 0.9 + 0.6) * 0.020;
+      out.y += Math.sin(t * 1.3) * 0.010;
+      break;
+    }
+    case "penguin": {
+      // Waddle — alternating Z roll + tiny step bounce.
+      out.rotZ = Math.sin(t * 2.4) * 0.050;
+      out.y += Math.abs(Math.sin(t * 2.4)) * 0.012;
+      break;
+    }
+    case "t_rex": {
+      // Predator stomp — slow forward lean + occasional weight shift.
+      out.rotX = Math.sin(t * 1.0) * 0.035;
+      out.rotZ = Math.sin(t * 0.5 + 1.1) * 0.025;
+      out.y += Math.sin(t * 1.0) * 0.008;
+      break;
+    }
+    case "crown": {
+      // Regal float — uniform breathing pulse + slow rotation.
+      const pulse = 0.020 * Math.sin(t * 1.4);
+      out.scaleX = ab.s * (1 + pulse);
+      out.scaleY = ab.s * (1 + pulse);
+      out.scaleZ = ab.s * (1 + pulse);
+      out.rotY = Math.sin(t * 0.6) * 0.030;
+      out.y += Math.sin(t * 1.1) * 0.012;
+      break;
+    }
     default: {
       // Unknown token — keep just the breath.
       break;
@@ -169,6 +201,9 @@ const TOKEN_TARGET_SIZE = 0.56;
 const ACTIVE_RING_INNER = DISC_RADIUS * 1.35;
 const ACTIVE_RING_OUTER = DISC_RADIUS * 1.95;
 
+// Phase 37: 4 new pieces appended (cat / penguin / t-rex / crown). Keys
+// must mirror PIECE_COLOR in tokens.ts; values are the underscored GLB
+// filename in client/public/models/.
 const COLOR_TO_TOKEN: Record<string, string> = {
   "#e74c3c": "top_hat",
   "#3498db": "race_car",
@@ -178,6 +213,10 @@ const COLOR_TO_TOKEN: Record<string, string> = {
   "#9b59b6": "wheelbarrow",
   "#1abc9c": "boot",
   "#fd79a8": "battleship",
+  "#a0522d": "cat",
+  "#34495e": "penguin",
+  "#badc58": "t_rex",
+  "#d4af37": "crown",
 };
 
 for (const name of Object.values(COLOR_TO_TOKEN)) {

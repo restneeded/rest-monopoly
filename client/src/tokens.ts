@@ -8,6 +8,10 @@
 // looked up the model from the colour, so a green player could be tagged
 // as "Top Hat" in the HUD but render as the dog model on the board.
 
+// Phase 37: roster expanded from 8 → 12. The classic 8 keep their colours;
+// the 4 modern additions (cat / penguin / t-rex / crown) get distinct
+// accent colours that don't collide with any of the originals. Room cap
+// remains 8 players, so up to 8 of the 12 pieces appear in any one game.
 export type PieceId =
   | "top-hat"
   | "race-car"
@@ -16,9 +20,15 @@ export type PieceId =
   | "iron"
   | "wheelbarrow"
   | "boot"
-  | "battleship";
+  | "battleship"
+  | "cat"
+  | "penguin"
+  | "t-rex"
+  | "crown";
 
-/** Canonical display order — also the seat-fallback order. */
+/** Canonical display order — also the seat-fallback order. Phase 37
+ *  additions are appended so existing fixture orderings (174 server tests)
+ *  keep yielding the same first-8 pieces. */
 export const PIECE_ORDER: readonly PieceId[] = [
   "top-hat",
   "race-car",
@@ -28,12 +38,17 @@ export const PIECE_ORDER: readonly PieceId[] = [
   "wheelbarrow",
   "boot",
   "battleship",
+  "cat",
+  "penguin",
+  "t-rex",
+  "crown",
 ] as const;
 
 export interface PieceMeta {
   id: PieceId;
   name: string;
-  /** Signature accent colour. Matches one of the eight values in TOKEN_COLORS. */
+  /** Signature accent colour. Each piece has a unique colour so the
+   *  server-side COLOR_TO_PIECE legacy fallback stays bijective. */
   color: string;
 }
 
@@ -46,6 +61,10 @@ export const PIECES: Record<PieceId, PieceMeta> = {
   "wheelbarrow": { id: "wheelbarrow", name: "Wheelbarrow", color: "#9b59b6" },
   "boot":        { id: "boot",        name: "Boot",        color: "#1abc9c" },
   "battleship":  { id: "battleship",  name: "Battleship",  color: "#fd79a8" },
+  "cat":         { id: "cat",         name: "Cat",         color: "#a0522d" },
+  "penguin":     { id: "penguin",     name: "Penguin",     color: "#34495e" },
+  "t-rex":       { id: "t-rex",       name: "T-Rex",       color: "#badc58" },
+  "crown":       { id: "crown",       name: "Crown",       color: "#d4af37" },
 };
 
 /** Convenience map: piece -> signature colour. Mirrors PIECES[*].color. */
@@ -58,6 +77,10 @@ export const PIECE_COLOR: Record<PieceId, string> = {
   "wheelbarrow": "#9b59b6",
   "boot":        "#1abc9c",
   "battleship":  "#fd79a8",
+  "cat":         "#a0522d",
+  "penguin":     "#34495e",
+  "t-rex":       "#badc58",
+  "crown":       "#d4af37",
 };
 
 /** Reverse map: colour -> piece. Used by the server when a legacy code path
@@ -86,8 +109,8 @@ export function pieceModelName(id: PieceId): string {
 }
 
 /** Pick the next-available piece given a list of pieces already assigned in
- *  the room. Defensive fallback to top-hat if all 8 are taken (shouldn't
- *  happen — only 8 player slots). */
+ *  the room. Defensive fallback to top-hat if all 12 are taken (shouldn't
+ *  happen — only 8 player slots, 12 pieces in the picker). */
 export function autoPickPiece(used: ReadonlyArray<PieceId | undefined | null>): PieceId {
   const taken = new Set<PieceId>();
   for (const u of used) if (u) taken.add(u);

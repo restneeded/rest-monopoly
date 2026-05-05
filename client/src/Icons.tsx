@@ -729,6 +729,68 @@ export function TokenIcon({ piece, size = 16, title, className }: TokenIconProps
           )}
         </svg>
       );
+    // Phase 37 additions — same single-stroke 24×24 viewBox as the classic 8.
+    case "cat":
+      return (
+        <svg {...common}>
+          {withTitle(title ?? "Cat",
+            <>
+              {/* Sitting cat silhouette: triangular ears, round head, body */}
+              <path d="M6 9 L7.5 5.5 L9.5 8 L14.5 8 L16.5 5.5 L18 9 Q19 11 18.5 13.5 Q18 16 16 17.5 L8 17.5 Q6 16 5.5 13.5 Q5 11 6 9 Z" />
+              <circle cx="10" cy="11.5" r="0.6" fill="currentColor" stroke="none" />
+              <circle cx="14" cy="11.5" r="0.6" fill="currentColor" stroke="none" />
+              <path d="M11.5 13.5 L12 14.2 L12.5 13.5" />
+              <path d="M18 17.5 Q21 17 21 14.5" />
+            </>,
+          )}
+        </svg>
+      );
+    case "penguin":
+      return (
+        <svg {...common}>
+          {withTitle(title ?? "Penguin",
+            <>
+              {/* Penguin: rounded body, white chest, beak, feet */}
+              <path d="M8 5 Q12 3 16 5 Q18 9 17.5 14 Q17 18 12 19 Q7 18 6.5 14 Q6 9 8 5 Z" />
+              <path d="M9.5 9 Q12 8 14.5 9 Q15 13 14 16.5 Q12 17.5 10 16.5 Q9 13 9.5 9 Z" />
+              <path d="M11 7.5 L13 7.5 L12 9 Z" />
+              <line x1="10" y1="19" x2="10" y2="21" />
+              <line x1="14" y1="19" x2="14" y2="21" />
+            </>,
+          )}
+        </svg>
+      );
+    case "t-rex":
+      return (
+        <svg {...common}>
+          {withTitle(title ?? "T-Rex",
+            <>
+              {/* T-Rex: head/jaw, body, tail, two legs, tiny arm */}
+              <path d="M3 16 L6 14 L8 11 L11 9 L13 6 L17 5 L19 6 L19.5 9 L17 11 L17 13 L19 13 L19 14.5 L17 14.5 L16 17 L13 17 L12 19 L11 19 L11.5 17 L8 17 L7 19 L6 19 L6.5 17 L4 17 Z" />
+              <circle cx="17" cy="7.5" r="0.5" fill="currentColor" stroke="none" />
+              <path d="M14 9 L14.5 9.5 L13.5 9.5 Z" fill="currentColor" stroke="none" />
+              <path d="M11.5 13 L13 13.5 L12.5 14.5" />
+            </>,
+          )}
+        </svg>
+      );
+    case "crown":
+      return (
+        <svg {...common}>
+          {withTitle(title ?? "Crown",
+            <>
+              {/* Royal crown: 5-point silhouette with band + jewels */}
+              <path d="M3 17 L4.5 7 L8.5 11 L12 5 L15.5 11 L19.5 7 L21 17 Z" />
+              <path d="M3 17 L21 17 L21 19 L3 19 Z" />
+              <circle cx="4.5"  cy="7"  r="0.9" fill="currentColor" stroke="none" />
+              <circle cx="12"   cy="5"  r="1.0" fill="currentColor" stroke="none" />
+              <circle cx="19.5" cy="7"  r="0.9" fill="currentColor" stroke="none" />
+              <circle cx="8"    cy="18" r="0.5" fill="currentColor" stroke="none" />
+              <circle cx="16"   cy="18" r="0.5" fill="currentColor" stroke="none" />
+            </>,
+          )}
+        </svg>
+      );
     default:
       return null;
   }
