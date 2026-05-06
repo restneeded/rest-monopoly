@@ -34,6 +34,8 @@ import {
   MyPropertiesPanel,
   SimpleTradeModal, IncomingTradeModal, OutgoingTradeIndicator,
   PendingPaymentModal, OtherSettlingIndicator,
+  // Phase 42: AFK auto-action self-banner.
+  AfkSelfBanner,
 } from "./HUD";
 import { isWinSimEnabled, getSimRoom } from "./winSim";
 import { useChat, useAchievements, type PlayerStats } from "./Phase15Panels";
@@ -198,6 +200,58 @@ export default function App() {
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastMoveSeq, selfId]);
+
+  // ---- Phase 42: AFK auto-action timer ---------------------------------
+  //
+  // The server emits `turn:timer` whenever it (re-)arms or clears the AFK
+  // countdown. We store the local-clock deadline (Date.now() + remainingMs)
+  // so a 1Hz tick can render whole seconds without depending on server
+  // clock alignment. Cleared (set to null) when the server emits expiresAt
+  // === null, e.g. on debt, trade, disconnect of active, or game-over.
+  const [afkDeadline, setAfkDeadline] = useState<number | null>(null);
+  const [afkPhase, setAfkPhase] = useState<string | null>(null);
+  const [afkTick, setAfkTick] = useState(0);
+
+  useEffect(() => {
+    const socket = getSocket();
+    type AfkTimerPayload = {
+      expiresAt: number | null;
+      remainingMs?: number;
+      phase?: string;
+      currentTurnIdx?: number;
+    };
+    const onTurnTimer = (payload: AfkTimerPayload) => {
+      if (!payload || payload.expiresAt == null) {
+        setAfkDeadline(null);
+        setAfkPhase(null);
+        return;
+      }
+      const remainingMs = typeof payload.remainingMs === "number"
+        ? payload.remainingMs
+        : Math.max(0, payload.expiresAt - Date.now());
+      setAfkDeadline(Date.now() + remainingMs);
+      setAfkPhase(typeof payload.phase === "string" ? payload.phase : null);
+    };
+    socket.on("turn:timer", onTurnTimer);
+    return () => { socket.off("turn:timer", onTurnTimer); };
+  }, []);
+
+  // 1Hz tick while a deadline is set. The interval is cleaned up as soon as
+  // afkDeadline goes null so we don't re-render needlessly off-turn.
+  useEffect(() => {
+    if (afkDeadline == null) return;
+    const id = window.setInterval(() => setAfkTick((t) => t + 1), 250);
+    return () => window.clearInterval(id);
+  }, [afkDeadline]);
+
+  const afkSecondsLeft = useMemo<number | null>(() => {
+    if (afkDeadline == null) return null;
+    const ms = afkDeadline - Date.now();
+    if (ms <= 0) return 0;
+    return Math.ceil(ms / 1000);
+    // afkTick is intentionally a dep so re-renders happen on each tick.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [afkDeadline, afkTick]);
 
   // Phase 40: ensure we only attempt the auto-rejoin once per page load.
   // Without this guard a transient network blip would re-fire `connect` and
@@ -646,6 +700,7 @@ export default function App() {
             ownership={room.gameState.propertyOwnership}
             building={room.gameState.building ?? {}}
             moneyPulses={moneyPulses}
+            afkSecondsLeft={afkSecondsLeft}
           />
 
           {/* Right rail: My Properties (collapsible) */}
@@ -667,6 +722,14 @@ export default function App() {
               a roll (just after the snap completes), persists ~2.4s, then
               fades. Fixed top-center, pointer-events:none. */}
           <DiceRollBanner gameState={room.gameState} />
+
+          {/* Phase 42: AFK self-banner — only renders for the active player
+              and only in the urgent half of the countdown. Other players
+              see the subtle "Ns" badge on the active card via PlayerStrip. */}
+          {gs && gs.players[gs.currentTurnIdx]?.socketId === selfId &&
+            !gs.players[gs.currentTurnIdx]?.disconnected && (
+            <AfkSelfBanner secondsLeft={afkSecondsLeft} phase={afkPhase} />
+          )}
 
           {/* Bottom action bar — Roll / Wait + Trade button. */}
           <DicePanel

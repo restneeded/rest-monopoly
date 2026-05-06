@@ -87,9 +87,14 @@ interface PlayerStripProps {
   ownership: Record<number, string>;
   building: Record<number, BuildingState>;
   moneyPulses: Record<string, Pulse>;
+  /** Phase 42: seconds remaining on the AFK auto-action timer for the
+   *  active player. null when no timer is armed (game finished, debt /
+   *  trade in progress, or active player disconnected — Phase 40 takes
+   *  over). Rendered as a subtle "Ns" badge on the active player's card. */
+  afkSecondsLeft?: number | null;
 }
 
-export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, ownership, building, moneyPulses }: PlayerStripProps) {
+export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, ownership, building, moneyPulses, afkSecondsLeft }: PlayerStripProps) {
   const [openOwnerId, setOpenOwnerId] = useState<string | null>(null);
   const [compact] = useHudPref("compact");
   // Phase 29: drag-to-reposition the whole player dock as a single panel.
@@ -184,6 +189,19 @@ export function PlayerStrip({ players, lobbyPlayers, currentTurnIdx, selfId, own
               {isActive && (
                 <span className="dock-card-turn-badge" title="Their turn">
                   <IconStar size={12} />
+                </span>
+              )}
+              {/* Phase 42: subtle AFK-countdown badge on the active card so
+                  spectators see the room won't stall. Hidden when the
+                  player is disconnected (Phase 40 indicator wins) or when
+                  no timer is armed. */}
+              {isActive && !p.disconnected && afkSecondsLeft != null && afkSecondsLeft >= 0 && (
+                <span
+                  className={`dock-card-afk-pill ${afkSecondsLeft <= 3 ? "dock-card-afk-urgent" : ""}`}
+                  title={`Auto-action in ${afkSecondsLeft}s if idle`}
+                  aria-label={`Auto-action in ${afkSecondsLeft} seconds if idle`}
+                >
+                  {afkSecondsLeft}s
                 </span>
               )}
             </div>
@@ -1533,6 +1551,61 @@ export function GameOverOverlay({ winnerId, players, ownership, building, onBack
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Phase 42: AFK auto-action self-banner.
+//
+// Prominent banner shown to the active player ("Your turn — auto-rolling in
+// Ns") so they know the room won't sit waiting on them indefinitely. Hidden
+// when:
+//   - secondsLeft is null (timer cleared / game finished / disconnected /
+//     debt or trade open)
+//   - secondsLeft > VISIBLE_THRESHOLD (no urgency yet — keep the screen
+//     clean for the first half of the countdown)
+//   - phase isn't an auto-resolved phase (defensive — server already gates)
+//
+// Wording follows the current phase: "auto-rolling" for awaiting-roll,
+// "auto-skipping" for awaiting-buy-decision, "auto-continuing" for
+// animating-move + showing-card.
+// ---------------------------------------------------------------------------
+
+interface AfkSelfBannerProps {
+  /** Whole seconds remaining, or null if no timer is armed. */
+  secondsLeft: number | null;
+  /** Active turnPhase, drives the verb. */
+  phase: string | null;
+}
+
+const AFK_BANNER_VISIBLE_THRESHOLD_S = 7;
+
+export function AfkSelfBanner({ secondsLeft, phase }: AfkSelfBannerProps) {
+  if (secondsLeft == null) return null;
+  if (secondsLeft < 0) return null;
+  if (secondsLeft > AFK_BANNER_VISIBLE_THRESHOLD_S) return null;
+
+  let verb = "auto-continuing";
+  if (phase === "awaiting-roll") verb = "auto-rolling";
+  else if (phase === "awaiting-buy-decision") verb = "auto-skipping";
+  else if (phase === "showing-card") verb = "auto-continuing";
+  else if (phase === "animating-move") verb = "auto-continuing";
+
+  const urgent = secondsLeft <= 3;
+
+  return (
+    <div
+      className={`afk-self-banner glass-v2 ${urgent ? "afk-self-urgent" : ""}`}
+      role="status"
+      aria-live="polite"
+    >
+      <span className="afk-self-banner-icon" aria-hidden>
+        <IconWarn size={16} />
+      </span>
+      <span className="afk-self-banner-text">
+        Your turn — {verb} in <strong>{secondsLeft}s</strong>
+      </span>
     </div>
   );
 }

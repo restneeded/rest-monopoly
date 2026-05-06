@@ -415,6 +415,25 @@ const REJOIN_GRACE_MS = Math.max(
   Number(process.env.MONOPOLY_REJOIN_GRACE_MS ?? 60_000),
 );
 
+// ---- Phase 42: AFK auto-play timers --------------------------------------
+//
+// One per room, keyed on room.code. Re-armed every time broadcastRoomState
+// runs while the active player is connected, the game is live, and the
+// turn phase is one we know how to auto-resolve. On expiry the server
+// dispatches the appropriate auto-action (roll / end-turn / skip-buy /
+// card-ack) and broadcasts state again — which naturally re-arms for the
+// next phase, producing the cascade behaviour Phase 42 wants.
+//
+// 10s default; configurable via env. Tests shrink it to a few ms.
+const roomAfkTimers = new Map<string, NodeJS.Timeout>();
+// Last-emitted expiresAt per room. Used to skip duplicate `turn:timer`
+// emits when the deadline hasn't shifted (also lets tests assert state).
+const roomAfkExpiresAt = new Map<string, number>();
+const AFK_TIMER_MS = Math.max(
+  1000,
+  Number(process.env.MONOPOLY_AFK_TIMER_MS ?? 10_000),
+);
+
 // ---- Helpers ----
 
 function genCode(): string {
@@ -640,6 +659,179 @@ function broadcastRoomState(io: SocketIOServer, code: string) {
   // Phase 15: derive propertiesOwned snapshot per player at broadcast time.
   if (room.gameState) syncPropertiesOwnedStat(room);
   io.to(code).emit("lobby:state", { room });
+  // Phase 42: re-evaluate AFK timer after every state change.
+  evaluateAfkTimer(io, code);
+}
+
+// ---- Phase 42: AFK auto-play helpers -------------------------------------
+
+/** Phases on which we auto-resolve when the active player goes idle. */
+const AFK_AUTO_PHASES: ReadonlySet<TurnPhase> = new Set<TurnPhase>([
+  "awaiting-roll",
+  "animating-move",
+  "awaiting-buy-decision",
+  "showing-card",
+]);
+
+function clearAfkTimer(code: string): void {
+  const t = roomAfkTimers.get(code);
+  if (t) clearTimeout(t);
+  roomAfkTimers.delete(code);
+  roomAfkExpiresAt.delete(code);
+}
+
+/**
+ * Decide whether a room currently *wants* an armed AFK timer, and emit
+ * `turn:timer` accordingly. Called from broadcastRoomState so every state
+ * mutation re-evaluates implicitly. Cancellation rules:
+ *   - game finished / no gameState → cleared
+ *   - active player disconnected (Phase 40 handles them) → cleared
+ *   - pendingPayment / pendingTrade open → cleared (debt + trade have
+ *     their own resolution paths)
+ *   - turnPhase not in AFK_AUTO_PHASES → cleared
+ * Otherwise: arm a fresh AFK_TIMER_MS deadline and emit it.
+ */
+function evaluateAfkTimer(io: SocketIOServer, code: string): void {
+  const room = rooms.get(code);
+  if (!room) {
+    clearAfkTimer(code);
+    return;
+  }
+  const gs = room.gameState;
+  const active = gs?.players[gs.currentTurnIdx];
+  const shouldArm =
+    room.phase === "in-game" &&
+    !!gs &&
+    gs.phase !== "finished" &&
+    !!active &&
+    !active.disconnected &&
+    !active.bankrupt &&
+    !gs.pendingPayment &&
+    !gs.pendingTrade &&
+    AFK_AUTO_PHASES.has(gs.turnPhase);
+
+  if (!shouldArm) {
+    if (roomAfkTimers.has(code) || roomAfkExpiresAt.has(code)) {
+      clearAfkTimer(code);
+      io.to(code).emit("turn:timer", { expiresAt: null });
+    }
+    return;
+  }
+
+  const expiresAt = Date.now() + AFK_TIMER_MS;
+  // Clear any pre-existing timer (we always rearm to a fresh deadline).
+  const existing = roomAfkTimers.get(code);
+  if (existing) clearTimeout(existing);
+  const handle = setTimeout(() => {
+    roomAfkTimers.delete(code);
+    roomAfkExpiresAt.delete(code);
+    const r = rooms.get(code);
+    if (r) fireAfkAutoAction(io, r);
+  }, AFK_TIMER_MS);
+  if (typeof handle.unref === "function") handle.unref();
+  roomAfkTimers.set(code, handle);
+  roomAfkExpiresAt.set(code, expiresAt);
+  io.to(code).emit("turn:timer", {
+    expiresAt,
+    remainingMs: AFK_TIMER_MS,
+    phase: gs!.turnPhase,
+    currentTurnIdx: gs!.currentTurnIdx,
+  });
+}
+
+/**
+ * Auto-action dispatcher. Looks at the current turnPhase and runs the
+ * server-side equivalent of the player's expected interaction. Each branch
+ * mirrors the body of the corresponding socket handler. broadcastRoomState
+ * at the end re-arms the AFK timer for whatever phase the game has now
+ * landed in (or clears it, if the game is over / a payment/trade opened).
+ */
+function fireAfkAutoAction(io: SocketIOServer, room: Room): void {
+  if (!room.gameState) return;
+  const gs = room.gameState;
+  if (gs.phase === "finished") return;
+  const player = gs.players[gs.currentTurnIdx];
+  if (!player || player.disconnected || player.bankrupt) return;
+  if (gs.pendingPayment || gs.pendingTrade) return;
+  if (!AFK_AUTO_PHASES.has(gs.turnPhase)) return;
+
+  const phase = gs.turnPhase;
+  if (phase === "awaiting-roll") {
+    autoRoll(io, room);
+  } else if (phase === "animating-move") {
+    autoEndTurn(io, room);
+  } else if (phase === "awaiting-buy-decision") {
+    autoSkipBuy(io, room);
+  } else if (phase === "showing-card") {
+    autoAckCard(io, room);
+  }
+  broadcastRoomState(io, room.code);
+}
+
+/** Mirrors the body of the `game:roll` handler — same dice trajectory,
+ *  same stats/achievement bookkeeping. The only difference is the action
+ *  is server-initiated, so there's no socket callback. */
+function autoRoll(io: SocketIOServer, room: Room): void {
+  const gs = room.gameState!;
+  const beforeJail = gs.players[gs.currentTurnIdx].inJail;
+  const move = resolveRoll(gs);
+  gs.lastMove = move;
+  gs.turnPhase = "animating-move";
+
+  const player = gs.players[gs.currentTurnIdx];
+  const stats = ensureStats(room, player.socketId);
+  stats.rolls += 1;
+  if (move.isDoubles) stats.doublesRolled += 1;
+  if (move.passedGo) {
+    stats.timesPassedGo += 1;
+    stats.moneyEarned += PASS_GO_AWARD;
+    notifyPaymentIn(io, player.socketId, PASS_GO_AWARD, "passing GO");
+  }
+  if (player.inJail && !beforeJail) {
+    stats.timesInJail += 1;
+  }
+  syncPropertiesOwnedStat(room);
+  checkAchievements(io, room, player);
+  if (gs.lastMove) {
+    gs.lastMove.events = [
+      ...gs.lastMove.events,
+      `${player.name} auto-rolled (idle)`,
+    ];
+  }
+}
+
+/** Mirrors the body of the `game:end-turn` / `game:animation-done` handler.
+ *  The active player went idle through dice animation — server resolves
+ *  landing on their behalf. resolveLanding may park at awaiting-buy-decision
+ *  or showing-card; if so, the cascading AFK timer takes over. */
+function autoEndTurn(io: SocketIOServer, room: Room): void {
+  const gs = room.gameState!;
+  const turnDone = resolveLanding(gs, room, io);
+  if (turnDone) finalizeTurn(gs);
+}
+
+/** Mirrors `game:skip-buy`. */
+function autoSkipBuy(io: SocketIOServer, room: Room): void {
+  const gs = room.gameState!;
+  if (!gs.pendingPurchase) return;
+  const player = gs.players[gs.currentTurnIdx];
+  const { tileIdx } = gs.pendingPurchase;
+  if (gs.lastMove) {
+    gs.lastMove.events = [
+      ...gs.lastMove.events,
+      `${player.name} auto-skipped ${TILES[tileIdx].name} (idle)`,
+    ];
+  }
+  finalizeTurn(gs);
+  void io;
+}
+
+/** Mirrors `game:card-acked`. */
+function autoAckCard(io: SocketIOServer, room: Room): void {
+  const gs = room.gameState!;
+  if (!gs.lastCardDrawn) return;
+  const turnDone = applyCurrentCardEffect(gs, room, io);
+  if (turnDone) finalizeTurn(gs);
 }
 
 /**
@@ -2900,6 +3092,10 @@ export {
   remapSocketId,
   isValidPlayerIdShape,
   genPlayerId,
+  // Phase 42 — AFK auto-play:
+  fireAfkAutoAction,
+  evaluateAfkTimer,
+  AFK_TIMER_MS,
 };
 export type {
   GameState,

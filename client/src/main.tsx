@@ -19,6 +19,8 @@ import "./phase34.css";
 import "./phase35.css";
 // Phase 41: Free Parking pot HUD pill.
 import "./phase41.css";
+// Phase 42: AFK auto-action countdown (subtle pill + prominent self banner).
+import "./phase42.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
