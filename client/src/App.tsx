@@ -795,6 +795,7 @@ export default function App() {
               building={gs.building ?? {}}
               myMoney={me.money}
               myJailFree={me.jailFreeCards}
+              lastDiceSum={(gs.lastRoll?.[0] ?? 0) + (gs.lastRoll?.[1] ?? 0)}
               onSend={onProposeTrade}
               onClose={() => setTradeModalOpen(false)}
             />
@@ -805,6 +806,9 @@ export default function App() {
               trade={incomingTrade}
               proposer={gs?.players.find((p) => p.socketId === incomingTrade.proposerId) ?? null}
               target={gs?.players.find((p) => p.socketId === incomingTrade.targetId) ?? null}
+              ownership={gs?.propertyOwnership ?? {}}
+              building={gs?.building ?? {}}
+              lastDiceSum={(gs?.lastRoll?.[0] ?? 0) + (gs?.lastRoll?.[1] ?? 0)}
               onAccept={() => onRespondTrade(incomingTrade.id, true)}
               onDecline={() => onRespondTrade(incomingTrade.id, false)}
             />

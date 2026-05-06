@@ -1,0 +1,466 @@
+/* ============================================================================
+ * Phase 43 — Visual trade UI.
+ *
+ * Goal: every property in a trade renders as a real Monopoly-box card so
+ * players can decide at a glance, on both sides. Same color-banded card is
+ * used by:
+ *   - the proposer's picker grid (clickable toggle, green check when selected),
+ *   - the proposer's column ("you give" / "you get"),
+ *   - the recipient's IncomingTradeModal (read-only, no toggle).
+ *
+ * Also fills in structural styles for the trade modal that were previously
+ * missing in source CSS (trade-v2-body, trade-v2-col, trade-v2-props, etc.).
+ *
+ * Aesthetic: gold/navy glassmorphism, matching Phase 24 / Phase 32 tokens.
+ * No game-logic touched; this file is presentation only.
+ * ============================================================================ */
+
+/* -- Trade modal structural layout ---------------------------------------- */
+
+.trade-v2-modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(900px, 92vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 20px 16px;
+  z-index: 1100;
+}
+
+.trade-v2-modal-offer {
+  width: min(960px, 94vw);
+}
+
+.trade-v2-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.trade-v2-header h2 {
+  margin: 0;
+  font-size: 17px;
+  flex: 1;
+}
+.trade-v2-header .btn-icon {
+  margin-left: auto;
+}
+
+.trade-v2-body {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 14px;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 2px 10px;
+}
+
+.trade-v2-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.trade-v2-col-head {
+  font-family: "Cinzel", Georgia, serif;
+  font-size: 13px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  text-align: center;
+  padding: 4px 0 6px;
+  border-bottom: 1px solid rgba(212, 175, 55, 0.18);
+}
+
+.trade-v2-props {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 8px;
+  align-content: start;
+  max-height: 46vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.trade-v2-empty-mini {
+  grid-column: 1 / -1;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 12px;
+  padding: 18px 4px;
+  font-style: italic;
+}
+
+.trade-v2-arrows {
+  align-self: center;
+  padding: 0 6px;
+}
+
+.trade-v2-jf-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.trade-v2-jf-btn {
+  padding: 5px 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: var(--r-md);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.trade-v2-jf-btn:hover { background: rgba(212, 175, 55, 0.10); }
+.trade-v2-jf-btn.on {
+  background: rgba(127, 224, 164, 0.16);
+  border-color: rgba(127, 224, 164, 0.45);
+  color: #b6f0cc;
+}
+
+.trade-v2-footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.trade-v2-footer .trade-v2-send {
+  margin-left: auto;
+  padding: 9px 18px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+/* -- Partner picker (step 1) ---------------------------------------------- */
+
+.trade-v2-partner-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.trade-v2-empty {
+  text-align: center;
+  color: var(--text-muted);
+  padding: 30px 0;
+}
+.trade-v2-partner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-left: 3px solid #888;
+  border-radius: var(--r-md);
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+}
+.trade-v2-partner:hover {
+  background: rgba(212, 175, 55, 0.08);
+  border-color: rgba(212, 175, 55, 0.30);
+}
+.trade-v2-partner-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18);
+}
+.trade-v2-partner-info { flex: 1; min-width: 0; }
+.trade-v2-partner-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+/* -- PropMiniCard --------------------------------------------------------- */
+
+.pmini-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  background: var(--surface-2, rgba(255, 255, 255, 0.04));
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 8px;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: transform 90ms ease-out, border-color 120ms, box-shadow 120ms;
+  font-family: inherit;
+}
+button.pmini-card { font-size: inherit; }
+.pmini-card:hover {
+  border-color: rgba(212, 175, 55, 0.45);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+.pmini-card.pmini-on {
+  border-color: rgba(127, 224, 164, 0.65);
+  box-shadow: 0 0 0 1px rgba(127, 224, 164, 0.35), 0 6px 18px rgba(0, 0, 0, 0.30);
+  background: rgba(127, 224, 164, 0.06);
+}
+.pmini-card.pmini-blocked {
+  opacity: 0.45;
+  cursor: not-allowed;
+  filter: grayscale(0.4);
+}
+.pmini-card.pmini-blocked:hover {
+  transform: none;
+  border-color: rgba(255, 255, 255, 0.10);
+  box-shadow: none;
+}
+.pmini-card.pmini-readonly {
+  cursor: default;
+}
+.pmini-card.pmini-readonly:hover {
+  transform: none;
+  border-color: rgba(212, 175, 55, 0.30);
+  box-shadow: none;
+}
+
+.pmini-band {
+  height: 18px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.45);
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.10);
+}
+
+.pmini-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px 8px;
+  min-width: 0;
+}
+
+.pmini-name {
+  font-family: "Cinzel", Georgia, serif;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: var(--text-primary);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pmini-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pmini-meta > svg { flex: 0 0 auto; color: var(--text-muted); }
+.pmini-price { display: inline-flex; align-items: center; gap: 2px; }
+.pmini-mort-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.40);
+}
+.pmini-mort-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 122, 108, 0.18);
+  color: #ffb1a8;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.10em;
+}
+
+.pmini-rent-row {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.78);
+  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+  padding-top: 4px;
+  margin-top: 1px;
+}
+.pmini-rent {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pmini-rent-suffix { color: var(--text-muted); }
+.pmini-rent-zero { color: rgba(255, 122, 108, 0.85); }
+
+.pmini-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+}
+
+/* Mortgaged: grey out the band + name with a diagonal stripe overlay so it's
+   immediately clear the card has no income value at the moment. */
+.pmini-card.pmini-mortgaged .pmini-band { filter: saturate(0.25) brightness(0.55); }
+.pmini-card.pmini-mortgaged .pmini-name {
+  text-decoration: line-through;
+  text-decoration-color: rgba(255, 122, 108, 0.65);
+  color: rgba(255, 255, 255, 0.55);
+}
+.pmini-mort-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgba(255, 122, 108, 0.06) 0,
+    rgba(255, 122, 108, 0.06) 6px,
+    transparent 6px,
+    transparent 14px
+  );
+}
+
+/* -- IncomingTradeModal v43 (visual cards both sides) --------------------- */
+
+.trade-v2-incoming.trade-v2-incoming-v43 {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(820px, 94vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  padding: 0 0 14px;
+  z-index: 1100;
+  overflow: hidden;
+}
+.trade-v2-incoming-v43 .trade-v2-incoming-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 18px;
+  border-top: 4px solid var(--accent-gold);
+  background: rgba(255, 255, 255, 0.03);
+}
+.trade-v2-incoming-body-v43 {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 12px;
+  padding: 14px 16px 12px;
+  overflow: auto;
+  align-items: stretch;
+}
+.trade-v2-incoming-side {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.trade-v2-incoming-tag {
+  font-family: "Cinzel", Georgia, serif;
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(212, 175, 55, 0.18);
+  text-align: center;
+}
+.trade-v2-incoming-arrow {
+  align-self: center;
+  color: var(--accent-gold-bright);
+  opacity: 0.85;
+}
+.trade-v2-incoming-buttons {
+  display: flex;
+  gap: 10px;
+  padding: 0 16px;
+  margin-top: 4px;
+}
+.trade-v2-incoming-buttons button {
+  flex: 1;
+  padding: 9px 14px;
+  border-radius: var(--r-md);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+/* -- TradeBundleView (used inside IncomingTradeModal) --------------------- */
+
+.trade-bundle-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.trade-bundle-empty {
+  font-style: italic;
+  color: var(--text-muted);
+  padding: 22px 8px;
+  text-align: center;
+  border: 1px dashed rgba(255, 255, 255, 0.10);
+  border-radius: 8px;
+}
+.trade-bundle-props {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 8px;
+}
+.trade-bundle-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.trade-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: rgba(212, 175, 55, 0.10);
+  border: 1px solid rgba(212, 175, 55, 0.30);
+  color: var(--accent-gold-bright);
+}
+.trade-chip-cash > .money-inline > svg { color: var(--accent-gold-bright); }
+.trade-chip-jf {
+  background: rgba(127, 224, 164, 0.12);
+  border-color: rgba(127, 224, 164, 0.35);
+  color: #b6f0cc;
+}
+.trade-chip-jf > svg { color: #7be0a4; }
+.trade-chip-jf-label { white-space: nowrap; }
+
+/* -- MoneySlider (was unstyled — give it a proper layout) ----------------- */
+
+.money-slider {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: var(--r-md);
+}
+.money-slider-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+}
+.money-slider-cap {
+  text-align: right;
+  font-size: 10px;
+  color: var(--text-muted);
+}

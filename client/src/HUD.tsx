@@ -976,6 +976,9 @@ interface SimpleTradeModalProps {
   building: Record<number, BuildingState>;
   myMoney: number;
   myJailFree: { chance: number; cc: number };
+  /** Phase 43: passed through to PropMiniCard so each card shows current rent
+   *  using the same canonical computeRent the My Properties panel uses. */
+  lastDiceSum: number;
   onSend: (targetId: string, give: TradeBundle, want: TradeBundle) => void;
   onClose: () => void;
 }
@@ -988,39 +991,159 @@ function tileColor(idx: number): string {
   return "#888";
 }
 
+// Phase 43 — PropMiniCard: visual property card used in both the trade
+// picker (clickable, toggle) and the incoming trade preview (readOnly).
+// Shows color band, name, current rent at the property's current state
+// (mirror of My Properties panel, via the same canonical computeRent),
+// price + mortgage value, house/hotel pips, and a prominent MORTGAGED
+// overlay so a player cannot accidentally accept a trade for paper.
 interface PropMiniCardProps {
   idx: number;
-  selected: boolean;
-  blocked: boolean;
-  blockedReason: string;
-  onToggle: () => void;
+  selected?: boolean;
+  blocked?: boolean;
+  blockedReason?: string;
+  onToggle?: () => void;
   building: Record<number, BuildingState>;
+  /** Ownership map — used to look up the owner for the rent calc. Optional;
+   *  rent line is omitted if not provided (back-compat). */
+  ownership?: Record<number, string>;
+  /** Last dice sum — needed for utility rent. Optional. */
+  lastDiceSum?: number;
+  /** "picker" (clickable toggle) vs "readonly" (display only, no toggle/check). */
+  mode?: "picker" | "readonly";
 }
 
-function PropMiniCard({ idx, selected, blocked, blockedReason, onToggle, building }: PropMiniCardProps) {
+function PropMiniCard({
+  idx, selected = false, blocked = false, blockedReason = "",
+  onToggle, building, ownership, lastDiceSum = 0, mode = "picker",
+}: PropMiniCardProps) {
   const t = TILES[idx];
   const b = building[idx];
-  const mortgaged = b?.mortgaged;
+  const mortgaged = !!b?.mortgaged;
   const price = t.price ?? 0;
+  const mortgageVal = Math.floor(price / 2);
+  const houses = b?.houses ?? 0;
+
+  // Phase 43: current rent at current state. Identical to My Properties panel.
+  // Utility rent shown as multiplier ("4× dice") since it depends on the roll.
+  let rentNode: ReactNode = null;
+  if (ownership && ownership[idx]) {
+    const ownerId = ownership[idx];
+    if (mortgaged) {
+      rentNode = <span className="pmini-rent pmini-rent-zero">No rent</span>;
+    } else if (t.kind === "utility") {
+      const mult = computeRent(idx, ownerId, ownership, 1, building);
+      rentNode = (
+        <span className="pmini-rent">
+          Rent {mult}× <span className="pmini-rent-suffix">dice</span>
+        </span>
+      );
+    } else {
+      const rent = computeRent(idx, ownerId, ownership, lastDiceSum, building);
+      rentNode = (
+        <span className="pmini-rent">
+          Rent <Money value={rent} size={11} bare />
+        </span>
+      );
+    }
+  }
+
+  const readOnly = mode === "readonly";
+  const Tag: "button" | "div" = readOnly ? "div" : "button";
+  const tagProps: Record<string, unknown> = readOnly
+    ? { className: `pmini-card pmini-readonly ${mortgaged ? "pmini-mortgaged" : ""}` }
+    : {
+        className: `pmini-card ${selected ? "pmini-on" : ""} ${blocked ? "pmini-blocked" : ""} ${mortgaged ? "pmini-mortgaged" : ""}`,
+        onClick: blocked ? undefined : onToggle,
+        title: blocked ? blockedReason : selected ? "Remove from offer" : "Add to offer",
+        disabled: blocked,
+      };
+
   return (
-    <button
-      className={`pmini-card ${selected ? "pmini-on" : ""} ${blocked ? "pmini-blocked" : ""} ${mortgaged ? "pmini-mortgaged" : ""}`}
-      onClick={blocked ? undefined : onToggle}
-      title={blocked ? blockedReason : selected ? "Remove from offer" : "Add to offer"}
-      disabled={blocked}
-    >
+    <Tag {...tagProps}>
       <div className="pmini-band" style={{ background: tileColor(idx) }} />
       <div className="pmini-body">
         <div className="pmini-name">{t.name}</div>
         <div className="pmini-meta">
-          <Money value={price} size={11} bare />
-          {b && b.houses === 5 ? <IconHotel size={11} /> :
-            (b && b.houses > 0 ? <IconHouseRow count={b.houses} size={10} /> : null)}
-          {mortgaged && <IconBank size={11} />}
+          <span className="pmini-price" title="Purchase price">
+            <Money value={price} size={11} bare />
+          </span>
+          {houses === 5 && <IconHotel size={12} title="Hotel" />}
+          {houses > 0 && houses < 5 && <IconHouseRow count={houses} size={11} title={`${houses} house${houses === 1 ? "" : "s"}`} />}
+          {mortgaged
+            ? <span className="pmini-mort-tag" title={`Mortgaged — unmortgage costs ${Math.ceil((price * 11) / 20)}`}>MORTGAGED</span>
+            : (price > 0 && <span className="pmini-mort-val" title="Mortgage value if you mortgage it">M <Money value={mortgageVal} size={10} bare /></span>)}
         </div>
+        {rentNode && <div className="pmini-rent-row">{rentNode}</div>}
       </div>
-      {selected && <div className="pmini-check"><IconCheck size={14} /></div>}
-    </button>
+      {!readOnly && selected && <div className="pmini-check"><IconCheck size={14} /></div>}
+      {mortgaged && <div className="pmini-mort-overlay" aria-hidden />}
+    </Tag>
+  );
+}
+
+// Phase 43 — visual chips for cash and Get-Out-of-Jail-Free cards inside a
+// trade bundle. Same gold/navy aesthetic as the rest of the modal.
+function CashChip({ amount }: { amount: number }) {
+  if (amount <= 0) return null;
+  return (
+    <div className="trade-chip trade-chip-cash" title={`${amount} cash`}>
+      <IconCash size={16} />
+      <Money value={amount} size={13} bare />
+    </div>
+  );
+}
+
+function JailFreeChip({ count, source }: { count: number; source: "chance" | "cc" }) {
+  if (count <= 0) return null;
+  const label = source === "chance" ? "Chance Jail-Free" : "Community Chest Jail-Free";
+  return (
+    <div className="trade-chip trade-chip-jf" title={label}>
+      <IconJailFree size={14} />
+      <span className="trade-chip-jf-label">{count}× {source === "chance" ? "Chance" : "CC"} Jail-Free</span>
+    </div>
+  );
+}
+
+// Phase 43 — read-only visualization of a TradeBundle: visual property
+// cards + cash chip + jail-free chips. Used by IncomingTradeModal so the
+// recipient sees identical visuals to what the proposer composed.
+interface TradeBundleViewProps {
+  bundle: TradeBundle;
+  building: Record<number, BuildingState>;
+  ownership: Record<number, string>;
+  lastDiceSum: number;
+}
+
+function TradeBundleView({ bundle, building, ownership, lastDiceSum }: TradeBundleViewProps) {
+  const empty =
+    bundle.money === 0 && bundle.properties.length === 0 &&
+    bundle.jailFree.chance === 0 && bundle.jailFree.cc === 0;
+  if (empty) return <div className="trade-bundle-empty">— nothing —</div>;
+  return (
+    <div className="trade-bundle-view">
+      {bundle.properties.length > 0 && (
+        <div className="trade-bundle-props">
+          {bundle.properties.map((idx) => (
+            <PropMiniCard
+              key={idx}
+              idx={idx}
+              building={building}
+              ownership={ownership}
+              lastDiceSum={lastDiceSum}
+              mode="readonly"
+            />
+          ))}
+        </div>
+      )}
+      {(bundle.money > 0 || bundle.jailFree.chance > 0 || bundle.jailFree.cc > 0) && (
+        <div className="trade-bundle-chips">
+          <CashChip amount={bundle.money} />
+          <JailFreeChip count={bundle.jailFree.chance} source="chance" />
+          <JailFreeChip count={bundle.jailFree.cc} source="cc" />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -1055,7 +1178,7 @@ function MoneySlider({ label, value, max, onChange, color }: MoneySliderProps) {
 }
 
 export function SimpleTradeModal(props: SimpleTradeModalProps) {
-  const { selfId, players, ownership, building, myMoney, myJailFree, onSend, onClose } = props;
+  const { selfId, players, ownership, building, myMoney, myJailFree, lastDiceSum, onSend, onClose } = props;
   const candidates = players.filter((p) => p.socketId !== selfId && !p.bankrupt && !p.disconnected);
   const autoSelectId = candidates.length === 1 ? candidates[0].socketId : "";
   const [step, setStep] = useState<"partner" | "offer">(autoSelectId ? "offer" : "partner");
@@ -1204,6 +1327,8 @@ export function SimpleTradeModal(props: SimpleTradeModalProps) {
             selected={giveProps}
             onToggleProp={(idx) => toggleProp(giveProps, idx, setGiveProps)}
             building={building}
+            ownership={ownership}
+            lastDiceSum={lastDiceSum}
             money={giveMoney}
             onMoney={setGiveMoney}
             maxMoney={myMoney}
@@ -1221,6 +1346,8 @@ export function SimpleTradeModal(props: SimpleTradeModalProps) {
             selected={wantProps}
             onToggleProp={(idx) => toggleProp(wantProps, idx, setWantProps)}
             building={building}
+            ownership={ownership}
+            lastDiceSum={lastDiceSum}
             money={wantMoney}
             onMoney={setWantMoney}
             maxMoney={target?.money ?? 0}
@@ -1252,6 +1379,9 @@ interface TradeColumnProps {
   selected: Set<number>;
   onToggleProp: (idx: number) => void;
   building: Record<number, BuildingState>;
+  /** Phase 43: forwarded to PropMiniCard for the rent display. */
+  ownership: Record<number, string>;
+  lastDiceSum: number;
   money: number;
   onMoney: (v: number) => void;
   maxMoney: number;
@@ -1279,6 +1409,9 @@ function TradeColumn(p: TradeColumnProps) {
               blockedReason={blocked ? "Sell buildings before trading" : ""}
               onToggle={() => p.onToggleProp(idx)}
               building={p.building}
+              ownership={p.ownership}
+              lastDiceSum={p.lastDiceSum}
+              mode="picker"
             />
           );
         })}
@@ -1314,37 +1447,29 @@ function TradeColumn(p: TradeColumnProps) {
 
 // ===========================================================================
 // IncomingTradeModal — clean accept/decline with slide-in animation.
+// Phase 43: render bundles as visual property cards (TradeBundleView) so
+// the recipient sees the same color-banded cards the proposer composed.
 // ===========================================================================
 interface IncomingTradeModalProps {
   trade: PendingTrade;
   proposer: GamePlayer | null;
   target: GamePlayer | null;
+  /** Phase 43: passed through to TradeBundleView so each property in the
+   *  trade renders as a visual card with current rent / mortgage / pips. */
+  ownership: Record<number, string>;
+  building: Record<number, BuildingState>;
+  lastDiceSum: number;
   onAccept: () => void;
   onDecline: () => void;
 }
 
-export function IncomingTradeModal({ trade, proposer, target: _target, onAccept, onDecline }: IncomingTradeModalProps) {
-  function describe(b: TradeBundle): React.ReactNode {
-    const out: React.ReactNode[] = [];
-    if (b.money > 0) out.push(<Money key="money" value={b.money} size={12} bare />);
-    for (const p of b.properties) out.push(<span key={`p-${p}`}>{TILES[p]?.name ?? `Tile ${p}`}</span>);
-    if (b.jailFree.chance > 0) {
-      out.push(<span key="jfc" className="incoming-jf-tag"><IconJailFree size={12} /> {b.jailFree.chance}× Chance</span>);
-    }
-    if (b.jailFree.cc > 0) {
-      out.push(<span key="jfcc" className="incoming-jf-tag"><IconJailFree size={12} /> {b.jailFree.cc}× CC</span>);
-    }
-    if (out.length === 0) return <em>(nothing)</em>;
-    const joined: React.ReactNode[] = [];
-    out.forEach((node, i) => {
-      if (i > 0) joined.push(<span key={`s-${i}`} className="incoming-sep">+</span>);
-      joined.push(node);
-    });
-    return <span className="incoming-bundle">{joined}</span>;
-  }
+export function IncomingTradeModal({
+  trade, proposer, target: _target, ownership, building, lastDiceSum,
+  onAccept, onDecline,
+}: IncomingTradeModalProps) {
   return (
     <div className="trade-v2-backdrop">
-      <div className="trade-v2-incoming glass-v2" onClick={(e) => e.stopPropagation()}>
+      <div className="trade-v2-incoming trade-v2-incoming-v43 glass-v2" onClick={(e) => e.stopPropagation()}>
         <div className="trade-v2-incoming-head" style={{ borderTopColor: proposer?.color ?? "#888" }}>
           <TokenChip piece={proposer?.piece} color={proposer?.color ?? "#888"} size={14} />
           <span>
@@ -1353,14 +1478,15 @@ export function IncomingTradeModal({ trade, proposer, target: _target, onAccept,
             {" "}wants to trade!
           </span>
         </div>
-        <div className="trade-v2-incoming-body">
-          <div className="trade-v2-incoming-row">
-            <span className="trade-v2-incoming-tag" style={{ color: "#7be0a4" }}>They give:</span>
-            <span className="trade-v2-incoming-val">{describe(trade.give)}</span>
+        <div className="trade-v2-incoming-body trade-v2-incoming-body-v43">
+          <div className="trade-v2-incoming-side">
+            <div className="trade-v2-incoming-tag" style={{ color: "#7be0a4" }}>They give</div>
+            <TradeBundleView bundle={trade.give} building={building} ownership={ownership} lastDiceSum={lastDiceSum} />
           </div>
-          <div className="trade-v2-incoming-row">
-            <span className="trade-v2-incoming-tag" style={{ color: "#ff7a6c" }}>You give:</span>
-            <span className="trade-v2-incoming-val">{describe(trade.want)}</span>
+          <div className="trade-v2-incoming-arrow" aria-hidden><IconSwap size={22} /></div>
+          <div className="trade-v2-incoming-side">
+            <div className="trade-v2-incoming-tag" style={{ color: "#ff7a6c" }}>You give</div>
+            <TradeBundleView bundle={trade.want} building={building} ownership={ownership} lastDiceSum={lastDiceSum} />
           </div>
         </div>
         <div className="trade-v2-incoming-buttons">

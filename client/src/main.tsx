@@ -21,6 +21,8 @@ import "./phase35.css";
 import "./phase41.css";
 // Phase 42: AFK auto-action countdown (subtle pill + prominent self banner).
 import "./phase42.css";
+// Phase 43: visual trade UI — property cards, color bands, current rent, mortgage overlay.
+import "./phase43.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
