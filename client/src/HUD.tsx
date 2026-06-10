@@ -1645,10 +1645,7 @@ export function GameOverOverlay({ winnerId, players, ownership, building, onBack
 
   return (
     <div
-      className="gameover-backdrop gameover-backdrop-flyover"
-      style={{
-        background: "linear-gradient(rgba(5,10,18,0.35), rgba(5,10,18,0.35)), url('/art/win-backdrop.png') center/cover",
-      }}
+      className="gameover-backdrop gameover-backdrop-flyover gameover-backdrop-win"
     >
       <div className="confetti-container" aria-hidden>
         {Array.from({ length: 100 }).map((_, i) => (

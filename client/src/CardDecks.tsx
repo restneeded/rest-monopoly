@@ -28,8 +28,10 @@
 //   phase 4  Idle: card hidden, deck stack rendered normally.
 //
 // TEXTURES:
-//   - Front face: the existing /art/card-chance.png or /art/card-cc.png (these
-//     contain the full card art).
+//   - Front face: the existing /art/card-chance.webp or /art/card-cc.webp
+//     (these contain the full card art). WebP-only: TextureLoader can't do
+//     image-set() fallbacks, and every browser that runs this WebGL bundle
+//     decodes WebP.
 //   - Back face: a canvas-drawn back — orange field with big "?" for Chance,
 //     blue field with chest icon for Community Chest. Cheap and consistent.
 
@@ -98,7 +100,7 @@ const DECKS: Record<DeckId, DeckSpec> = {
     pos: CHANCE_POS,
     rotY: CHANCE_ROT_Y,
     rotZ: CHANCE_ROT_Z,
-    frontImg: "/art/card-chance.png",
+    frontImg: "/art/card-chance.webp",
     backColor: "#ec6a1f",
     backAccent: "#fff7d8",
     backSymbol: "?",
@@ -109,7 +111,7 @@ const DECKS: Record<DeckId, DeckSpec> = {
     pos: CC_POS,
     rotY: CC_ROT_Y,
     rotZ: CC_ROT_Z,
-    frontImg: "/art/card-cc.png",
+    frontImg: "/art/card-cc.webp",
     backColor: "#2a6dc6",
     backAccent: "#fff7d8",
     backSymbol: "chest",

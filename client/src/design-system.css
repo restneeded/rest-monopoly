@@ -96,25 +96,17 @@ body {
     ) center/cover no-repeat,
     var(--surface-0) !important;
 }
-.landing-hero-overlay {
-  background: radial-gradient(ellipse at center,
-    rgba(10, 18, 32, 0.35),
-    rgba(5, 10, 18, 0.92)),
-    url('/art/logo-monopoly.png') center 35%/contain no-repeat,
-    url('/art/title.png') center/cover no-repeat,
-    var(--surface-0) !important;
-  background: radial-gradient(ellipse at center,
-    rgba(10, 18, 32, 0.35),
-    rgba(5, 10, 18, 0.92)),
+/* Phase 46.2: win-celebration backdrop, same WebP/PNG image-set pattern.
+ * Was an inline style on the game-over div in HUD.tsx; the compound selector
+ * outranks .gameover-backdrop-flyover's plain background in index.html. */
+.gameover-backdrop-flyover.gameover-backdrop-win {
+  background: linear-gradient(rgba(5,10,18,0.35), rgba(5,10,18,0.35)),
+    url('/art/win-backdrop.png') center/cover;
+  background: linear-gradient(rgba(5,10,18,0.35), rgba(5,10,18,0.35)),
     image-set(
-      url('/art/logo-monopoly.webp') type('image/webp'),
-      url('/art/logo-monopoly.png') type('image/png')
-    ) center 35%/contain no-repeat,
-    image-set(
-      url('/art/title.webp') type('image/webp'),
-      url('/art/title.png') type('image/png')
-    ) center/cover no-repeat,
-    var(--surface-0) !important;
+      url('/art/win-backdrop.webp') type('image/webp'),
+      url('/art/win-backdrop.png') type('image/png')
+    ) center/cover;
 }
 .overlay .card {
   background: var(--surface-glass) !important;

@@ -140,7 +140,7 @@ export function WinCelebration({
           <div className={`winx-medals-inline ${act >= 4 ? "winx-medals-inline-in" : ""}`}>
             {winnerAch.map((key, i) => {
               const meta = ACHIEVEMENT_META[key] ?? { name: key, desc: "" };
-              const icon = ACHIEVEMENT_ICONS[key] ?? "/art/achievement-tycoon.png";
+              const icon = ACHIEVEMENT_ICONS[key] ?? "/art/achievement-tycoon.webp";
               return (
                 <div
                   key={key}

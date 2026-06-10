@@ -310,14 +310,16 @@ export function AchievementToasts({ unlocks, onDismiss }: AchievementToastsProps
   );
 }
 
+// WebP-only (no PNG fallback): these land in <img src>, where image-set()
+// doesn't apply, and every browser that runs this WebGL bundle decodes WebP.
 export const ACHIEVEMENT_ICONS: Record<string, string> = {
-  "first-property": "/art/achievement-first-property.png",
-  "first-monopoly": "/art/achievement-monopoly.png",
-  "first-house": "/art/achievement-first-property.png",
-  "first-hotel": "/art/achievement-hotel.png",
-  "first-jail": "/art/achievement-jail.png",
-  "tycoon": "/art/achievement-tycoon.png",
-  "pass-go-5": "/art/achievement-passgo.png",
+  "first-property": "/art/achievement-first-property.webp",
+  "first-monopoly": "/art/achievement-monopoly.webp",
+  "first-house": "/art/achievement-first-property.webp",
+  "first-hotel": "/art/achievement-hotel.webp",
+  "first-jail": "/art/achievement-jail.webp",
+  "tycoon": "/art/achievement-tycoon.webp",
+  "pass-go-5": "/art/achievement-passgo.webp",
 };
 
 export const ACHIEVEMENT_META: Record<string, { name: string; desc: string }> = {
@@ -381,7 +383,7 @@ export function useAchievements(socket: Socket | null, enabled: boolean): {
     if (!socket || !enabled) return;
     const onUnlock = (payload: { playerId: string; playerName: string; playerColor?: string; piece?: PieceId; key: string }) => {
       const meta = ACHIEVEMENT_META[payload.key] ?? { name: payload.key, desc: "" };
-      const icon = ACHIEVEMENT_ICONS[payload.key] ?? "/art/achievement-tycoon.png";
+      const icon = ACHIEVEMENT_ICONS[payload.key] ?? "/art/achievement-tycoon.webp";
       const id = `${payload.playerId}-${payload.key}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       setUnlocks((prev) => [
         ...prev,
