@@ -78,11 +78,22 @@ body {
 /* ===================================================================
  * Landing — full-screen hero with art bg, glass card, gold buttons
  * =================================================================== */
+/* Phase 46.1: WebP art (~95KB) with PNG fallback (~1.7MB). Two declarations
+ * per rule — browsers without image-set()/type() support drop the second
+ * declaration and keep the PNG one. */
 .overlay {
   background: radial-gradient(circle at center,
     rgba(15, 28, 50, 0.45),
     rgba(5, 10, 18, 0.85)),
     url('/art/title.png') center/cover no-repeat,
+    var(--surface-0) !important;
+  background: radial-gradient(circle at center,
+    rgba(15, 28, 50, 0.45),
+    rgba(5, 10, 18, 0.85)),
+    image-set(
+      url('/art/title.webp') type('image/webp'),
+      url('/art/title.png') type('image/png')
+    ) center/cover no-repeat,
     var(--surface-0) !important;
 }
 .landing-hero-overlay {
@@ -91,6 +102,18 @@ body {
     rgba(5, 10, 18, 0.92)),
     url('/art/logo-monopoly.png') center 35%/contain no-repeat,
     url('/art/title.png') center/cover no-repeat,
+    var(--surface-0) !important;
+  background: radial-gradient(ellipse at center,
+    rgba(10, 18, 32, 0.35),
+    rgba(5, 10, 18, 0.92)),
+    image-set(
+      url('/art/logo-monopoly.webp') type('image/webp'),
+      url('/art/logo-monopoly.png') type('image/png')
+    ) center 35%/contain no-repeat,
+    image-set(
+      url('/art/title.webp') type('image/webp'),
+      url('/art/title.png') type('image/png')
+    ) center/cover no-repeat,
     var(--surface-0) !important;
 }
 .overlay .card {

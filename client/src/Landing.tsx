@@ -9,10 +9,15 @@
 // derives the colour (PIECE_COLOR[piece]) and ships piece + colour to the
 // server, which keeps them in lockstep.
 
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import type { PieceId } from "./tokens";
 import { PIECE_ORDER, pieceName } from "./tokens";
-import { TokenPicker } from "./TokenPicker";
+
+// Phase 46.1: TokenPicker statically imports three + GLTFLoader; lazy-loading
+// it keeps vendor-three off the landing entry (the Phase 27 split).
+const TokenPicker = lazy(() =>
+  import("./TokenPicker").then((m) => ({ default: m.TokenPicker })),
+);
 
 interface Props {
   initialName: string;
@@ -121,12 +126,20 @@ export function Landing({
             <span className="lobby-card-eyebrow">Your token</span>
             <span className="lobby-card-meta">{pieceName(piece)}</span>
           </div>
-          <TokenPicker
-            myPiece={piece}
-            takenByOthers={[]}
-            busy={busy}
-            onPick={(p) => setPiece(p)}
-          />
+          <Suspense
+            fallback={
+              <div className="token-picker" aria-hidden>
+                <div className="token-picker-stage" />
+              </div>
+            }
+          >
+            <TokenPicker
+              myPiece={piece}
+              takenByOthers={[]}
+              busy={busy}
+              onPick={(p) => setPiece(p)}
+            />
+          </Suspense>
         </section>
       </div>
     </div>

@@ -36,6 +36,12 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: (id: string) => {
+          // Phase 46.1: Vite's preload helper is shared by every chunk that
+          // performs a dynamic import. Left to Rollup it gets colocated into
+          // vendor-r3f, so the landing entry statically imported vendor-r3f
+          // (and, hoisted transitively, vendor-three) just to reach the
+          // helper. Pin it to its own tiny chunk instead.
+          if (id.includes("vite/preload-helper")) return "preload-helper";
           if (!id.includes("node_modules")) return undefined;
           if (id.includes("/react/") || id.includes("/react-dom/") || id.includes("/scheduler/") || id.includes("react/jsx-runtime")) {
             return "vendor-react";
@@ -54,7 +60,19 @@ export default defineConfig({
           if (id.includes("/three/") || id.endsWith("/three") || id.includes("/three.module")) {
             return "vendor-three";
           }
-          if (id.includes("/socket.io-client/") || id.includes("/engine.io-client/")) {
+          // Phase 46.1: include socket.io's transitive deps (parsers,
+          // component-emitter, debug/ms). They used to fall through to the
+          // "vendor" catch-all, which also holds three-dependent packages —
+          // chaining the landing entry → vendor-net → vendor → vendor-three.
+          if (
+            id.includes("/socket.io-client/") ||
+            id.includes("/engine.io-client/") ||
+            id.includes("/engine.io-parser/") ||
+            id.includes("/socket.io-parser/") ||
+            id.includes("/@socket.io/") ||
+            id.includes("/node_modules/debug/") ||
+            id.includes("/node_modules/ms/")
+          ) {
             return "vendor-net";
           }
           return "vendor";

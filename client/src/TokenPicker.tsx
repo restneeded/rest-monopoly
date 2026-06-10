@@ -71,9 +71,16 @@ function loadGLB(id: PieceId): Promise<Group> {
   return p;
 }
 
-// Pre-warm all 8 GLBs on module import.
-for (const id of PIECE_ORDER) {
-  loadGLB(id).catch(() => { /* ignore — useEffect will retry */ });
+// Pre-warm all 8 GLBs on first picker mount. Phase 46.1: this used to run at
+// module scope, which fanned out eight GLB fetches the moment the (now lazy)
+// chunk was parsed — before the picker was on screen.
+let prewarmed = false;
+function prewarmAllGLBs() {
+  if (prewarmed) return;
+  prewarmed = true;
+  for (const id of PIECE_ORDER) {
+    loadGLB(id).catch(() => { /* ignore — useEffect will retry */ });
+  }
 }
 
 /** Build a tinted clone of a GLB scene. Mirrors the in-game Tokens.tsx
@@ -288,6 +295,7 @@ export function TokenPicker({
   onPick,
 }: TokenPickerProps) {
   const [hover, setHover] = useState<PieceId | null>(null);
+  useEffect(() => { prewarmAllGLBs(); }, []);
   const previewPiece: PieceId =
     hover ?? myPiece ?? PIECE_ORDER[0];
   const previewColor = PIECE_COLOR[previewPiece];

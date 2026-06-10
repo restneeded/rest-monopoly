@@ -11,11 +11,16 @@
 //   - Surfaces "waiting for host" state inline; the host gets a clear
 //     "Start game" CTA gated on player count.
 
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import type { Room } from "./types";
 import { TokenChip } from "./PlayerIdentity";
 import { pieceName, type PieceId } from "./tokens";
-import { TokenPicker } from "./TokenPicker";
+
+// Phase 46.1: TokenPicker statically imports three + GLTFLoader; lazy-loading
+// it keeps vendor-three off the landing/lobby entry (the Phase 27 split).
+const TokenPicker = lazy(() =>
+  import("./TokenPicker").then((m) => ({ default: m.TokenPicker })),
+);
 
 interface Props {
   room: Room;
@@ -150,12 +155,20 @@ export function Lobby({
                 {me?.piece ? pieceName(me.piece) : "Pick one"}
               </span>
             </div>
-            <TokenPicker
-              myPiece={me?.piece}
-              takenByOthers={takenByOthers}
-              busy={busy}
-              onPick={onPickPiece}
-            />
+            <Suspense
+              fallback={
+                <div className="token-picker" aria-hidden>
+                  <div className="token-picker-stage" />
+                </div>
+              }
+            >
+              <TokenPicker
+                myPiece={me?.piece}
+                takenByOthers={takenByOthers}
+                busy={busy}
+                onPick={onPickPiece}
+              />
+            </Suspense>
           </div>
         </section>
       </div>

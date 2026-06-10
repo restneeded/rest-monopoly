@@ -3,12 +3,6 @@ import { Sfx, initAudioEventBridge } from "./Sfx";
 // bus; Sfx.ts's routing table decides what (if anything) actually plays.
 import { audioEvents } from "./AudioEvents";
 // Phase 31: Ambient bus removed — Phase 23 soundscape was deleted entirely.
-import { HudTintBridge } from "./HudTintBridge";
-// Phase 29: HudControlsCluster groups the SFX/Cinematic/DayNight/HudCompact
-// pills + Layout-Reset into one draggable cluster. GameCodeCorner extracts the
-// room-code chip into its own draggable panel.
-// Phase 31: AmbientToggle removed from the cluster.
-import { HudControlsCluster, GameCodeCorner, FreeParkingPotPill } from "./HudControls";
 import { TokenChip } from "./PlayerIdentity";
 import { pieceName, isPieceId, PIECE_COLOR, PIECE_ORDER, type PieceId } from "./tokens";
 // Phase 30: post-settle dice readout — slim glass pill at top-center.
@@ -62,6 +56,16 @@ const ChatPanel = lazy(() => import("./Phase15Panels").then((m) => ({ default: m
 // PlayerStats data still flows to WinCelebration's scoreboard reveal.
 const AchievementToasts = lazy(() => import("./Phase15Panels").then((m) => ({ default: m.AchievementToasts })));
 const MoneyFlow = lazy(() => import("./MoneyFlow").then((m) => ({ default: m.MoneyFlow })));
+// Phase 29: HudControlsCluster groups the SFX/Cinematic/DayNight/HudCompact
+// pills + Layout-Reset into one draggable cluster. GameCodeCorner extracts the
+// room-code chip into its own draggable panel.
+// Phase 46.1: these (plus HudTintBridge) import DayNightCycle → three +
+// @react-three/fiber, so they're lazy like the rest of the in-game stack —
+// otherwise vendor-three/vendor-r3f land back on the landing entry.
+const HudTintBridge = lazy(() => import("./HudTintBridge").then((m) => ({ default: m.HudTintBridge })));
+const HudControlsCluster = lazy(() => import("./HudControls").then((m) => ({ default: m.HudControlsCluster })));
+const GameCodeCorner = lazy(() => import("./HudControls").then((m) => ({ default: m.GameCodeCorner })));
+const FreeParkingPotPill = lazy(() => import("./HudControls").then((m) => ({ default: m.FreeParkingPotPill })));
 
 type View = "landing" | "lobby" | "in-game";
 
@@ -780,12 +784,7 @@ export default function App() {
       )}
 
       {view === "landing" && !reconnecting && (
-        <div
-          className="overlay"
-          style={{
-            background: "linear-gradient(rgba(10,22,40,0.55), rgba(10,22,40,0.55)), url('/art/title.png') center/cover, #0a1628",
-          }}
-        >
+        <div className="overlay">
           <Landing
             initialName={initialName}
             initialPiece={initialPiece}
@@ -815,10 +814,12 @@ export default function App() {
         <>
           <Suspense fallback={null}><MoneyFlow gameState={room.gameState} /></Suspense>
 
-          <HudTintBridge />
-          <HudControlsCluster />
-          <GameCodeCorner code={room.code} onLeave={onLeave} />
-          <FreeParkingPotPill pot={room.freeParkingPot ?? 0} />
+          <Suspense fallback={null}>
+            <HudTintBridge />
+            <HudControlsCluster />
+            <GameCodeCorner code={room.code} onLeave={onLeave} />
+            <FreeParkingPotPill pot={room.freeParkingPot ?? 0} />
+          </Suspense>
 
           <PlayerStrip
             players={room.gameState.players}
