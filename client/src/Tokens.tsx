@@ -196,11 +196,17 @@ function tokenIdle(tokenName: string, tMs: number, seed: number, activeFactor: n
 }
 
 const TOKEN_BASE_Y = TILE_THICKNESS + 0.02;
-const DISC_RADIUS = 0.30;
+// Phase 47: live audit said tokens were "tiny and nearly invisible" — pieces
+// scaled up 25%, discs widened to match, and every token now carries a
+// soft colored under-glow (see TOKEN_GLOW_* below) so yours is findable at
+// a glance from the default camera.
+const DISC_RADIUS = 0.34;
 const DISC_HEIGHT = 0.04;
-const TOKEN_TARGET_SIZE = 0.56;
+const TOKEN_TARGET_SIZE = 0.70;
 const ACTIVE_RING_INNER = DISC_RADIUS * 1.35;
 const ACTIVE_RING_OUTER = DISC_RADIUS * 1.95;
+const TOKEN_GLOW_INNER = DISC_RADIUS * 1.02;
+const TOKEN_GLOW_OUTER = DISC_RADIUS * 1.45;
 
 // Phase 37: 4 new pieces appended (cat / penguin / t-rex / crown). Keys
 // must mirror PIECE_COLOR in tokens.ts; values are the underscored GLB
@@ -234,7 +240,8 @@ interface TokensProps {
 
 function clusterOffset(idx: number, count: number): { x: number; z: number } {
   if (count <= 1) return { x: 0, z: 0 };
-  const r = 0.26;
+  // Phase 47: widened with the larger tokens so clustered pieces stay apart.
+  const r = 0.31;
   const angle = (idx / count) * Math.PI * 2;
   return { x: Math.cos(angle) * r, z: Math.sin(angle) * r };
 }
@@ -276,7 +283,8 @@ function TokenModel({ tokenName, tintColor, opacity }: TokenModelProps) {
           cl.color.lerp(tint, 0.55);
         }
         if ((cl as { emissive?: THREE.Color }).emissive) {
-          cl.emissive.copy(tint).multiplyScalar(0.06);
+          // Phase 47: doubled — at 0.06 the tint washed out against the felt.
+          cl.emissive.copy(tint).multiplyScalar(0.12);
         }
         if (opacity < 1) {
           cl.transparent = true;
@@ -495,6 +503,20 @@ function PlayerToken({ player, slot, slotCount, animPath, teleportLast, isActive
         <group position={[0, DISC_HEIGHT / 2, 0]}>
           <TokenModel tokenName={tokenName} tintColor={player.color} opacity={opacity} />
         </group>
+        {/* Phase 47: always-on soft under-glow in the player color — makes
+            every piece findable at a glance (the brighter pulsing ring below
+            still marks whose turn it is). */}
+        <mesh position={[0, -DISC_HEIGHT / 2 - 0.0005, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[TOKEN_GLOW_INNER, TOKEN_GLOW_OUTER, 40]} />
+          <meshBasicMaterial
+            color={player.color}
+            transparent
+            opacity={0.28 * spotlightLevel}
+            side={THREE.DoubleSide}
+            toneMapped={false}
+            depthWrite={false}
+          />
+        </mesh>
         {isActiveTurn && !isSpotlightWinner && (
           <mesh ref={ringRef} position={[0, -DISC_HEIGHT / 2 - 0.0008, 0]} rotation={[-Math.PI / 2, 0, 0]}>
             <ringGeometry args={[ACTIVE_RING_INNER, ACTIVE_RING_OUTER, 48]} />

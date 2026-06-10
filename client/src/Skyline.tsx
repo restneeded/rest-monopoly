@@ -133,14 +133,27 @@ export const Skyline = memo(function Skyline() {
     const p = _tmpPos;
     const towers = towersRef.current;
     if (towers) {
+      const crand = mulberry32(0xc0105);
       city.towers.forEach((t, i) => {
         p.set(t.x, t.h / 2, t.z);
         q.setFromAxisAngle(_UP, t.rotY);
         s.set(t.w, t.h, t.d);
         m.compose(p, q, s);
         towers.setMatrixAt(i, m);
+        // Phase 47: per-tower luminance variation (instanceColor multiplies
+        // the material color) — a flat single-tone ring read as a cardboard
+        // cutout; ±35% with a faint warm/cool split gives the skyline depth.
+        const lum = 0.65 + crand() * 0.7;
+        const warm = crand() < 0.35;
+        _tmpColor.setRGB(
+          lum * (warm ? 1.12 : 0.95),
+          lum,
+          lum * (warm ? 0.9 : 1.15),
+        );
+        towers.setColorAt(i, _tmpColor);
       });
       towers.instanceMatrix.needsUpdate = true;
+      if (towers.instanceColor) towers.instanceColor.needsUpdate = true;
     }
     const windows = windowsRef.current;
     if (windows) {
@@ -164,7 +177,9 @@ export const Skyline = memo(function Skyline() {
     const now = performance.now();
 
     const wm = windowMatRef.current;
-    if (wm) wm.emissiveIntensity = 0.05 + nf * 1.35;
+    // Phase 47: brighter night windows — more contrast against the darker,
+    // luminance-varied towers.
+    if (wm) wm.emissiveIntensity = 0.05 + nf * 1.6;
 
     for (let i = 0; i < 3; i++) {
       const bm = beaconMatRefs.current[i];
@@ -264,6 +279,7 @@ const RAY_SPECS = [
 ];
 
 const _tmpMat = new THREE.Matrix4();
+const _tmpColor = new THREE.Color();
 const _tmpQuat = new THREE.Quaternion();
 const _tmpScale = new THREE.Vector3();
 const _tmpPos = new THREE.Vector3();

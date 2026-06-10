@@ -159,11 +159,15 @@ function drawBorder(ctx: CanvasRenderingContext2D, w: number, h: number) {
  *   3. Lacquer sheen: faint white diagonal wash, top-left fading by center.
  */
 function applyTileFinish(ctx: CanvasRenderingContext2D, w: number, h: number) {
-  const b = 10; // bevel depth from canvas edge; 4px is later hidden by border
+  // Phase 47: deepened — the live audit still read tiles as flat. Wider
+  // chamfer (10→16px, ~12px visible inside the border) and stronger
+  // light/shadow contrast so the relief survives ACES tone mapping and the
+  // ~17-unit camera distance.
+  const b = 16; // bevel depth from canvas edge; 4px is later hidden by border
   ctx.save();
 
   // 1. Bevel — trapezoids with mitered 45° corners so the edges meet cleanly.
-  ctx.fillStyle = "rgba(255,255,255,0.13)";
+  ctx.fillStyle = "rgba(255,255,255,0.20)";
   ctx.beginPath(); // top highlight
   ctx.moveTo(0, 0);
   ctx.lineTo(w, 0);
@@ -178,7 +182,7 @@ function applyTileFinish(ctx: CanvasRenderingContext2D, w: number, h: number) {
   ctx.lineTo(0, h);
   ctx.closePath();
   ctx.fill();
-  ctx.fillStyle = "rgba(0,0,0,0.22)";
+  ctx.fillStyle = "rgba(0,0,0,0.34)";
   ctx.beginPath(); // bottom shadow
   ctx.moveTo(0, h);
   ctx.lineTo(b, h - b);
@@ -211,7 +215,7 @@ function applyTileFinish(ctx: CanvasRenderingContext2D, w: number, h: number) {
 
   // 3. Sheen — lacquered-card diagonal gloss, gone by the canvas center.
   const sheen = ctx.createLinearGradient(0, 0, w * 0.5, h * 0.5);
-  sheen.addColorStop(0, "rgba(255,255,255,0.025)");
+  sheen.addColorStop(0, "rgba(255,255,255,0.04)");
   sheen.addColorStop(1, "rgba(255,255,255,0)");
   ctx.fillStyle = sheen;
   ctx.fillRect(0, 0, w, h);

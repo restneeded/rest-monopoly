@@ -915,7 +915,9 @@ export function CardModal({ card, isActive, onAck, autoDismissMs = 3200 }: CardM
         left: "50%",
         bottom: "calc(var(--action-bar-h, 110px) + 24px)",
         transform: "translateX(-50%)",
-        zIndex: 40,
+        // Phase 47: was 40 — the open-by-default chat panel (z 80) could
+        // cover the card OK button. Above chat + toasts, below modals (1100).
+        zIndex: 1050,
         display: "flex",
         flexDirection: "column",
         alignItems: "center",

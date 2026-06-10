@@ -156,6 +156,21 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
       <StudioEnvironment />
       <fog attach="fog" args={["#0a1422", 32, 85]} />
 
+      {/* Phase 47: warm "table lamp" spotlight — a center-bright falloff
+          over the board that gives the flat midday lighting somewhere to go.
+          Default target is the origin; physical units (decay 2 at y=16)
+          put the effective contribution in the same ballpark as the sun.
+          castShadow false — the sun already owns the shadow pass. */}
+      <spotLight
+        position={[0, 16, 2]}
+        angle={0.62}
+        penumbra={0.85}
+        intensity={300}
+        decay={2}
+        color="#ffe2b0"
+        castShadow={false}
+      />
+
       <Sparkles
         count={20}
         scale={[BOARD_SIZE * 1.15, 0.6, BOARD_SIZE * 1.15]}

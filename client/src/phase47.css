@@ -1,0 +1,81 @@
+/* Phase 47: desktop/tablet overlap + z-order repair.
+ *
+ * Sourced from a code-verified geometric audit at 1920/1440/1280/1024.
+ * The target ladder (ascending): canvas 0 → ambient panels 15-80 → corner
+ * pills 92-95 → winx 200 → modal layer 1100 → transient feedback 1200.
+ * Mobile (≤640px) keeps its Phase 46 rules — everything here is ≥641px
+ * unless it is a pure z-order fix (those apply globally).
+ */
+
+/* ── THE reported bug: dock cards overlapping each other ───────────────────
+ * (a) Hover/active cards scale up (1.02/1.04) + glow but never raised
+ *     z-index, so the enlarged card painted UNDER its DOM-later neighbor.
+ * (b) When the dock wraps (5-6 players ≤1500px), the active card's ~14px
+ *     upward rise exceeded the 12px row-gap and tucked under row 1.
+ * (c) align-items:flex-end made one card's expanding property list shove
+ *     every sibling downward mid-board.                                    */
+
+.player-strip.player-dock .pcard.dock-card:hover { z-index: 2; }
+.player-strip.player-dock .pcard.dock-card.pcard-active { z-index: 3; }
+
+@media (min-width: 641px) {
+  .player-strip.player-dock {
+    gap: 18px 12px !important; /* row-gap 18 > the 14px active-card rise */
+    align-items: flex-start;
+  }
+
+  /* Keep the dock clear of the fixed corner widgets (code pill left z 92,
+     controls cluster right z 95 — each reserves ~234px). The floor stops
+     single-column collapse on tablets. */
+  .player-strip.player-dock { max-width: max(calc(100vw - 468px), 480px); }
+
+  /* AFK banner sat across the middle of the dock cards (top 84 vs dock
+     y 24-176). Below the single-row dock instead. */
+  .afk-self-banner { top: 240px; }
+}
+
+@media (min-width: 641px) and (max-width: 1600px) {
+  /* 6 players fit clear of the corner pills at 1440+; 5 exactly at 1280. */
+  :root { --dock-card-w: 148px; }
+}
+
+@media (min-width: 641px) and (max-width: 1300px) {
+  /* Dock can wrap to 2 rows here (bottom ~340px) — both top-center banners
+     drop below it. */
+  .dice-roll-banner { top: 368px; }
+  .afk-self-banner { top: 412px; }
+}
+
+@media (min-width: 641px) and (max-width: 1366px) {
+  /* Event log collided with the centered 540px action bar's left edge. */
+  .event-log { max-width: min(340px, calc(50vw - 290px)); }
+}
+
+/* ── Z-order repairs (global) ──────────────────────────────────────────── */
+
+/* Trade modals were trapped at the backdrop's z 92 (its stacking context
+   capped the inner 1100) — under the controls cluster and AFK banner. */
+.trade-v2-backdrop { z-index: 1100; }
+
+/* Server-rejection error toast was at z 22 — behind the dock, the chat,
+   and every modal. Transient feedback tops the modal layer. */
+.game-error { z-index: 1200; }
+
+/* "Connecting…" reconnect pill rendered exactly under the game-code pill
+   (z 20 vs 92) — the user got zero feedback that the socket dropped.
+   Covering the (unusable while disconnected) code pill is correct. */
+.status-pill { z-index: 1200; }
+
+/* Outgoing-trade indicator (holds its Cancel button) was under the
+   rightmost dock card. Above dock 60, below cluster 95 (never intersects). */
+.trade-outgoing-indicator { z-index: 93; }
+
+/* Win celebration: the hide-list faded the trade modals but not their
+   backdrop (dim + blur stayed over the flyover) nor the card overlay.
+   Mandatory companion to raising the backdrop above winx-root (200). */
+body.winx-active .trade-v2-backdrop,
+body.winx-active .card-text-overlay {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 700ms ease-out;
+}
