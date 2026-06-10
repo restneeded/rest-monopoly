@@ -13,7 +13,7 @@
 // = 8 draw calls, ONE throttled useFrame driver, zero per-frame allocation.
 
 import { useFrame } from "@react-three/fiber";
-import { useMemo, useRef } from "react";
+import { memo, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { dayNightShared } from "./DayNightCycle";
 import { makeThrottle } from "./perf";
@@ -60,20 +60,27 @@ function buildCity(): { towers: TowerSpec[]; tallest: TowerSpec[] } {
     // Tall towers are sparse: cube the roll so most stay squat.
     const tallRoll = rand();
     const h = 1.5 + tallRoll * tallRoll * tallRoll * 5.0;
+    // Review fix: every tower faces the board (yaw puts local +Z, the depth
+    // face, on the to-origin direction). Window quads can then sit flush on
+    // a known face; varied w/d/h keep the silhouette organic without a
+    // random yaw that the window placement couldn't account for.
+    const tc = Math.atan2(-z, -x);
     towers.push({
       x,
       z,
       w: 0.7 + rand() * 1.4,
       h,
       d: 0.7 + rand() * 1.4,
-      rotY: rand() * Math.PI,
+      rotY: Math.PI / 2 - tc,
     });
   }
   const tallest = [...towers].sort((a, b) => b.h - a.h).slice(0, 3);
   return { towers, tallest };
 }
 
-export function Skyline() {
+// Review fix: memoized — Skyline takes no props, so re-renders from the
+// per-broadcast InGameContent render were pure waste.
+export const Skyline = memo(function Skyline() {
   const towersRef = useRef<THREE.InstancedMesh>(null!);
   const windowsRef = useRef<THREE.InstancedMesh>(null!);
   const windowMatRef = useRef<THREE.MeshStandardMaterial>(null!);
@@ -83,25 +90,32 @@ export function Skyline() {
 
   const city = useMemo(buildCity, []);
 
-  // Window placement: quads pasted on the board-facing side of random towers.
+  // Window placement — review fix: towers now face the board (local +Z =
+  // to-origin), so the lit face is the DEPTH face at exactly d/2. Jitter
+  // runs along the face TANGENT so quads stay in the wall plane, and the
+  // quad yaw matches the tower yaw (π/2 − tc puts the plane's +Z normal on
+  // the to-origin direction; the previous tc + π/2 was up to 90° off on
+  // diagonal-sector towers).
   const windowSpecs = useMemo(() => {
     const rand = mulberry32(0xbeef45);
     const specs: { pos: THREE.Vector3; rotY: number; s: number }[] = [];
     for (let i = 0; i < WINDOW_COUNT; i++) {
       const t = city.towers[Math.floor(rand() * city.towers.length)];
-      // Face the origin: place the quad on the tower face pointing inward.
-      const toCenter = Math.atan2(-t.z, -t.x);
-      const faceR = Math.max(t.w, t.d) * 0.5 + 0.02;
-      const fx = t.x + Math.cos(toCenter) * faceR;
-      const fz = t.z + Math.sin(toCenter) * faceR;
+      const tc = Math.atan2(-t.z, -t.x);
+      const dirX = Math.cos(tc);
+      const dirZ = Math.sin(tc);
+      const tanX = -dirZ;
+      const tanZ = dirX;
+      const faceR = t.d / 2 + 0.015;
+      const lateral = (rand() - 0.5) * t.w * 0.6;
       const fy = 0.3 + rand() * (t.h - 0.6);
       specs.push({
         pos: new THREE.Vector3(
-          fx + (rand() - 0.5) * t.w * 0.5,
+          t.x + dirX * faceR + tanX * lateral,
           fy,
-          fz + (rand() - 0.5) * t.d * 0.5,
+          t.z + dirZ * faceR + tanZ * lateral,
         ),
-        rotY: toCenter + Math.PI / 2,
+        rotY: Math.PI / 2 - tc,
         s: 0.06 + rand() * 0.05,
       });
     }
@@ -140,8 +154,10 @@ export function Skyline() {
     }
   });
 
-  // ONE throttled driver for windows + beacons + god rays.
-  const _should = makeThrottle(150);
+  // ONE throttled driver for windows + beacons + god rays. Review fix:
+  // memoized — a bare call in the component body rebuilt the throttle on
+  // every gameState broadcast, resetting its clock each render.
+  const _should = useMemo(() => makeThrottle(150), []);
   useFrame(() => {
     if (!_should()) return;
     const nf = dayNightShared.nightFactor;
@@ -234,7 +250,7 @@ export function Skyline() {
       ))}
     </group>
   );
-}
+});
 
 const RAY_SPECS = [
   { x: 0, z: 0, tilt: 0 },

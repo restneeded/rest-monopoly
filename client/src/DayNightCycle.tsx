@@ -33,7 +33,7 @@
 //   Time.paused freezes the clock at its current moment. The HUD provides a
 //   toggle next to the SFX mute button.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { isVisible, makeThrottle } from "./perf";
 import { useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
@@ -266,7 +266,9 @@ function DayNightDriver({ sunRef, moonRef, ambientRef }: DayNightDriverProps) {
   // 1/60s frame, well below per-pixel discriminability. We still tick the
   // Time singleton every frame so other systems see fresh t/nightFactor; only
   // the heavy color/light writes are throttled.
-  const _shouldHeavy = makeThrottle(33);
+  // Phase 45 review fix: memoized — a bare call in the component body
+  // rebuilt the throttle (resetting its clock) on every re-render.
+  const _shouldHeavy = useMemo(() => makeThrottle(33), []);
   useFrame(() => {
     Time.tick(performance.now());
     const t = Time.t;
@@ -355,7 +357,8 @@ function NightStars() {
   }
 
   // Opacity tied to slow-changing nightFactor + a slow twinkle — 5Hz cadence.
-  const _starsThrottle = makeThrottle(200);
+  // Phase 45 review fix: memoized (see DayNightDriver).
+  const _starsThrottle = useMemo(() => makeThrottle(200), []);
   useFrame(() => {
     if (!_starsThrottle()) return;
     const nf = dayNightShared.nightFactor;

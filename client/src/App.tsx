@@ -644,7 +644,7 @@ export default function App() {
       }
       return {
         gameId: gs.startedAt,
-        ownership: { ...gs.propertyOwnership },
+        ownership: { ...(gs.propertyOwnership ?? {}) },
         houses,
         inJail,
         bankrupt,
@@ -664,10 +664,11 @@ export default function App() {
 
     // purchase: a tile gained an owner it didn't have before. Trades change
     // an existing key's value, so they don't fire this.
-    for (const k of Object.keys(gs.propertyOwnership)) {
+    const ownershipNow = gs.propertyOwnership ?? {};
+    for (const k of Object.keys(ownershipNow)) {
       const tileIdx = Number(k);
       if (!(tileIdx in prev.ownership)) {
-        const ownerId = gs.propertyOwnership[tileIdx];
+        const ownerId = ownershipNow[tileIdx];
         audioEvents.emit("purchase", { tileIdx, ownerId, self: ownerId === selfId });
       }
     }

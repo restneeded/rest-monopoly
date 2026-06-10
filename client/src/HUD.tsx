@@ -24,7 +24,7 @@
 // Server protocol unchanged.
 
 import type { ReactNode, RefObject } from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   BuildingState, GamePlayer, GameState, LastCardDrawn, Player,
   PendingTrade, TradeBundle,
@@ -61,9 +61,28 @@ interface MoneyProps {
 export function Money({ value, size = 13, className = "", signed = false, bare = false }: MoneyProps) {
   const sign = signed && value > 0 ? "+" : "";
   const text = sign + Math.abs(value).toLocaleString();
-  if (bare) return <span className={`money-inline ${className}`}>{text}</span>;
+
+  // Phase 45: money tick — when the displayed value changes, attach the
+  // phase45.css .money-tick-up/-down flash for one animation cycle. The key
+  // bump forces a span remount so back-to-back changes restart the CSS
+  // animation instead of silently coalescing.
+  const prevValueRef = useRef(value);
+  const [tick, setTick] = useState<{ dir: "up" | "down"; key: number } | null>(null);
+  useEffect(() => {
+    const prev = prevValueRef.current;
+    prevValueRef.current = value;
+    if (value === prev) return;
+    setTick((cur) => ({ dir: value > prev ? "up" : "down", key: (cur?.key ?? 0) + 1 }));
+    const t = window.setTimeout(() => setTick(null), 520);
+    return () => window.clearTimeout(t);
+  }, [value]);
+  const tickClass = tick ? ` money-tick-${tick.dir}` : "";
+
+  if (bare) {
+    return <span key={tick?.key ?? 0} className={`money-inline ${className}${tickClass}`}>{text}</span>;
+  }
   return (
-    <span className={`money-inline ${className}`}>
+    <span key={tick?.key ?? 0} className={`money-inline ${className}${tickClass}`}>
       <IconCash size={size} />
       <span>{text}</span>
     </span>
@@ -737,8 +756,11 @@ export function EventLog({ events }: EventLogProps) {
       >
         <IconGrip size={11} />
       </span>
+      {/* Phase 45 review fix: index keys reuse DOM nodes once the 6-row
+          window is full, so the p45-event-flash mount animation never
+          replays. Keying by content remounts rows whose text changes. */}
       {events.slice(-6).map((e, i, arr) => (
-        <div key={i} className="event-row" style={{ opacity: 0.4 + (0.6 * (i + 1)) / arr.length }}>{e}</div>
+        <div key={`${i}:${e}`} className="event-row" style={{ opacity: 0.4 + (0.6 * (i + 1)) / arr.length }}>{e}</div>
       ))}
     </div>
   );

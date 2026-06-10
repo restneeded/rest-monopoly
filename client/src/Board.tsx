@@ -266,6 +266,17 @@ const hotelWindowMat = new THREE.MeshStandardMaterial({
 const HOUSE_WINDOW_NIGHT = 1.6;
 const HOTEL_WINDOW_NIGHT = 1.7;
 
+// Phase 45 review fix: every architectural sub-mesh used to clone its own
+// MeshStandardMaterial via JSX (~160 instances on a fully-built board).
+// Colors/roughness are identical across instances, so share module-level
+// materials the same way the window materials already do.
+const houseBodyMat = new THREE.MeshStandardMaterial({ color: "#1fb25a", roughness: 0.6 });
+const houseRoofMat = new THREE.MeshStandardMaterial({ color: HOUSE_ROOF_GREEN, roughness: 0.7 });
+const doorMat = new THREE.MeshStandardMaterial({ color: DOOR_WOOD, roughness: 0.8 });
+const awningMat = new THREE.MeshStandardMaterial({ color: AWNING_RED, roughness: 0.6, side: THREE.DoubleSide });
+const chimneyBrickMat = new THREE.MeshStandardMaterial({ color: CHIMNEY_BRICK, roughness: 0.85, metalness: 0.02 });
+const chimneyCapMat = new THREE.MeshStandardMaterial({ color: CHIMNEY_CAP, roughness: 0.6, metalness: 0.05 });
+
 // Phase 45: single driver for ALL building windows — nightFactor changes on
 // an 8-minute cycle, so a 150ms cadence is far more than enough.
 const _windowGlowThrottle = makeThrottle(150);
@@ -371,25 +382,25 @@ function outwardYaw(facing?: [number, number, number]): number {
 // Phase 45: house = body box + pyramid roof + door + two lit windows. The
 // roof apex lands exactly at the old flat-box top (HOUSE_H/2), so chimney,
 // smoke, and token clearances all hold.
-function HouseArchitecture({ color, roughness, facing }: { color: string; roughness: number; facing?: [number, number, number] }) {
+function HouseArchitecture({ facing }: { facing?: [number, number, number] }) {
   const yaw = outwardYaw(facing);
   return (
     <group>
       <mesh position={[0, -(HOUSE_H - HOUSE_BODY_H) / 2, 0]} castShadow receiveShadow>
         <boxGeometry args={[HOUSE_W, HOUSE_BODY_H, HOUSE_D]} />
-        <meshStandardMaterial color={color} roughness={roughness} />
+        <primitive object={houseBodyMat} attach="material" />
       </mesh>
       {/* 4-segment cone rotated 45° = square pyramid, eaves square to body. */}
       <mesh position={[0, HOUSE_H / 2 - HOUSE_ROOF_H / 2, 0]} rotation={[0, Math.PI / 4, 0]} castShadow={false}>
         <coneGeometry args={[HOUSE_ROOF_R, HOUSE_ROOF_H, 4]} />
-        <meshStandardMaterial color={HOUSE_ROOF_GREEN} roughness={0.7} />
+        <primitive object={houseRoofMat} attach="material" />
       </mesh>
       {/* Door + windows on the outward face (house plan is square, so the
           face half-extent is HOUSE_D/2 regardless of yaw). */}
       <group rotation={[0, yaw, 0]}>
         <mesh position={[0, -HOUSE_H / 2 + 0.029, HOUSE_D / 2 + 0.002]} castShadow={false}>
           <planeGeometry args={[0.034, 0.058]} />
-          <meshStandardMaterial color={DOOR_WOOD} roughness={0.8} />
+          <primitive object={doorMat} attach="material" />
         </mesh>
         {[-1, 1].map((s) => (
           <mesh key={s} position={[s * 0.042, -HOUSE_H / 2 + HOUSE_BODY_H * 0.62, HOUSE_D / 2 + 0.002]} castShadow={false}>
@@ -408,16 +419,23 @@ function HouseArchitecture({ color, roughness, facing }: { color: string; roughn
 // the box isn't square in plan but outward is always axis-aligned.
 function HotelArchitecture({ facing }: { facing?: [number, number, number] }) {
   const yaw = outwardYaw(facing);
-  const FACE_Z = 0.153;
+  // Review fix: the hotel box (0.3w × 0.25d) is never yawed — only this
+  // facade group is — so the wall distance depends on which world axis the
+  // outward direction runs along. A fixed worst-case 0.153 left the facade
+  // floating 0.028 off the wall on top/bottom-row tiles.
+  const faceHalf = Math.abs(facing?.[0] ?? 0) > Math.abs(facing?.[2] ?? 1)
+    ? HOTEL_W / 2
+    : HOTEL_D / 2;
+  const FACE_Z = faceHalf + 0.003;
   return (
     <group rotation={[0, yaw, 0]}>
       <mesh position={[0, -HOTEL_H / 2 + 0.034, FACE_Z]} castShadow={false}>
         <planeGeometry args={[0.05, 0.068]} />
-        <meshStandardMaterial color={DOOR_WOOD} roughness={0.8} />
+        <primitive object={doorMat} attach="material" />
       </mesh>
       <mesh position={[0, -HOTEL_H / 2 + 0.078, FACE_Z + 0.012]} rotation={[0.35, 0, 0]} castShadow={false}>
         <planeGeometry args={[0.08, 0.034]} />
-        <meshStandardMaterial color={AWNING_RED} roughness={0.6} side={THREE.DoubleSide} />
+        <primitive object={awningMat} attach="material" />
       </mesh>
       {/* Top row sits above the neon sign (sign spans y 0.022..0.097). */}
       {[-1, 0, 1].map((c) => (
@@ -469,12 +487,12 @@ function HouseChimney() {
     <group position={[cx, cy, cz]}>
       <mesh castShadow={false} receiveShadow={false}>
         <boxGeometry args={[cw, ch, cw]} />
-        <meshStandardMaterial color={CHIMNEY_BRICK} roughness={0.85} metalness={0.02} />
+        <primitive object={chimneyBrickMat} attach="material" />
       </mesh>
       {/* Cap — slightly wider lip on top */}
       <mesh position={[0, ch / 2 + 0.005, 0]} castShadow={false}>
         <boxGeometry args={[cw * 1.35, 0.010, cw * 1.35]} />
-        <meshStandardMaterial color={CHIMNEY_CAP} roughness={0.6} metalness={0.05} />
+        <primitive object={chimneyCapMat} attach="material" />
       </mesh>
     </group>
   );
@@ -493,11 +511,11 @@ function HotelChimney() {
         <group key={s} position={[offX * s, cy, offZ]}>
           <mesh castShadow={false}>
             <boxGeometry args={[cw, ch, cw]} />
-            <meshStandardMaterial color={CHIMNEY_BRICK} roughness={0.85} metalness={0.02} />
+            <primitive object={chimneyBrickMat} attach="material" />
           </mesh>
           <mesh position={[0, ch / 2 + 0.006, 0]} castShadow={false}>
             <boxGeometry args={[cw * 1.35, 0.012, cw * 1.35]} />
-            <meshStandardMaterial color={CHIMNEY_CAP} roughness={0.6} metalness={0.05} />
+            <primitive object={chimneyCapMat} attach="material" />
           </mesh>
         </group>
       ))}
@@ -597,7 +615,7 @@ function EmergingBuilding({ position, geomArgs, color, roughness, chimney, neonC
     <group ref={groupRef} position={position}>
       {isHouse ? (
         // Phase 45: composed house (body + roof + door + windows).
-        <HouseArchitecture color={color} roughness={roughness} facing={facing} />
+        <HouseArchitecture facing={facing} />
       ) : (
         <mesh castShadow receiveShadow>
           <boxGeometry args={geomArgs} />

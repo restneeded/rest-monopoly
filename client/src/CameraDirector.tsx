@@ -206,9 +206,12 @@ export function CameraDirector({ gameState, controlsRef, onLockedChange }: Camer
   // Phase 45: cheap derived deps so the event effect re-runs on ownership /
   // jail changes without depending on the whole gameState object. Note
   // propertyOwnership may be undefined on early/partial states.
-  const ownedCount = Object.keys(gameState.propertyOwnership ?? {}).length;
-  let jailedCount = 0;
-  for (const p of gameState.players) if (p.inJail) jailedCount++;
+  // Review fix: fingerprint IDENTITIES, not counts — offsetting changes in
+  // one broadcast (a purchase + an equal bankruptcy forfeiture, a jailing +
+  // a release) leave counts unchanged and would skip the effect entirely.
+  const ownedKey = Object.keys(gameState.propertyOwnership ?? {}).join("|");
+  let jailKey = "";
+  for (const p of gameState.players) if (p.inJail) jailKey += p.socketId + "|";
 
   // ---- Event detection (effect-driven, dependent on observable seq fields) ----
   useEffect(() => {
@@ -277,8 +280,11 @@ export function CameraDirector({ gameState, controlsRef, onLockedChange }: Camer
     // we queue the jail shot and promote it when the dice shot ends.
     let jailedNow = false;
     for (const p of gameState.players) {
-      const was = prevInJailRef.current.get(p.socketId) === true;
-      if (p.inJail && !was) jailedNow = true;
+      // Review fix: require an explicitly observed false — a Phase 40
+      // reconnect rebinds socketId, and an unseen id whose player is already
+      // sitting in jail must baseline silently, not fire the cinematic.
+      const was = prevInJailRef.current.get(p.socketId);
+      if (p.inJail && was === false) jailedNow = true;
       prevInJailRef.current.set(p.socketId, p.inJail);
     }
     if (jailedNow && cinematic) {
@@ -296,7 +302,7 @@ export function CameraDirector({ gameState, controlsRef, onLockedChange }: Camer
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameState.phase, gameState.lastMove?.seq, gameState.lastCardDrawn?.seq,
-      gameState.turnPhase, ownedCount, jailedCount]);
+      gameState.turnPhase, ownedKey, jailKey]);
 
   function setLocked(v: boolean) {
     if (lockedRef.current === v) return;
@@ -658,9 +664,13 @@ function computeShotTarget(
         lerp(DEFAULT_CAMERA_POS[2], tt.z * 1.3, dolly),
       );
       // lookAt walks the full distance so the tile lands near frame center.
+      // Review fix: y eases from 0 (not DEFAULT_LOOK_AT.y) — at ez=0 the
+      // lookAt must coincide with OrbitControls' (0,0,0) target or the
+      // controls snap the pitch the frame the shot ends (dice-shot
+      // convention, Phase 30).
       outLook.set(
         lerp(0, tt.x, ez),
-        lerp(DEFAULT_LOOK_AT[1], 0.3, ez),
+        lerp(0, 0.3, ez),
         lerp(0, tt.z, ez),
       );
       return;
@@ -689,9 +699,11 @@ function computeShotTarget(
         lerp(DEFAULT_CAMERA_POS[1], 6, ez),
         lerp(DEFAULT_CAMERA_POS[2], cz, ez),
       );
+      // Review fix: y from 0 — same OrbitControls-handoff convention as the
+      // purchase shot above.
       outLook.set(
         lerp(0, tt.x, ez),
-        lerp(DEFAULT_LOOK_AT[1], 0.6, ez),
+        lerp(0, 0.6, ez),
         lerp(0, tt.z, ez),
       );
       return;

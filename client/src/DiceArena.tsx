@@ -154,6 +154,17 @@ function buildPipTextures(): THREE.CanvasTexture[] {
   });
 }
 
+// Phase 45 review fix: Die remounts every roll — rasterizing + uploading 6
+// fresh 256² canvases per die per roll was steady GPU-memory churn. Textures
+// are immutable; build once and share. Materials stay per-Die (each die
+// flashes its OWN up-face emissive — sharing materials would glow the same
+// face on both dice).
+let _pipTextures: THREE.CanvasTexture[] | null = null;
+function getPipTextures(): THREE.CanvasTexture[] {
+  if (!_pipTextures) _pipTextures = buildPipTextures();
+  return _pipTextures;
+}
+
 interface DieProps {
   /** Server-broadcast face value. Only used for emissive glow + dev assertion. */
   value: number;
@@ -172,11 +183,13 @@ const _qOut = new THREE.Quaternion();
 
 function Die({ value, which, rollKey, trajectory }: DieProps) {
   const groupRef = useRef<THREE.Group>(null);
+  // Phase 45 review fix: inner quaternion-carrier (see useFrame comment).
+  const quatRef = useRef<THREE.Group>(null);
   const sparkleRef = useRef<THREE.Group>(null);
   const shadowRef = useRef<THREE.Mesh>(null);
 
   const materials = useMemo(() => {
-    const tex = buildPipTextures();
+    const tex = getPipTextures();
     // Phase 44: physical material with clearcoat — casino-acrylic finish.
     // The Lightformer env map slides a long highlight across each face as
     // the die tumbles, which sells the rotation far better than diffuse
@@ -269,8 +282,8 @@ function Die({ value, which, rollKey, trajectory }: DieProps) {
     if (g) {
       sampleAt(0, _pos, _qOut);
       g.position.copy(_pos);
-      g.quaternion.copy(_qOut);
       g.scale.set(1, 1, 1); // Phase 45: clear any leftover settle squash
+      if (quatRef.current) quatRef.current.quaternion.copy(_qOut);
     }
     // Dev sanity: the face our final quat puts up should equal `value`.
     if (import.meta.env.DEV) {
@@ -324,7 +337,11 @@ function Die({ value, which, rollKey, trajectory }: DieProps) {
     const simT = (tClampedMs / 1000); // seconds since start
     sampleAt(simT, _pos, _qOut);
     g.position.copy(_pos);
-    g.quaternion.copy(_qOut);
+    // Phase 45 review fix: the replayed rotation lives on the INNER group so
+    // the settle squash (outer group scale) acts along WORLD up. Object3D
+    // composes T·R·S — scale on the same node as the quaternion would squash
+    // the die's local axis instead (wrong axis on 4 of 6 landed faces).
+    if (quatRef.current) quatRef.current.quaternion.copy(_qOut);
 
     // Contact shadow
     if (shadowRef.current) {
@@ -391,9 +408,17 @@ function Die({ value, which, rollKey, trajectory }: DieProps) {
   });
 
   const [showSparkles, setShowSparkles] = useState(false);
+  // Phase 45 review fix: Trail unmounts at settle — meshline's setPoints
+  // rebuilds arrays every frame it is mounted, so don't pay for it during
+  // the post-landing hold where it contributes nothing.
+  const [trailOn, setTrailOn] = useState(true);
   useEffect(() => {
     setShowSparkles(false);
-    const t1 = window.setTimeout(() => setShowSparkles(true), rollMs);
+    setTrailOn(true);
+    const t1 = window.setTimeout(() => {
+      setShowSparkles(true);
+      setTrailOn(false);
+    }, rollMs);
     const t2 = window.setTimeout(() => setShowSparkles(false), rollMs + SPARKLE_MS);
     return () => {
       window.clearTimeout(t1);
@@ -406,26 +431,33 @@ function Die({ value, which, rollKey, trajectory }: DieProps) {
 
   return (
     <>
-      {/* Phase 45: mid-air motion trail. Tracks the die group; collapses to
-          nothing once the die settles (no positions appended ≈ zero length),
-          so no explicit teardown is needed. Cast: MutableRefObject is
-          invariant in T, but a Group IS an Object3D at runtime. */}
-      <Trail
-        width={0.4}
-        length={3.5}
-        color="#fff3d6"
-        decay={1.8}
-        attenuation={(w) => w * w}
-        target={groupRef as unknown as MutableRefObject<THREE.Object3D>}
-      />
+      {/* Phase 45: mid-air motion trail. interval=2 halves meshline's
+          per-frame array rebuild with no visible difference on a fast die;
+          unmounted at settle (trailOn). Cast: MutableRefObject is invariant
+          in T, but a Group IS an Object3D at runtime. */}
+      {trailOn && (
+        <Trail
+          width={0.4}
+          length={3.5}
+          color="#fff3d6"
+          decay={1.8}
+          interval={2}
+          attenuation={(w) => w * w}
+          target={groupRef as unknown as MutableRefObject<THREE.Object3D>}
+        />
+      )}
 
+      {/* Phase 45 review fix: outer = position + squash scale (world frame),
+          inner = replayed quaternion. */}
       <group ref={groupRef}>
-        <mesh castShadow receiveShadow>
-          <boxGeometry args={[DICE_SIZE, DICE_SIZE, DICE_SIZE]} />
-          {materials.map((m, i) => (
-            <primitive key={i} object={m} attach={`material-${i}`} />
-          ))}
-        </mesh>
+        <group ref={quatRef}>
+          <mesh castShadow receiveShadow>
+            <boxGeometry args={[DICE_SIZE, DICE_SIZE, DICE_SIZE]} />
+            {materials.map((m, i) => (
+              <primitive key={i} object={m} attach={`material-${i}`} />
+            ))}
+          </mesh>
+        </group>
       </group>
 
       <mesh

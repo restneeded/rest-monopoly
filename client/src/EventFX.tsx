@@ -267,12 +267,14 @@ export function EventFX({ gameState }: { gameState: GameState }) {
   const [sparkle, setSparkle] = useState<PurchaseFXTrigger | null>(null);
   const [rain, setRain] = useState<PurchaseFXTrigger | null>(null);
 
-  const ownership = gameState.propertyOwnership;
+  // Review fix: guard like CameraDirector does — propertyOwnership may be
+  // absent on early/partial states, and `key in undefined` throws.
+  const ownership = gameState.propertyOwnership ?? null;
   useEffect(() => {
     const prev = prevOwnershipRef.current;
     prevOwnershipRef.current = ownership;
     // First snapshot (mount / late join / reconnect): seed silently.
-    if (prev === null || prev === ownership) return;
+    if (prev == null || ownership == null || prev === ownership) return;
     for (const key in ownership) {
       if (key in prev) continue; // trades mutate values, purchases ADD keys
       const tileIdx = Number(key);
