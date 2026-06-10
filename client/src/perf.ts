@@ -19,6 +19,22 @@ if (typeof document !== "undefined") {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Phase 46: mobile detection. Core count is the WRONG mobile signal (iPhones
+// report 4-8, big.LITTLE Androids report 8) — pointer coarseness + touch
+// points is the honest one. Decided once at module load; consumers branch on
+// it for dpr, postFX tiers, shadow sizes, particle counts, light counts.
+// ---------------------------------------------------------------------------
+
+export const IS_MOBILE: boolean =
+  typeof window !== "undefined" &&
+  (window.matchMedia?.("(pointer: coarse)").matches ||
+    (navigator.maxTouchPoints ?? 0) > 1);
+
+/** Mobile AND few cores — the lowest tier: postFX fully off, no dice trails. */
+export const IS_WEAK_MOBILE: boolean =
+  IS_MOBILE && (navigator.hardwareConcurrency ?? 4) <= 4;
+
 /** True when the tab is foreground / visible. */
 export function isVisible(): boolean { return !_hidden; }
 

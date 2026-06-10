@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Monopoly 3D</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -35,7 +35,18 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        padding: 16px;
+        /* Phase 46: respect notch / home-indicator once viewport-fit=cover. */
+        padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+                 max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+      }
+      /* Phase 46: small phones — a too-tall shell scrolls from the top
+         instead of being clipped on both ends by flex centering. */
+      @media (max-width: 540px), (max-height: 700px) {
+        .overlay {
+          align-items: flex-start;
+          overflow-y: auto;
+          -webkit-overflow-scrolling: touch;
+        }
       }
       .card {
         width: 100%;
@@ -63,7 +74,7 @@
         border: 1px solid rgba(255, 255, 255, 0.1);
         border-radius: 8px;
         color: var(--text);
-        font-size: 15px;
+        font-size: 16px; /* Phase 46: <16px makes iOS zoom on focus */
         font-family: inherit;
         outline: none;
         transition: border-color 0.15s;
@@ -91,6 +102,7 @@
       .btn-secondary { background: rgba(255, 255, 255, 0.08); color: var(--text); }
       .btn-secondary:hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); }
       .btn-ghost { background: transparent; color: var(--muted); padding: 8px 12px; min-height: 36px; font-size: 13px; }
+      @media (pointer: coarse) { .btn-ghost { min-height: 44px; padding: 10px 14px; } }
       .btn-ghost:hover:not(:disabled) { color: var(--text); background: rgba(255, 255, 255, 0.06); }
 
       .swatches { display: flex; gap: 10px; flex-wrap: wrap; }

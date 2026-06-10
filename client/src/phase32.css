@@ -12,7 +12,9 @@
 .lobby-shell-v2 {
   position: relative;
   width: min(1080px, 96vw);
-  max-height: 92vh;
+  max-height: calc(100vh - 32px);
+  /* Phase 46: dvh tracks the REAL mobile viewport (vh is the large one). */
+  max-height: calc(100dvh - 32px);
   overflow-y: auto;
   margin: 0 auto;
   padding: clamp(20px, 2.6vw, 36px);
@@ -484,7 +486,9 @@
 .landing-shell-v2 {
   position: relative;
   width: min(1080px, 96vw);
-  max-height: 92vh;
+  max-height: calc(100vh - 32px);
+  /* Phase 46: dvh tracks the REAL mobile viewport (vh is the large one). */
+  max-height: calc(100dvh - 32px);
   overflow-y: auto;
   margin: 0 auto;
   padding: clamp(20px, 2.6vw, 36px);

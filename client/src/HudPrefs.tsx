@@ -17,14 +17,28 @@ import { IconCompact, IconSpread } from "./Icons";
 
 type Listener<T> = (v: T) => void;
 
+// Phase 46: small-screen check for mobile-specific pref defaults.
+function isSmallScreen(): boolean {
+  try {
+    return typeof window !== "undefined"
+      && window.matchMedia("(max-width: 640px), (pointer: coarse)").matches;
+  } catch {
+    return false;
+  }
+}
+
 class BoolPref {
   private _value: boolean;
   private _key: string;
   private _subs = new Set<Listener<boolean>>();
 
-  constructor(key: string, defaultVal: boolean) {
+  constructor(key: string, defaultVal: boolean, mobileDefault?: boolean) {
     this._key = key;
+    // Phase 46: panels that are ambient on desktop (chat, properties rail)
+    // hog the screen on a phone — small screens get their own default. A
+    // stored value (user's explicit choice) always wins.
     let v = defaultVal;
+    if (mobileDefault !== undefined && isSmallScreen()) v = mobileDefault;
     try {
       const raw = localStorage.getItem(key);
       if (raw === "0") v = false;
@@ -51,10 +65,12 @@ class BoolPref {
 }
 
 export const HudPrefs = {
-  compact:   new BoolPref("monopoly:hud:compact",   false),
-  propsOpen: new BoolPref("monopoly:hud:propsOpen", true),
+  // Phase 46 mobile defaults: compact dock ON, ambient panels collapsed —
+  // at 390px the full dock + open chat + open rail covered most of the board.
+  compact:   new BoolPref("monopoly:hud:compact",   false, true),
+  propsOpen: new BoolPref("monopoly:hud:propsOpen", true,  false),
   statsOpen: new BoolPref("monopoly:hud:statsOpen", false),
-  chatOpen:  new BoolPref("monopoly:hud:chatOpen",  true),
+  chatOpen:  new BoolPref("monopoly:hud:chatOpen",  true,  false),
 };
 
 export type HudPrefKey = keyof typeof HudPrefs;

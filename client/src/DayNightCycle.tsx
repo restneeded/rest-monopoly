@@ -34,7 +34,7 @@
 //   toggle next to the SFX mute button.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { isVisible, makeThrottle } from "./perf";
+import { IS_MOBILE, isVisible, makeThrottle } from "./perf";
 import { useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import { BOARD_SIZE } from "./board";
@@ -423,8 +423,8 @@ export function DayNightLights() {
         intensity={1.45}
         color="#fff2dc"
         castShadow
-        shadow-mapSize-width={2048}
-        shadow-mapSize-height={2048}
+        shadow-mapSize-width={IS_MOBILE ? 1024 : 2048}
+        shadow-mapSize-height={IS_MOBILE ? 1024 : 2048}
         shadow-radius={6}
         shadow-bias={-0.0004}
         shadow-camera-near={1}

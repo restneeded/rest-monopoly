@@ -38,8 +38,8 @@
 
 import { Canvas, useThree } from "@react-three/fiber";
 import { Environment, Lightformer, OrbitControls, Sparkles } from "@react-three/drei";
-import { Physics } from "@react-three/rapier";
 import { useMemo, useRef, useState } from "react";
+import { IS_MOBILE } from "./perf";
 import * as THREE from "three";
 import type { Mesh, PerspectiveCamera } from "three";
 import { useFrame } from "@react-three/fiber";
@@ -166,25 +166,27 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
         position={[0, 0.4, 0]}
       />
 
-      <Physics gravity={[0, -9.81, 0]}>
-        <Board ownership={gameState.propertyOwnership} players={gameState.players} building={gameState.building} lastMove={gameState.lastMove} />
-        <Tokens
-          players={gameState.players}
-          lastMove={gameState.lastMove}
-          onMoveComplete={onMoveComplete}
-          currentTurnIdx={gameState.currentTurnIdx}
-          spotlightWinnerId={spotlightWinnerId}
-        />
-        {/* Phase 13: rendered as a separate sibling group so the FX no longer
-            destabilises the main token group (deferred phase-12 fix). */}
-        <TokenLandingFX
-          players={gameState.players}
-          lastMove={gameState.lastMove}
-        />
-        <DiceArena gameState={gameState} />
-        {/* Phase 26: 3D fireworks layer over the city during the win celebration. */}
-        <Fireworks active={finished} winnerColor={winnerColor} />
-      </Physics>
+      {/* Phase 46: <Physics> REMOVED. Since the Phase 38 server-side dice
+          replay, the only rigid body left was the FIXED felt base — rapier
+          was 769KB gz of WASM stepping an empty world. Biggest single
+          mobile load-time win in the pipeline. */}
+      <Board ownership={gameState.propertyOwnership} players={gameState.players} building={gameState.building} lastMove={gameState.lastMove} />
+      <Tokens
+        players={gameState.players}
+        lastMove={gameState.lastMove}
+        onMoveComplete={onMoveComplete}
+        currentTurnIdx={gameState.currentTurnIdx}
+        spotlightWinnerId={spotlightWinnerId}
+      />
+      {/* Phase 13: rendered as a separate sibling group so the FX no longer
+          destabilises the main token group (deferred phase-12 fix). */}
+      <TokenLandingFX
+        players={gameState.players}
+        lastMove={gameState.lastMove}
+      />
+      <DiceArena gameState={gameState} />
+      {/* Phase 26: 3D fireworks layer over the city during the win celebration. */}
+      <Fireworks active={finished} winnerColor={winnerColor} />
 
       {/* Phase 19: stylized 3D city in the inner board area — purely visual, no physics. */}
       <CityCenter />
@@ -215,6 +217,11 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
         minPolarAngle={0.4}
         maxPolarAngle={Math.PI * 0.45}
         target={[0, 0, 0]}
+        // Phase 46: damping makes one-finger orbit feel native on touch
+        // (and is pleasant with a mouse too — drei updates it per frame).
+        enableDamping
+        dampingFactor={0.08}
+        rotateSpeed={0.55}
         enabled={controlsEnabled}
         onStart={() => {
           controlsRef.current.isDragging = true;
@@ -247,8 +254,10 @@ export function GameCanvas({
     <Canvas
       style={{ position: "fixed", inset: 0, zIndex: 0 }}
       camera={{ position: [0, 3, 8], fov: 45 }}
-      dpr={[1, 2]}
-      shadows="soft"
+      // Phase 46: phones cap at 1.5 dpr — 44% fewer pixels through the
+      // composer; plain PCF shadows (soft PCF's kernel is a mobile fill hog).
+      dpr={[1, IS_MOBILE ? 1.5 : 2]}
+      shadows={IS_MOBILE ? true : "soft"}
       gl={{
         // Phase 44: when the composer is on, AA comes from its multisampled
         // buffer — paying canvas MSAA on top would be wasted GPU time.

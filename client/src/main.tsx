@@ -27,6 +27,9 @@ import "./phase43.css";
 import "./phase44.css";
 // Phase 45: depth + glow micro-animations — panel elevation, turn halo, money ticks.
 import "./phase45.css";
+// Phase 46: mobile layer — portrait/landscape layout surgery, touch ergonomics,
+// safe areas, blur removal on coarse pointers. Loaded last so it wins ties.
+import "./phase46.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

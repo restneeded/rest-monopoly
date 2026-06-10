@@ -94,15 +94,50 @@ export function useDraggablePanel<P extends HTMLElement = HTMLDivElement, H exte
       el.style.setProperty("--hud-dy", `${dy}px`);
       el.dataset.hudMoved = (dx !== 0 || dy !== 0) ? "1" : "0";
     };
+
+    // Phase 46: clamp a restored offset to the CURRENT viewport. Offsets
+    // saved on a desktop monitor can park a panel fully off-screen on a
+    // landscape phone (the KEEP_PX clamp only ran during the original drag).
+    // Measured against the panel's natural anchor: rect minus current offset.
+    const clampToViewport = (): void => {
+      const el = panelRef.current;
+      if (!el) return;
+      const { dx, dy } = offsetRef.current;
+      if (dx === 0 && dy === 0) return;
+      const r = el.getBoundingClientRect();
+      const naturalLeft = r.left - dx;
+      const naturalTop = r.top - dy;
+      let cdx = dx;
+      let cdy = dy;
+      const minDx = -(naturalLeft + r.width - KEEP_PX);
+      const maxDx = window.innerWidth - naturalLeft - KEEP_PX;
+      const minDy = -(naturalTop + r.height - KEEP_PX);
+      const maxDy = window.innerHeight - naturalTop - KEEP_PX;
+      if (cdx < minDx) cdx = minDx;
+      else if (cdx > maxDx) cdx = maxDx;
+      if (cdy < minDy) cdy = minDy;
+      else if (cdy > maxDy) cdy = maxDy;
+      if (cdx !== dx || cdy !== dy) {
+        offsetRef.current = { dx: cdx, dy: cdy };
+        apply();
+      }
+    };
+
     const saved = loadSaved(id);
     offsetRef.current = saved ?? { dx: 0, dy: 0 };
     apply();
+    clampToViewport();
     const onReset = (): void => {
       offsetRef.current = { dx: 0, dy: 0 };
       apply();
     };
+    const onResize = (): void => clampToViewport();
     window.addEventListener(RESET_EVENT, onReset);
-    return () => window.removeEventListener(RESET_EVENT, onReset);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener(RESET_EVENT, onReset);
+      window.removeEventListener("resize", onResize);
+    };
   }, [id]);
 
   // Pointer wiring on the handle.
@@ -119,7 +154,9 @@ export function useDraggablePanel<P extends HTMLElement = HTMLDivElement, H exte
     let naturalLeft = 0, naturalTop = 0;
 
     const onDown = (e: PointerEvent): void => {
-      if (window.innerWidth < MIN_DRAG_WIDTH) return;
+      // Phase 46: also gate on height — landscape phones (844x390) pass the
+      // width check but have no room for free-form panel layouts.
+      if (window.innerWidth < MIN_DRAG_WIDTH || window.innerHeight < 480) return;
       // Only main mouse button (or any touch / pen primary).
       if (e.pointerType === "mouse" && e.button !== 0) return;
       // Stop if user clicked on a nested interactive element. The grip should

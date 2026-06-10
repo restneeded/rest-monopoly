@@ -61,7 +61,13 @@ export function Landing({
             value={name}
             onChange={(e) => setName(e.target.value)}
             disabled={busy}
-            autoFocus
+            // Phase 46: only autofocus with a real keyboard — on phones the
+            // soft keyboard would cover half the landing page on load.
+            ref={(el) => {
+              if (el && window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
+                el.focus();
+              }
+            }}
           />
 
           <button
@@ -84,6 +90,17 @@ export function Landing({
               placeholder="ABC234"
               value={code}
               onChange={(e) => setCode(e.target.value.toUpperCase())}
+              // Phase 46: mobile keyboard ergonomics — caps keyboard, no
+              // autocorrect fighting the code, "go" key joins directly.
+              autoCapitalize="characters"
+              autoCorrect="off"
+              spellCheck={false}
+              enterKeyHint="go"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && canSubmit && code.trim().length >= 4) {
+                  onJoin(code.trim(), trimmedName, piece);
+                }
+              }}
               disabled={busy}
               style={{ textTransform: "uppercase" }}
             />

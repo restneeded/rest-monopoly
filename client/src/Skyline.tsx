@@ -177,7 +177,12 @@ export const Skyline = memo(function Skyline() {
       const rm = rayMatRefs.current[i];
       if (rm) rm.opacity = nf * 0.07;
       const ray = rayRefs.current[i];
-      if (ray) ray.rotation.y = now * 0.00002 * (i % 2 === 0 ? 1 : -1);
+      if (ray) {
+        // Phase 46: a transparent cone at opacity 0 still rasterizes its full
+        // footprint — cull the rays entirely while the sun is up.
+        ray.visible = nf > 0.02;
+        ray.rotation.y = now * 0.00002 * (i % 2 === 0 ? 1 : -1);
+      }
     }
   });
 

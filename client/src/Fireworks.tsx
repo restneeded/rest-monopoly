@@ -22,7 +22,9 @@ import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 
 const G = -9.8;            // gravity (units/sec^2)
-const PARTICLES_PER_BURST = 80;
+// Phase 46: halved bursts + slower cadence on mobile (see useFrame).
+import { IS_MOBILE } from "./perf";
+const PARTICLES_PER_BURST = IS_MOBILE ? 40 : 80;
 const BURST_LIFETIME = 2.4; // seconds for particles to fade
 const ROCKET_LIFETIME = 1.1; // seconds before detonation
 
@@ -203,7 +205,7 @@ export function Fireworks({ active, winnerColor }: FireworksProps) {
     // Spawn cadence: ~2 bursts/second, with a small jitter and a kickoff salvo.
     const sinceStart = now - startedAtRef.current;
     const sinceLast = now - lastSpawnRef.current;
-    const targetGap = 380 + Math.random() * 220;
+    const targetGap = (IS_MOBILE ? 650 : 380) + Math.random() * 220;
     if (sinceLast > targetGap) {
       spawnBurst(now);
       // Kickoff salvo — burst clusters in the first 1.2s.

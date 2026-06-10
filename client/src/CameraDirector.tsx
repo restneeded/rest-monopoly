@@ -44,8 +44,19 @@ import type { GameState } from "./types";
 
 // ---- Constants ------------------------------------------------------------
 export const DEFAULT_CAMERA_POS: [number, number, number] = [0, 11.5, 13];
+// Phase 46: portrait phones. FOV 45 is VERTICAL; at aspect 390/844 the
+// horizontal FOV shrinks to ~22° and the landscape default shows only ~58%
+// of the board's width. Pulling up/back to [0,19.5,22] puts the visible
+// half-width at ~5.6 units vs the 5.7-unit board+trim — the whole table
+// fits. Still inside OrbitControls maxDistance 32.
+export const DEFAULT_CAMERA_POS_PORTRAIT: [number, number, number] = [0, 19.5, 22];
 export const DEFAULT_LOOK_AT: [number, number, number] = [0, 0.5, 0];
 export const DEFAULT_FOV = 45;
+
+/** Aspect-aware default — portrait (aspect < 0.9) gets the high wide shot. */
+function defaultCamPos(aspect: number): [number, number, number] {
+  return aspect < 0.9 ? DEFAULT_CAMERA_POS_PORTRAIT : DEFAULT_CAMERA_POS;
+}
 
 const SUPPRESS_AFTER_DRAG_MS = 5000;
 const FOV_LERP = 0.05;
@@ -410,7 +421,7 @@ export function CameraDirector({ gameState, controlsRef, onLockedChange }: Camer
 
     // Compute target pos / lookAt / fov for current shot
     const cur = shotRef.current;
-    computeShotTarget(cur, now, gameState, tmpPos, tmpLook);
+    computeShotTarget(cur, now, gameState, tmpPos, tmpLook, cam.aspect);
     let fovTarget = DEFAULT_FOV;
     let posAlpha = 0.07;
 
@@ -462,9 +473,12 @@ function canOverride(current: ShotKind, incoming: ShotKind): boolean {
 
 function computeShotTarget(
   shot: ShotState, now: number, gs: GameState,
-  outPos: THREE.Vector3, outLook: THREE.Vector3,
+  outPos: THREE.Vector3, outLook: THREE.Vector3, aspect: number,
 ) {
   const elapsed = now - shot.startedAt;
+  // Phase 46: every DEFAULT_CAMERA_POS-relative shot frames from the
+  // aspect-aware base so portrait phones keep the whole board in view.
+  const BASE = defaultCamPos(aspect);
 
   switch (shot.kind) {
     case "intro": {
@@ -472,9 +486,9 @@ function computeShotTarget(
       const t = easeInOutCubic(tRaw);
       // Start: high above looking down. End: DEFAULT.
       const startY = 25;
-      const endY = DEFAULT_CAMERA_POS[1];
+      const endY = BASE[1];
       const startZ = 0.001;
-      const endZ = DEFAULT_CAMERA_POS[2];
+      const endZ = BASE[2];
       // Slight orbit during descent — rotate ~30° around Y.
       const orbit = (Math.PI / 6) * t; // 0 -> ~30°
       const radius = lerp(0, endZ, t);
@@ -600,9 +614,9 @@ function computeShotTarget(
       // z). Magnitudes kept conservative so the framing change reads as a
       // gentle dolly rather than a cut.
       outPos.set(
-        lerp(DEFAULT_CAMERA_POS[0], DEFAULT_CAMERA_POS[0] + PAD_CENTER_X * 0.55, ez),
-        lerp(DEFAULT_CAMERA_POS[1], DEFAULT_CAMERA_POS[1] - 1.8, ez),
-        lerp(DEFAULT_CAMERA_POS[2], DEFAULT_CAMERA_POS[2] - 2.4, ez),
+        lerp(BASE[0], BASE[0] + PAD_CENTER_X * 0.55, ez),
+        lerp(BASE[1], BASE[1] - 1.8, ez),
+        lerp(BASE[2], BASE[2] - 2.4, ez),
       );
       outLook.set(
         lerp(0, PAD_CENTER_X, ez),
@@ -616,9 +630,9 @@ function computeShotTarget(
       // 3D flying card (at y=3 over center) sits more centrally in frame.
       const t = easeInOutCubic(clamp01(elapsed / 600));
       outPos.set(
-        DEFAULT_CAMERA_POS[0],
-        lerp(DEFAULT_CAMERA_POS[1], DEFAULT_CAMERA_POS[1] + 0.6, t),
-        lerp(DEFAULT_CAMERA_POS[2], DEFAULT_CAMERA_POS[2] - 1.2, t),
+        BASE[0],
+        lerp(BASE[1], BASE[1] + 0.6, t),
+        lerp(BASE[2], BASE[2] - 1.2, t),
       );
       outLook.set(0, 1.0, 0);
       return;
@@ -635,9 +649,9 @@ function computeShotTarget(
       }
       const k = 0.18;
       outPos.set(
-        DEFAULT_CAMERA_POS[0] + landingX * k,
-        DEFAULT_CAMERA_POS[1],
-        DEFAULT_CAMERA_POS[2] + landingZ * k,
+        BASE[0] + landingX * k,
+        BASE[1],
+        BASE[2] + landingZ * k,
       );
       outLook.set(0, 0, 0);
       return;
@@ -659,9 +673,9 @@ function computeShotTarget(
       // Position only travels 35% of the way — a nudge, not a cut.
       const dolly = ez * 0.35;
       outPos.set(
-        lerp(DEFAULT_CAMERA_POS[0], tt.x * 1.3, dolly),
-        lerp(DEFAULT_CAMERA_POS[1], 4.5, dolly),
-        lerp(DEFAULT_CAMERA_POS[2], tt.z * 1.3, dolly),
+        lerp(BASE[0], tt.x * 1.3, dolly),
+        lerp(BASE[1], 4.5, dolly),
+        lerp(BASE[2], tt.z * 1.3, dolly),
       );
       // lookAt walks the full distance so the tile lands near frame center.
       // Review fix: y eases from 0 (not DEFAULT_LOOK_AT.y) — at ez=0 the
@@ -695,9 +709,9 @@ function computeShotTarget(
       const cx = tt.x + Math.cos(ang) * 4.5;
       const cz = tt.z + Math.sin(ang) * 4.5;
       outPos.set(
-        lerp(DEFAULT_CAMERA_POS[0], cx, ez),
-        lerp(DEFAULT_CAMERA_POS[1], 6, ez),
-        lerp(DEFAULT_CAMERA_POS[2], cz, ez),
+        lerp(BASE[0], cx, ez),
+        lerp(BASE[1], 6, ez),
+        lerp(BASE[2], cz, ez),
       );
       // Review fix: y from 0 — same OrbitControls-handoff convention as the
       // purchase shot above.
@@ -714,15 +728,15 @@ function computeShotTarget(
       const dx = Math.sin(phase) * 0.5;
       const dz = Math.cos(phase) * 0.3;
       outPos.set(
-        DEFAULT_CAMERA_POS[0] + dx,
-        DEFAULT_CAMERA_POS[1],
-        DEFAULT_CAMERA_POS[2] + dz,
+        BASE[0] + dx,
+        BASE[1],
+        BASE[2] + dz,
       );
       outLook.set(0, 0, 0);
       return;
     }
     default: {
-      outPos.set(...DEFAULT_CAMERA_POS);
+      outPos.set(BASE[0], BASE[1], BASE[2]);
       outLook.set(...DEFAULT_LOOK_AT);
     }
   }

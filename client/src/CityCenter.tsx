@@ -55,10 +55,10 @@
 //   single Phase-27-style material to keep draw calls cheap.
 
 import { useFrame } from "@react-three/fiber";
-import { useMemo, useRef } from "react";
+import { memo, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { dayNightShared } from "./DayNightCycle";
-import { makeThrottle } from "./perf";
+import { IS_MOBILE, makeThrottle } from "./perf";
 
 // ---------------------------------------------------------------------------
 // Texture helpers — one canvas per (palette, density). Cached at module load.
@@ -432,7 +432,8 @@ function TwinkleDriver({ handle }: { handle: TwinkleHandle }) {
   // sub-frame differences at that envelope). The "fast" flickers — 3.2s
   // period, ±0.18 amplitude — keep a full 60Hz cadence so they read as a
   // proper twinkle. nightFactor is read fresh each frame either way.
-  const _baseThrottle = makeThrottle(33);
+  // Phase 46: memoized — bare body calls reset the throttle every re-render.
+  const _baseThrottle = useMemo(() => makeThrottle(33), []);
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime();
     const nf = dayNightShared.nightFactor;
@@ -781,13 +782,18 @@ function Streetlamp({ position, registerBulb, registerLight }: {
           emissiveIntensity={0}
         />
       </mesh>
-      <pointLight
-        ref={registerLight}
-        position={[0, 0.42, 0]}
-        intensity={0}
-        distance={1.5}
-        color="#ffaa55"
-      />
+      {/* Phase 46: on mobile the emissive bulb alone reads as lit — 12
+          extra point lights in every standard-material shader was the single
+          biggest mobile shader cost. */}
+      {!IS_MOBILE && (
+        <pointLight
+          ref={registerLight}
+          position={[0, 0.42, 0]}
+          intensity={0}
+          distance={1.5}
+          color="#ffaa55"
+        />
+      )}
     </group>
   );
 }
@@ -801,7 +807,7 @@ function StreetlampDriver({ bulbs, lights }: {
   // Phase 27: streetlamps follow nightFactor (which itself only ramps over
   // ~30s of an 8-minute cycle). 5Hz is indistinguishable from 60Hz to the eye
   // and saves roughly a dozen material/light writes per frame.
-  const _throttle = makeThrottle(200);
+  const _throttle = useMemo(() => makeThrottle(200), []);
   useFrame(() => {
     if (!_throttle()) return;
     const nf = dayNightShared.nightFactor;
@@ -840,7 +846,7 @@ function WarmthDriver({ lights }: { lights: React.MutableRefObject<(THREE.PointL
   // Per-light max intensities (matches the original static values).
   const maxI = [0.40, 0.35, 0.25, 0.25, 0.25, 0.25];
   // Phase 27: nightFactor-driven only — 5Hz is plenty.
-  const _throttle = makeThrottle(200);
+  const _throttle = useMemo(() => makeThrottle(200), []);
   useFrame(() => {
     if (!_throttle()) return;
     const nf = dayNightShared.nightFactor;
@@ -852,7 +858,9 @@ function WarmthDriver({ lights }: { lights: React.MutableRefObject<(THREE.PointL
   return null;
 }
 
-export function CityCenter() {
+// Phase 46: memoized like Skyline — no props, so per-broadcast re-renders
+// of ~80 children were pure waste.
+export const CityCenter = memo(function CityCenter() {
   // Stable refs to material lists for the twinkle driver.
   const handleRef = useRef<TwinkleHandle>({ base: [], fast: [] });
   // Reset between renders so we don't double-register on hot reload.
@@ -989,13 +997,18 @@ export function CityCenter() {
           city clusters. Kept small (distance ~3) so they don't bleed onto
           the player tokens. Phase 21: registered with the warmth driver so
           they ramp on/off with nightFactor. */}
-      <pointLight ref={(l) => { warmth.current[0] = l; }} position={[1.85, 1.4, -1.85]} intensity={0} distance={3.2} color="#ffaa55" />
-      <pointLight ref={(l) => { warmth.current[1] = l; }} position={[-1.85, 1.2, 1.85]} intensity={0} distance={2.8} color="#ffaa55" />
-      <pointLight ref={(l) => { warmth.current[2] = l; }} position={[3.0, 0.9, 0.0]} intensity={0} distance={2.2} color="#ffbb66" />
-      <pointLight ref={(l) => { warmth.current[3] = l; }} position={[-3.0, 0.9, 0.0]} intensity={0} distance={2.2} color="#ffbb66" />
-      <pointLight ref={(l) => { warmth.current[4] = l; }} position={[0.0, 0.9, 3.0]} intensity={0} distance={2.2} color="#ffbb66" />
-      <pointLight ref={(l) => { warmth.current[5] = l; }} position={[0.0, 0.9, -3.0]} intensity={0} distance={2.2} color="#ffbb66" />
+      {/* Phase 46: warmth lights skipped on mobile (see Streetlamp). */}
+      {!IS_MOBILE && (
+        <>
+          <pointLight ref={(l) => { warmth.current[0] = l; }} position={[1.85, 1.4, -1.85]} intensity={0} distance={3.2} color="#ffaa55" />
+          <pointLight ref={(l) => { warmth.current[1] = l; }} position={[-1.85, 1.2, 1.85]} intensity={0} distance={2.8} color="#ffaa55" />
+          <pointLight ref={(l) => { warmth.current[2] = l; }} position={[3.0, 0.9, 0.0]} intensity={0} distance={2.2} color="#ffbb66" />
+          <pointLight ref={(l) => { warmth.current[3] = l; }} position={[-3.0, 0.9, 0.0]} intensity={0} distance={2.2} color="#ffbb66" />
+          <pointLight ref={(l) => { warmth.current[4] = l; }} position={[0.0, 0.9, 3.0]} intensity={0} distance={2.2} color="#ffbb66" />
+          <pointLight ref={(l) => { warmth.current[5] = l; }} position={[0.0, 0.9, -3.0]} intensity={0} distance={2.2} color="#ffbb66" />
+        </>
+      )}
       <WarmthDriver lights={warmth} />
     </group>
   );
-}
+});

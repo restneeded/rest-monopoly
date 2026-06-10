@@ -42,6 +42,7 @@ import type { MutableRefObject } from "react";
 import * as THREE from "three";
 import type { DiceTrajectory, GameState } from "./types";
 import { clamp01 } from "./anim";
+import { IS_WEAK_MOBILE } from "./perf";
 import { triggerShake } from "./shake";
 
 import {
@@ -435,7 +436,7 @@ function Die({ value, which, rollKey, trajectory }: DieProps) {
           per-frame array rebuild with no visible difference on a fast die;
           unmounted at settle (trailOn). Cast: MutableRefObject is invariant
           in T, but a Group IS an Object3D at runtime. */}
-      {trailOn && (
+      {trailOn && !IS_WEAK_MOBILE && (
         <Trail
           width={0.4}
           length={3.5}

@@ -33,7 +33,6 @@
 
 import { Sparkles, Text } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
-import { RigidBody } from "@react-three/rapier";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { easeOutBack, easeInCubic, clamp01 } from "./anim";
@@ -738,13 +737,12 @@ export function Board({ ownership, players, building, lastMove }: BoardProps = {
       {/* Phase 45: ONE driver for every building window on the board. */}
       <WindowGlowDriver />
 
-      {/* PHYSICS-FIXED FELT BASE — visible mesh IS the collider. */}
-      <RigidBody type="fixed" colliders="cuboid" friction={0.9} restitution={0.25}>
-        <mesh position={[0, -BASE_THICKNESS / 2, 0]} receiveShadow castShadow={false}>
-          <boxGeometry args={[BASE_OUTER, BASE_THICKNESS, BASE_OUTER]} />
-          <meshStandardMaterial color={FELT} roughness={0.95} metalness={0.0} />
-        </mesh>
-      </RigidBody>
+      {/* FELT BASE — Phase 46: RigidBody wrapper removed along with rapier.
+          Dice have been server-replayed since Phase 38; nothing collides. */}
+      <mesh position={[0, -BASE_THICKNESS / 2, 0]} receiveShadow castShadow={false}>
+        <boxGeometry args={[BASE_OUTER, BASE_THICKNESS, BASE_OUTER]} />
+        <meshStandardMaterial color={FELT} roughness={0.95} metalness={0.0} />
+      </mesh>
 
       {/* Top felt inside the tile ring. */}
       <FeltSurface />

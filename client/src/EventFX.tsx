@@ -28,7 +28,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { BOARD_SIZE, TILE_THICKNESS, TILES, tileTransform } from "./board";
 import { dayNightShared } from "./DayNightCycle";
-import { isVisible, makeThrottle } from "./perf";
+import { IS_MOBILE, isVisible, makeThrottle } from "./perf";
 import type { GamePlayer, GameState } from "./types";
 
 // Hoisted per-frame temps — shared by both instanced systems (useFrame
@@ -163,7 +163,8 @@ function MoneyRain({ trigger }: { trigger: PurchaseFXTrigger | null }) {
 // Confetti — continuous while phase === "finished".
 // ---------------------------------------------------------------------------
 
-const CONFETTI_COUNT = 140;
+// Phase 46: halved on mobile — runs concurrently with Fireworks + win orbit.
+const CONFETTI_COUNT = IS_MOBILE ? 70 : 140;
 const CONFETTI_TOP = 9; // fall band height; wraps below y=0 back to the top
 const CONFETTI_GOLD = ["#ffd700", "#f6c544", "#fff1a8"];
 
