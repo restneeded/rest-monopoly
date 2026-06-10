@@ -1,5 +1,13 @@
 // Phase 17: textured-tile rendering pipeline.
 //
+// Phase 45: beveled-edge illusion + material finish. Every tile canvas now
+// receives a shared applyTileFinish() pass — mitered bevel strokes (light
+// top/left, dark bottom/right), a light+dark paper-grain speckle, and a faint
+// diagonal lacquer sheen — drawn after the tile art and under the outer
+// border, so faces read as embossed card stock instead of flat vector fills.
+// Canvas dimensions, layout math, fonts and the color-band system are
+// untouched.
+//
 // Each tile's TOP face uses a high-resolution canvas-rendered texture instead
 // of drei <Text> floating above the surface. Canvas pixel space is much
 // crisper than 3D-text geometry at the typical viewing distance + angle, and
@@ -86,6 +94,10 @@ function build(tile: Tile): THREE.CanvasTexture {
     case "go-to-jail": drawGoToJail(ctx, w, h); break;
   }
 
+  // Phase 45: shared finish pass (bevel, grain, sheen) over every tile kind,
+  // applied before the border so the frame stays crisp on top.
+  applyTileFinish(ctx, w, h);
+
   // Outer thin border on every tile, drawn last so it's always visible.
   drawBorder(ctx, w, h);
 
@@ -132,6 +144,78 @@ function drawBorder(ctx: CanvasRenderingContext2D, w: number, h: number) {
   ctx.strokeStyle = BORDER;
   ctx.lineWidth = 4;
   ctx.strokeRect(2, 2, w - 4, h - 4);
+  ctx.restore();
+}
+
+/**
+ * Phase 45: beveled-edge illusion + material richness, drawn over the
+ * finished tile art but UNDER drawBorder. Three cheap passes (no per-pixel
+ * loops; a few hundred fillRects total, well under the 5ms/tile budget):
+ *   1. Mitered bevel: light top/left edges, dark bottom/right edges. The
+ *      trapezoids run to the canvas edge; drawBorder repaints the outer 4px
+ *      afterwards, leaving a ~6px visible chamfer inside the frame.
+ *   2. Paper grain: light + dark 1px speckles at ~2.5% alpha so flat fills
+ *      (chance orange, chest blue, color bands) read as printed card stock.
+ *   3. Lacquer sheen: faint white diagonal wash, top-left fading by center.
+ */
+function applyTileFinish(ctx: CanvasRenderingContext2D, w: number, h: number) {
+  const b = 10; // bevel depth from canvas edge; 4px is later hidden by border
+  ctx.save();
+
+  // 1. Bevel — trapezoids with mitered 45° corners so the edges meet cleanly.
+  ctx.fillStyle = "rgba(255,255,255,0.13)";
+  ctx.beginPath(); // top highlight
+  ctx.moveTo(0, 0);
+  ctx.lineTo(w, 0);
+  ctx.lineTo(w - b, b);
+  ctx.lineTo(b, b);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath(); // left highlight
+  ctx.moveTo(0, 0);
+  ctx.lineTo(b, b);
+  ctx.lineTo(b, h - b);
+  ctx.lineTo(0, h);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = "rgba(0,0,0,0.22)";
+  ctx.beginPath(); // bottom shadow
+  ctx.moveTo(0, h);
+  ctx.lineTo(b, h - b);
+  ctx.lineTo(w - b, h - b);
+  ctx.lineTo(w, h);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath(); // right shadow
+  ctx.moveTo(w, 0);
+  ctx.lineTo(w, h);
+  ctx.lineTo(w - b, h - b);
+  ctx.lineTo(w - b, b);
+  ctx.closePath();
+  ctx.fill();
+
+  // 2. Paper grain — count scales mildly with canvas area (~290 dots on side
+  // tiles, ~390 on corners). Two loops keep fillStyle state changes to two.
+  const speckles = Math.floor((w * h) / 3000); // per tone
+  ctx.globalAlpha = 0.025;
+  ctx.fillStyle = "#fff";
+  for (let i = 0; i < speckles; i++) {
+    // occasional 2px vertical fleck breaks up the dot pattern
+    ctx.fillRect(Math.random() * w, Math.random() * h, 1, Math.random() < 0.3 ? 2 : 1);
+  }
+  ctx.fillStyle = "#000";
+  for (let i = 0; i < speckles; i++) {
+    ctx.fillRect(Math.random() * w, Math.random() * h, 1, Math.random() < 0.3 ? 2 : 1);
+  }
+  ctx.globalAlpha = 1;
+
+  // 3. Sheen — lacquered-card diagonal gloss, gone by the canvas center.
+  const sheen = ctx.createLinearGradient(0, 0, w * 0.5, h * 0.5);
+  sheen.addColorStop(0, "rgba(255,255,255,0.025)");
+  sheen.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = sheen;
+  ctx.fillRect(0, 0, w, h);
+
   ctx.restore();
 }
 

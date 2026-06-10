@@ -25,6 +25,8 @@ import "./phase42.css";
 import "./phase43.css";
 // Phase 44: interaction-feel polish — tactile buttons, panel depth, spring entrances.
 import "./phase44.css";
+// Phase 45: depth + glow micro-animations — panel elevation, turn halo, money ticks.
+import "./phase45.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

@@ -51,6 +51,8 @@ import { DayNightLights } from "./DayNightCycle";
 import { HouseSmoke, SkyscraperSteam } from "./Smoke";
 import { Tokens, TokenLandingFX } from "./Tokens";
 import { Fireworks } from "./Fireworks";
+import { EventFX } from "./EventFX";
+import { Skyline } from "./Skyline";
 import { CameraDirector, DEFAULT_FOV } from "./CameraDirector";
 import { PostFX, POSTFX_ENABLED } from "./PostFX";
 import type { GameState } from "./types";
@@ -186,6 +188,13 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
 
       {/* Phase 19: stylized 3D city in the inner board area — purely visual, no physics. */}
       <CityCenter />
+
+      {/* Phase 45: gameplay-event particles (money rain, purchase sparkle,
+          win confetti) — driven by diffing gameState; visual only, no physics. */}
+      <EventFX gameState={gameState} />
+
+      {/* Phase 45: procedural skyline ring beyond the board edge. */}
+      <Skyline />
 
       {/* Phase 20 vehicles + pedestrians removed in Phase 31 — read as
           low-fidelity against the rest of the city polish. Steam/smoke

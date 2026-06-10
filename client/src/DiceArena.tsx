@@ -1,3 +1,18 @@
+// Phase 45: dice juice — three presentation-only layers on top of the
+// Phase 38 replay (which is untouched: same constants, same materials,
+// same sampling):
+//   1. Mid-air motion trail (drei <Trail>) per die. Mounts with the Die,
+//      so it only exists during the roll window; once the die settles the
+//      trail's ring buffer fills with the static position and collapses.
+//   2. First-impact dust burst — fires at the same instant as the existing
+//      tShake timeout (rollMs * FIRST_IMPACT_FRAC), centered by sampling
+//      the trajectory at that sim time (TokenLandingFX dust pattern:
+//      pre-mounted invisible spheres, one useFrame, zero per-frame alloc).
+//   3. Settle squash — a single 120ms y-compress (1 → 0.94 → 1) on the
+//      first settled frame sells the die's mass. The die group is split
+//      into position-carrier (outer) + quaternion-carrier (inner) so the
+//      squash happens along WORLD up regardless of the landed orientation.
+//
 // Phase 38: trajectory REPLAY of server-recorded rigid-body physics.
 //
 // Pre-phase-36 dice were per-client randomized Rapier rigid-bodies +
@@ -21,8 +36,9 @@
 // (see anim.ts and getDiceTotalMs in this file).
 
 import { useFrame } from "@react-three/fiber";
-import { Sparkles } from "@react-three/drei";
+import { Sparkles, Trail } from "@react-three/drei";
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { MutableRefObject } from "react";
 import * as THREE from "three";
 import type { DiceTrajectory, GameState } from "./types";
 import { clamp01 } from "./anim";
@@ -45,6 +61,10 @@ const FADE_MS = 280;
 // Phase 44: raised so the settle flash crosses the bloom threshold — the
 // winning face genuinely flares for a beat instead of just tinting.
 const SETTLED_GLOW_INTENSITY = 0.85;
+// Phase 45: dice-juice constants — settle squash + first-impact dust.
+const SETTLE_SQUASH_MS = 120;
+const IMPACT_DUST_N = 8;
+const IMPACT_DUST_MS = 450;
 
 const FACE_VALUES = [1, 6, 2, 5, 3, 4] as const;
 // Local-die-axis → face value (must match server/src/dicephysics.ts FACE_AXES).
@@ -250,6 +270,7 @@ function Die({ value, which, rollKey, trajectory }: DieProps) {
       sampleAt(0, _pos, _qOut);
       g.position.copy(_pos);
       g.quaternion.copy(_qOut);
+      g.scale.set(1, 1, 1); // Phase 45: clear any leftover settle squash
     }
     // Dev sanity: the face our final quat puts up should equal `value`.
     if (import.meta.env.DEV) {
@@ -268,6 +289,28 @@ function Die({ value, which, rollKey, trajectory }: DieProps) {
         );
       }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rollKey]);
+
+  // Phase 45: first-impact dust — fires at the same trajectory fraction as
+  // the camera shake (DiceArena-level FIRST_IMPACT_FRAC timeout) and samples
+  // the die's live position at that instant, so the burst lands wherever
+  // this particular recording actually first hits the felt.
+  const impactDustRef = useRef<{ startedAt: number; x: number; z: number } | null>(null);
+  const impactDustMeshes = useRef<THREE.Mesh[]>([]);
+  useEffect(() => {
+    impactDustRef.current = null;
+    const t = window.setTimeout(() => {
+      const g = groupRef.current;
+      if (g) {
+        impactDustRef.current = {
+          startedAt: performance.now(),
+          x: g.position.x,
+          z: g.position.z,
+        };
+      }
+    }, Math.round(rollMs * FIRST_IMPACT_FRAC));
+    return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rollKey]);
 
@@ -307,11 +350,43 @@ function Die({ value, which, rollKey, trajectory }: DieProps) {
       } else {
         mat.emissiveIntensity = 0;
       }
+      // Phase 45: settle squash — one 120ms y-compress along WORLD up the
+      // instant the recording ends. Sells the die's mass; the replayed
+      // orientation is untouched (scale only).
+      if (sinceLanding < SETTLE_SQUASH_MS) {
+        const sq = Math.sin((sinceLanding / SETTLE_SQUASH_MS) * Math.PI);
+        g.scale.set(1 + sq * 0.05, 1 - sq * 0.07, 1 + sq * 0.05);
+      } else if (g.scale.y !== 1) {
+        g.scale.set(1, 1, 1);
+      }
       const fadeStart = HOLD_MS - FADE_MS;
       if (sinceLanding >= fadeStart) {
         const f = clamp01((sinceLanding - fadeStart) / FADE_MS);
         for (const m of materials) m.opacity = 1 - f;
       }
+    }
+
+    // Phase 45: impact dust burst — pre-mounted meshes, zero allocation.
+    const dust = impactDustRef.current;
+    const nowAbs = performance.now();
+    for (let i = 0; i < impactDustMeshes.current.length; i++) {
+      const m = impactDustMeshes.current[i];
+      if (!m) continue;
+      if (!dust) { m.visible = false; continue; }
+      const age = nowAbs - dust.startedAt;
+      if (age >= IMPACT_DUST_MS) { m.visible = false; continue; }
+      m.visible = true;
+      const t01 = age / IMPACT_DUST_MS;
+      const angle = (i / IMPACT_DUST_N) * Math.PI * 2;
+      const radius = 0.12 + t01 * 0.5;
+      m.position.set(
+        dust.x + Math.cos(angle) * radius,
+        0.05 + t01 * 0.12,
+        dust.z + Math.sin(angle) * radius,
+      );
+      const s = 0.05 * (1 - t01 * 0.6);
+      m.scale.set(s, s, s);
+      (m.material as THREE.MeshBasicMaterial).opacity = 0.6 * (1 - t01);
     }
   });
 
@@ -331,6 +406,19 @@ function Die({ value, which, rollKey, trajectory }: DieProps) {
 
   return (
     <>
+      {/* Phase 45: mid-air motion trail. Tracks the die group; collapses to
+          nothing once the die settles (no positions appended ≈ zero length),
+          so no explicit teardown is needed. Cast: MutableRefObject is
+          invariant in T, but a Group IS an Object3D at runtime. */}
+      <Trail
+        width={0.4}
+        length={3.5}
+        color="#fff3d6"
+        decay={1.8}
+        attenuation={(w) => w * w}
+        target={groupRef as unknown as MutableRefObject<THREE.Object3D>}
+      />
+
       <group ref={groupRef}>
         <mesh castShadow receiveShadow>
           <boxGeometry args={[DICE_SIZE, DICE_SIZE, DICE_SIZE]} />
@@ -349,6 +437,18 @@ function Die({ value, which, rollKey, trajectory }: DieProps) {
         <circleGeometry args={[DICE_SIZE * 0.55, 24]} />
         <meshBasicMaterial color="#000000" transparent opacity={0.0} depthWrite={false} />
       </mesh>
+
+      {/* Phase 45: pre-mounted impact-dust pool (TokenLandingFX pattern). */}
+      {Array.from({ length: IMPACT_DUST_N }).map((_, i) => (
+        <mesh
+          key={`impact-dust-${i}`}
+          ref={(el) => { if (el) impactDustMeshes.current[i] = el; }}
+          visible={false}
+        >
+          <sphereGeometry args={[1, 8, 8]} />
+          <meshBasicMaterial color="#efe6cf" transparent opacity={0} depthWrite={false} />
+        </mesh>
+      ))}
 
       {showSparkles && (
         <group ref={sparkleRef} position={[spawnX, DICE_SIZE / 2 + 0.4, PAD_CENTER_Z]}>

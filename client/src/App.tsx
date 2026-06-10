@@ -1,4 +1,7 @@
-import { Sfx } from "./Sfx";
+import { Sfx, initAudioEventBridge } from "./Sfx";
+// Phase 45: semantic audio events — the state differ below emits onto this
+// bus; Sfx.ts's routing table decides what (if anything) actually plays.
+import { audioEvents } from "./AudioEvents";
 // Phase 31: Ambient bus removed — Phase 23 soundscape was deleted entirely.
 import { HudTintBridge } from "./HudTintBridge";
 // Phase 29: HudControlsCluster groups the SFX/Cinematic/DayNight/HudCompact
@@ -41,7 +44,7 @@ import { isWinSimEnabled, getSimRoom } from "./winSim";
 import { useChat, useAchievements, type PlayerStats } from "./Phase15Panels";
 // Phase 34: payment-received toasts (rent, GO, card payouts, trade in).
 import { usePaymentToasts, PaymentReceivedToasts } from "./PaymentToasts";
-import type { Ack, GamePlayer, Room, TradeBundle } from "./types";
+import type { Ack, GamePhaseState, GamePlayer, Room, TradeBundle } from "./types";
 import { TILES } from "./board";
 
 // Phase 27: lazy-load heavy 3D + celebration code.
@@ -580,7 +583,8 @@ export default function App() {
   // Phase 16: preload SFX once on mount.
   // Phase 31: Ambient bus + train-whistle accent removed alongside the
   // Phase 23 soundscape. SFX preload stands alone now.
-  useEffect(() => { Sfx.preload(); }, []);
+  // Phase 45: also attach the AudioEvents → Sfx routing bridge (idempotent).
+  useEffect(() => { Sfx.preload(); initAudioEventBridge(); }, []);
 
   // Phase 16: play SFX on dice / money / card / win events.
   useEffect(() => {
@@ -603,6 +607,129 @@ export default function App() {
       clearSession();
     }
   }, [gs?.phase]);
+
+  // ---- Phase 45: semantic audio-event differ -----------------------------
+  // One self-contained effect that diffs successive GameState snapshots held
+  // in a ref and emits typed events on the AudioEvents bus (routed to sounds
+  // by initAudioEventBridge in Sfx.ts). No setState — zero extra renders.
+  // The first snapshot per game (keyed by startedAt) only baselines the ref,
+  // so joining or rejoining mid-game never replays a burst of stale events.
+  const audioPrevRef = useRef<{
+    gameId: number;
+    ownership: Record<number, string>;
+    houses: Record<number, number>;
+    inJail: Record<string, boolean>;
+    bankrupt: Record<string, boolean>;
+    selfMoney: number | null;
+    cardSeq: number | null;
+    moveSeq: number | null;
+    turnSocketId: string | null;
+    phase: GamePhaseState;
+    pot: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!gs) { audioPrevRef.current = null; return; }
+    const pot = room?.freeParkingPot ?? 0;
+    const self = gs.players.find((p) => p.socketId === selfId) ?? null;
+    const building = gs.building ?? {};
+    const snap = () => {
+      const houses: Record<number, number> = {};
+      for (const k of Object.keys(building)) houses[Number(k)] = building[Number(k)].houses;
+      const inJail: Record<string, boolean> = {};
+      const bankrupt: Record<string, boolean> = {};
+      for (const p of gs.players) {
+        inJail[p.socketId] = p.inJail;
+        bankrupt[p.socketId] = p.bankrupt;
+      }
+      return {
+        gameId: gs.startedAt,
+        ownership: { ...gs.propertyOwnership },
+        houses,
+        inJail,
+        bankrupt,
+        selfMoney: self ? self.money : null,
+        cardSeq: gs.lastCardDrawn?.seq ?? null,
+        moveSeq: gs.lastMove?.seq ?? null,
+        turnSocketId: gs.players[gs.currentTurnIdx]?.socketId ?? null,
+        phase: gs.phase,
+        pot,
+      };
+    };
+    const prev = audioPrevRef.current;
+    if (!prev || prev.gameId !== gs.startedAt) {
+      audioPrevRef.current = snap();
+      return;
+    }
+
+    // purchase: a tile gained an owner it didn't have before. Trades change
+    // an existing key's value, so they don't fire this.
+    for (const k of Object.keys(gs.propertyOwnership)) {
+      const tileIdx = Number(k);
+      if (!(tileIdx in prev.ownership)) {
+        const ownerId = gs.propertyOwnership[tileIdx];
+        audioEvents.emit("purchase", { tileIdx, ownerId, self: ownerId === selfId });
+      }
+    }
+
+    // rent-paid / rent-received: money deltas are the only state-level
+    // payment signal; same heuristic as labelForDelta above — a lastMove
+    // event line naming self + "rent" classifies the delta.
+    if (self && prev.selfMoney != null && self.money !== prev.selfMoney) {
+      const delta = self.money - prev.selfMoney;
+      const events = gs.lastMove?.events ?? [];
+      if (events.some((e) => e.includes("rent") && e.includes(self.name))) {
+        audioEvents.emit(delta < 0 ? "rent-paid" : "rent-received", { amount: Math.abs(delta) });
+      }
+    }
+
+    // card-draw / doubles: seq-guarded, same idiom as the ack effects above.
+    if (gs.lastCardDrawn && gs.lastCardDrawn.seq !== prev.cardSeq) {
+      audioEvents.emit("card-draw", { deck: gs.lastCardDrawn.deck, cardId: gs.lastCardDrawn.cardId });
+    }
+    if (gs.lastMove && gs.lastMove.seq !== prev.moveSeq && gs.lastMove.isDoubles) {
+      audioEvents.emit("doubles", { d1: gs.lastMove.d1, d2: gs.lastMove.d2 });
+    }
+
+    // jail / bankrupt: per-player false→true transitions. Strict === false
+    // so a freshly rebound socketId (Phase 40 rejoin) baselines silently.
+    for (const p of gs.players) {
+      if (prev.inJail[p.socketId] === false && p.inJail) {
+        audioEvents.emit("jail", { playerId: p.socketId, self: p.socketId === selfId });
+      }
+      if (prev.bankrupt[p.socketId] === false && p.bankrupt) {
+        audioEvents.emit("bankrupt", { playerId: p.socketId, self: p.socketId === selfId });
+      }
+    }
+
+    // build: houses count increased on any tile (0..4 houses, 5 = hotel).
+    for (const k of Object.keys(building)) {
+      const tileIdx = Number(k);
+      const now = building[tileIdx].houses;
+      if (now > (prev.houses[tileIdx] ?? 0)) {
+        audioEvents.emit("build", { tileIdx, houses: now });
+      }
+    }
+
+    // your-turn: the active seat just became mine.
+    const turnSocketId = gs.players[gs.currentTurnIdx]?.socketId ?? null;
+    if (turnSocketId === selfId && prev.turnSocketId !== selfId) {
+      audioEvents.emit("your-turn");
+    }
+
+    // win: playing → finished.
+    if (prev.phase === "playing" && gs.phase === "finished") {
+      audioEvents.emit("win", { winnerId: gs.winnerId });
+    }
+
+    // free-parking-win: the pot lives on Room (Phase 41), not GameState — a
+    // >0 → 0 drop mid-game means someone landed on Free Parking and collected.
+    if (prev.pot > 0 && pot === 0 && gs.phase === "playing") {
+      audioEvents.emit("free-parking-win", { amount: prev.pot });
+    }
+
+    audioPrevRef.current = snap();
+  }, [gs, room?.freeParkingPot, selfId]);
 
   return (
     <>

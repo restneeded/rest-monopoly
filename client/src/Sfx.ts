@@ -12,6 +12,12 @@
 //     SFX as a whole was reading too loud against the rest of the mix. Users
 //     who already toggled mute keep their preference (we only persist the
 //     mute flag, not a per-sound volume).
+//
+// Phase 45: AudioEvents bridge — semantic gameplay events (emitted by the
+//   App.tsx state differ onto the AudioEvents bus) route through EVENT_ROUTES
+//   at the bottom of this file. See initAudioEventBridge().
+
+import { audioEvents, type AudioEventName } from "./AudioEvents";
 
 type SoundKey =
   | "diceRoll"
@@ -102,3 +108,54 @@ class SfxBus {
 }
 
 export const Sfx = new SfxBus();
+
+// ---------------------------------------------------------------------------
+// Phase 45: AudioEvents → Sfx routing table.
+//
+// THIS is where a sound designer wires real audio later: add the asset under
+// /public/sfx/, register a new SoundKey + SOURCES + VOLUMES entry above, then
+// flip the matching row below from `null` to `{ key: "..." }`. Game code never
+// changes — it only ever emits semantic events on the AudioEvents bus.
+//
+// Rows are `null` (documented no-op) when either:
+//   a) no fitting asset exists yet (suggested filename noted inline), or
+//   b) the moment is already voiced by a direct Sfx call site elsewhere —
+//      routing it again here would double-trigger the same sample.
+
+type AudioRoute = { key: SoundKey; playbackRate?: number } | null;
+
+const EVENT_ROUTES: Record<AudioEventName, AudioRoute> = {
+  "purchase":         null, // money movement already chimes via MoneyFlow; suggested: purchase-stamp.mp3
+  "rent-paid":        null, // PaymentToasts plays detuned moneyChime (rate 0.55) for the debtor
+  "rent-received":    null, // PaymentToasts plays moneyChime for the recipient
+  "card-draw":        null, // App.tsx plays cardFlip directly on lastCardDrawn change
+  "jail":             null, // suggested: jail-door.mp3
+  "doubles":          null, // suggested: doubles-sting.mp3
+  "build":            null, // suggested: build-thunk.mp3
+  "mortgage":         null, // suggested: mortgage-ledger.mp3 (no emitter yet either — hook reserved)
+  "your-turn":        null, // suggested: your-turn-ping.mp3
+  "win":              null, // App.tsx plays winFanfare directly on phase → finished
+  "bankrupt":         null, // suggested: bankrupt-trombone.mp3
+  // Pot payout has no direct call site anywhere — reuse the achievement sting
+  // as a jackpot cue until a dedicated asset (free-parking-jackpot.mp3) lands.
+  "free-parking-win": { key: "achievement" },
+};
+
+let bridgeInitialized = false;
+
+/** Phase 45: subscribe the routing table to every AudioEventName. Called once
+ *  from App.tsx on mount; idempotent so StrictMode double-effects are safe. */
+export function initAudioEventBridge(): void {
+  if (bridgeInitialized) return;
+  bridgeInitialized = true;
+  for (const name of Object.keys(EVENT_ROUTES) as AudioEventName[]) {
+    audioEvents.on(name, () => {
+      const route = EVENT_ROUTES[name];
+      if (!route) return; // documented no-op — see table above
+      Sfx.play(
+        route.key,
+        route.playbackRate !== undefined ? { playbackRate: route.playbackRate } : undefined,
+      );
+    });
+  }
+}

@@ -1,0 +1,249 @@
+// Phase 45: background city skyline + fake volumetric light shafts.
+//
+// A ring of dark tower silhouettes outside the board gives the camera
+// something to frame the game against — with the Phase 44 sky-tracking fog
+// they dissolve into the horizon instead of reading as floating boxes.
+// At night the towers light up (shared emissive window material driven by
+// dayNightShared) and three red aviation beacons blink on the tallest
+// rooftops. Three additive cones hang over the board as a soft "god ray"
+// suggestion from the table lamp — opacity is night-gated and kept far too
+// low to ever obstruct gameplay readability.
+//
+// Budget: 2 InstancedMeshes (towers, windows) + 3 beacon spheres + 3 cones
+// = 8 draw calls, ONE throttled useFrame driver, zero per-frame allocation.
+
+import { useFrame } from "@react-three/fiber";
+import { useMemo, useRef } from "react";
+import * as THREE from "three";
+import { dayNightShared } from "./DayNightCycle";
+import { makeThrottle } from "./perf";
+
+const TOWER_COUNT = 64;
+const WINDOW_COUNT = 180;
+const RING_INNER = 17;
+const RING_OUTER = 23;
+/** Towers must clear the playable square (board half-width + margin). */
+const KEEP_OUT = 8.5;
+
+// Deterministic PRNG so StrictMode double-mount yields an identical city.
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+interface TowerSpec {
+  x: number;
+  z: number;
+  w: number;
+  h: number;
+  d: number;
+  rotY: number;
+}
+
+function buildCity(): { towers: TowerSpec[]; tallest: TowerSpec[] } {
+  const rand = mulberry32(0x45454545);
+  const towers: TowerSpec[] = [];
+  let guard = 0;
+  while (towers.length < TOWER_COUNT && guard < TOWER_COUNT * 30) {
+    guard++;
+    const ang = rand() * Math.PI * 2;
+    const r = RING_INNER + rand() * (RING_OUTER - RING_INNER);
+    const x = Math.cos(ang) * r;
+    const z = Math.sin(ang) * r;
+    if (Math.abs(x) < KEEP_OUT && Math.abs(z) < KEEP_OUT) continue;
+    // Tall towers are sparse: cube the roll so most stay squat.
+    const tallRoll = rand();
+    const h = 1.5 + tallRoll * tallRoll * tallRoll * 5.0;
+    towers.push({
+      x,
+      z,
+      w: 0.7 + rand() * 1.4,
+      h,
+      d: 0.7 + rand() * 1.4,
+      rotY: rand() * Math.PI,
+    });
+  }
+  const tallest = [...towers].sort((a, b) => b.h - a.h).slice(0, 3);
+  return { towers, tallest };
+}
+
+export function Skyline() {
+  const towersRef = useRef<THREE.InstancedMesh>(null!);
+  const windowsRef = useRef<THREE.InstancedMesh>(null!);
+  const windowMatRef = useRef<THREE.MeshStandardMaterial>(null!);
+  const beaconMatRefs = useRef<(THREE.MeshBasicMaterial | null)[]>([null, null, null]);
+  const rayRefs = useRef<(THREE.Mesh | null)[]>([null, null, null]);
+  const rayMatRefs = useRef<(THREE.MeshBasicMaterial | null)[]>([null, null, null]);
+
+  const city = useMemo(buildCity, []);
+
+  // Window placement: quads pasted on the board-facing side of random towers.
+  const windowSpecs = useMemo(() => {
+    const rand = mulberry32(0xbeef45);
+    const specs: { pos: THREE.Vector3; rotY: number; s: number }[] = [];
+    for (let i = 0; i < WINDOW_COUNT; i++) {
+      const t = city.towers[Math.floor(rand() * city.towers.length)];
+      // Face the origin: place the quad on the tower face pointing inward.
+      const toCenter = Math.atan2(-t.z, -t.x);
+      const faceR = Math.max(t.w, t.d) * 0.5 + 0.02;
+      const fx = t.x + Math.cos(toCenter) * faceR;
+      const fz = t.z + Math.sin(toCenter) * faceR;
+      const fy = 0.3 + rand() * (t.h - 0.6);
+      specs.push({
+        pos: new THREE.Vector3(
+          fx + (rand() - 0.5) * t.w * 0.5,
+          fy,
+          fz + (rand() - 0.5) * t.d * 0.5,
+        ),
+        rotY: toCenter + Math.PI / 2,
+        s: 0.06 + rand() * 0.05,
+      });
+    }
+    return specs;
+  }, [city]);
+
+  // Write the static instance matrices once.
+  const initialized = useRef(false);
+  useFrame(() => {
+    if (initialized.current) return;
+    initialized.current = true;
+    const m = _tmpMat;
+    const q = _tmpQuat;
+    const s = _tmpScale;
+    const p = _tmpPos;
+    const towers = towersRef.current;
+    if (towers) {
+      city.towers.forEach((t, i) => {
+        p.set(t.x, t.h / 2, t.z);
+        q.setFromAxisAngle(_UP, t.rotY);
+        s.set(t.w, t.h, t.d);
+        m.compose(p, q, s);
+        towers.setMatrixAt(i, m);
+      });
+      towers.instanceMatrix.needsUpdate = true;
+    }
+    const windows = windowsRef.current;
+    if (windows) {
+      windowSpecs.forEach((w, i) => {
+        q.setFromAxisAngle(_UP, w.rotY);
+        s.set(w.s, w.s * 1.4, 1);
+        m.compose(w.pos, q, s);
+        windows.setMatrixAt(i, m);
+      });
+      windows.instanceMatrix.needsUpdate = true;
+    }
+  });
+
+  // ONE throttled driver for windows + beacons + god rays.
+  const _should = makeThrottle(150);
+  useFrame(() => {
+    if (!_should()) return;
+    const nf = dayNightShared.nightFactor;
+    const now = performance.now();
+
+    const wm = windowMatRef.current;
+    if (wm) wm.emissiveIntensity = 0.05 + nf * 1.35;
+
+    for (let i = 0; i < 3; i++) {
+      const bm = beaconMatRefs.current[i];
+      if (bm) {
+        // Slow phase-offset blink; full red at night, faint by day.
+        const blink = Math.sin(now * 0.0021 + i * 2.1) > 0.2 ? 1 : 0.12;
+        const lum = (0.25 + nf * 1.15) * blink;
+        bm.color.setRGB(lum, lum * 0.08, lum * 0.06);
+      }
+      const rm = rayMatRefs.current[i];
+      if (rm) rm.opacity = nf * 0.07;
+      const ray = rayRefs.current[i];
+      if (ray) ray.rotation.y = now * 0.00002 * (i % 2 === 0 ? 1 : -1);
+    }
+  });
+
+  return (
+    <group>
+      {/* Tower silhouettes */}
+      <instancedMesh
+        ref={towersRef}
+        args={[undefined, undefined, TOWER_COUNT]}
+        castShadow={false}
+        receiveShadow={false}
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#0e1626" roughness={0.9} metalness={0.05} />
+      </instancedMesh>
+
+      {/* Lit windows — one shared emissive material, driven above. */}
+      <instancedMesh
+        ref={windowsRef}
+        args={[undefined, undefined, WINDOW_COUNT]}
+        castShadow={false}
+        receiveShadow={false}
+        frustumCulled={false}
+      >
+        <planeGeometry args={[1, 1]} />
+        <meshStandardMaterial
+          ref={windowMatRef}
+          color="#0a0f1a"
+          emissive="#ffd98a"
+          emissiveIntensity={0.05}
+          side={THREE.DoubleSide}
+        />
+      </instancedMesh>
+
+      {/* Aviation beacons on the 3 tallest rooftops. */}
+      {city.tallest.map((t, i) => (
+        <mesh key={`beacon-${i}`} position={[t.x, t.h + 0.08, t.z]} castShadow={false}>
+          <sphereGeometry args={[0.07, 8, 8]} />
+          <meshBasicMaterial
+            ref={(m) => { beaconMatRefs.current[i] = m; }}
+            color="#420a08"
+            toneMapped={false}
+          />
+        </mesh>
+      ))}
+
+      {/* Fake god rays — additive cones from the "table lamp" above. */}
+      {RAY_SPECS.map((r, i) => (
+        <mesh
+          key={`ray-${i}`}
+          ref={(m) => { rayRefs.current[i] = m; }}
+          position={[r.x, 7.5, r.z]}
+          rotation={[0, 0, r.tilt]}
+          castShadow={false}
+          receiveShadow={false}
+          renderOrder={1}
+        >
+          <coneGeometry args={[2.6, 13, 24, 1, true]} />
+          <meshBasicMaterial
+            ref={(m) => { rayMatRefs.current[i] = m; }}
+            color="#ffe9b8"
+            transparent
+            opacity={0}
+            blending={THREE.AdditiveBlending}
+            depthWrite={false}
+            side={THREE.DoubleSide}
+          />
+        </mesh>
+      ))}
+    </group>
+  );
+}
+
+const RAY_SPECS = [
+  { x: 0, z: 0, tilt: 0 },
+  { x: -2.2, z: 1.6, tilt: 0.10 },
+  { x: 2.4, z: -1.8, tilt: -0.12 },
+];
+
+const _tmpMat = new THREE.Matrix4();
+const _tmpQuat = new THREE.Quaternion();
+const _tmpScale = new THREE.Vector3();
+const _tmpPos = new THREE.Vector3();
+const _UP = new THREE.Vector3(0, 1, 0);

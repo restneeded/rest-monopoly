@@ -19,8 +19,19 @@
 //   Side tile dims after rotation: bottom/top use (sideW × sideD), left/right
 //   use (sideD × sideW). Local box geometry is always (sideW, T, sideD) and
 //   the rotation.y per side puts world dimensions in the right place.
+//
+// Phase 45 (this change):
+//   - FeltSurface uses the procedural tileable felt from feltTexture.ts
+//     instead of the static PNG.
+//   - Architectural buildings: houses get a pitched pyramid roof, a door,
+//     and two windows; the hotel gets a 2x3 window grid, a door, and an
+//     awning. ALL windows share ONE material per building type, driven by a
+//     single throttled WindowGlowDriver that follows dayNightShared
+//     (no per-window useFrame).
+//   - EmergingBuilding ends its pop-in with a short decaying rotation.z
+//     wobble so placement lands with weight.
 
-import { Sparkles, Text, useTexture } from "@react-three/drei";
+import { Sparkles, Text } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
 import { RigidBody } from "@react-three/rapier";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -40,6 +51,9 @@ import {
   tileTransform,
   colorGroupTiles,
 } from "./board";
+import { dayNightShared } from "./DayNightCycle";
+import { makeFeltTexture } from "./feltTexture";
+import { makeThrottle } from "./perf";
 import { makeTileTexture } from "./tileTextures";
 import type { BuildingState, GamePlayer, LastMove } from "./types";
 
@@ -216,6 +230,55 @@ const CHIMNEY_CAP = "#1d1310";
 const NEON_BACK = "#0d0d18";
 const NEON_FILAMENT = "#fff6e0";
 
+// Phase 45: architectural constants. The house body + pyramid roof fit the
+// original 0.15w x 0.18h budget — the roof apex lands exactly where the old
+// box top was, so token/smoke clearances are unchanged.
+const HOUSE_BODY_H = 0.115;
+const HOUSE_ROOF_H = HOUSE_H - HOUSE_BODY_H;
+// A 4-segment cone rotated PI/4 reads as a square pyramid whose half-width
+// is r/sqrt(2); 0.087 half-width gives a slight eave past the 0.075 body.
+const HOUSE_ROOF_R = 0.087 * Math.SQRT2;
+const HOUSE_ROOF_GREEN = "#136b35";
+const DOOR_WOOD = "#3a2417";
+const AWNING_RED = "#7e1a1a";
+
+// Phase 45: ONE shared window material per building type. Every window mesh
+// references the same instance, so the night-glow update is two material
+// writes total regardless of how many buildings are on the board. With
+// toneMapped:false, intensity >1 clears the 0.85 bloom threshold at night.
+const houseWindowMat = new THREE.MeshStandardMaterial({
+  color: "#10231a", // dark glass by day
+  emissive: new THREE.Color("#ffd98a"),
+  emissiveIntensity: 0,
+  roughness: 0.35,
+  metalness: 0.1,
+  toneMapped: false,
+});
+const hotelWindowMat = new THREE.MeshStandardMaterial({
+  color: "#241812",
+  emissive: new THREE.Color("#ffb45e"), // warmer than the houses
+  emissiveIntensity: 0,
+  roughness: 0.35,
+  metalness: 0.1,
+  toneMapped: false,
+});
+
+const HOUSE_WINDOW_NIGHT = 1.6;
+const HOTEL_WINDOW_NIGHT = 1.7;
+
+// Phase 45: single driver for ALL building windows — nightFactor changes on
+// an 8-minute cycle, so a 150ms cadence is far more than enough.
+const _windowGlowThrottle = makeThrottle(150);
+function WindowGlowDriver() {
+  useFrame(() => {
+    if (!_windowGlowThrottle()) return;
+    const nf = dayNightShared.nightFactor;
+    houseWindowMat.emissiveIntensity = nf * HOUSE_WINDOW_NIGHT;
+    hotelWindowMat.emissiveIntensity = nf * HOTEL_WINDOW_NIGHT;
+  });
+  return null;
+}
+
 function Houses({ count, side, cx, cz, width, depth }: HousesProps) {
   const houseY = TILE_THICKNESS + HOUSE_H / 2 + 0.001;
   const inner = innerOffsetVec(side, width, depth);
@@ -230,6 +293,9 @@ function Houses({ count, side, cx, cz, width, depth }: HousesProps) {
   for (let i = 0; i < count; i++) {
     offsets.push(count === 1 ? 0 : -half + i * step);
   }
+  // Phase 45: door/windows face the OUTER edge of the tile, same convention
+  // as the hotel's neon sign (innerOffsetVec returns the inner direction).
+  const facing: [number, number, number] = [-inner.x, 0, -inner.z];
   return (
     <group>
       {offsets.map((o, i) => {
@@ -243,6 +309,7 @@ function Houses({ count, side, cx, cz, width, depth }: HousesProps) {
             color="#1fb25a"
             roughness={0.6}
             chimney="house"
+            facing={facing}
           />
         );
       })}
@@ -284,10 +351,90 @@ interface EmergingBuildingProps {
   neonColor?: string;
   /** Phase 25: outward direction (x,_,z) for neon sign placement. */
   neonFacing?: [number, number, number];
+  /** Phase 45: outward direction for the door/window face. */
+  facing?: [number, number, number];
 }
 
 const EMERGE_MS = 460;
 const EMERGE_OVERSHOOT_K = 3.0;
+// Phase 45: post-emergence settle wobble — decaying z-rock, ~2 deg peak.
+const WOBBLE_MS = 300;
+
+/** Yaw that points a group's local +Z along the given outward (x,_,z). */
+function outwardYaw(facing?: [number, number, number]): number {
+  const fx = facing?.[0] ?? 0;
+  const fz = facing?.[2] ?? 1;
+  const len = Math.hypot(fx, fz) || 1;
+  return Math.atan2(fx / len, fz / len);
+}
+
+// Phase 45: house = body box + pyramid roof + door + two lit windows. The
+// roof apex lands exactly at the old flat-box top (HOUSE_H/2), so chimney,
+// smoke, and token clearances all hold.
+function HouseArchitecture({ color, roughness, facing }: { color: string; roughness: number; facing?: [number, number, number] }) {
+  const yaw = outwardYaw(facing);
+  return (
+    <group>
+      <mesh position={[0, -(HOUSE_H - HOUSE_BODY_H) / 2, 0]} castShadow receiveShadow>
+        <boxGeometry args={[HOUSE_W, HOUSE_BODY_H, HOUSE_D]} />
+        <meshStandardMaterial color={color} roughness={roughness} />
+      </mesh>
+      {/* 4-segment cone rotated 45° = square pyramid, eaves square to body. */}
+      <mesh position={[0, HOUSE_H / 2 - HOUSE_ROOF_H / 2, 0]} rotation={[0, Math.PI / 4, 0]} castShadow={false}>
+        <coneGeometry args={[HOUSE_ROOF_R, HOUSE_ROOF_H, 4]} />
+        <meshStandardMaterial color={HOUSE_ROOF_GREEN} roughness={0.7} />
+      </mesh>
+      {/* Door + windows on the outward face (house plan is square, so the
+          face half-extent is HOUSE_D/2 regardless of yaw). */}
+      <group rotation={[0, yaw, 0]}>
+        <mesh position={[0, -HOUSE_H / 2 + 0.029, HOUSE_D / 2 + 0.002]} castShadow={false}>
+          <planeGeometry args={[0.034, 0.058]} />
+          <meshStandardMaterial color={DOOR_WOOD} roughness={0.8} />
+        </mesh>
+        {[-1, 1].map((s) => (
+          <mesh key={s} position={[s * 0.042, -HOUSE_H / 2 + HOUSE_BODY_H * 0.62, HOUSE_D / 2 + 0.002]} castShadow={false}>
+            <planeGeometry args={[0.028, 0.03]} />
+            <primitive object={houseWindowMat} attach="material" />
+          </mesh>
+        ))}
+      </group>
+    </group>
+  );
+}
+
+// Phase 45: hotel facade — door + awning at street level, a lit window row
+// above the neon sign, two windows flanking the door. Face offset follows
+// the NeonSign convention (a hair past the worst-case half-extent) since
+// the box isn't square in plan but outward is always axis-aligned.
+function HotelArchitecture({ facing }: { facing?: [number, number, number] }) {
+  const yaw = outwardYaw(facing);
+  const FACE_Z = 0.153;
+  return (
+    <group rotation={[0, yaw, 0]}>
+      <mesh position={[0, -HOTEL_H / 2 + 0.034, FACE_Z]} castShadow={false}>
+        <planeGeometry args={[0.05, 0.068]} />
+        <meshStandardMaterial color={DOOR_WOOD} roughness={0.8} />
+      </mesh>
+      <mesh position={[0, -HOTEL_H / 2 + 0.078, FACE_Z + 0.012]} rotation={[0.35, 0, 0]} castShadow={false}>
+        <planeGeometry args={[0.08, 0.034]} />
+        <meshStandardMaterial color={AWNING_RED} roughness={0.6} side={THREE.DoubleSide} />
+      </mesh>
+      {/* Top row sits above the neon sign (sign spans y 0.022..0.097). */}
+      {[-1, 0, 1].map((c) => (
+        <mesh key={`t${c}`} position={[c * 0.075, HOTEL_H / 2 - 0.045, FACE_Z]} castShadow={false}>
+          <planeGeometry args={[0.034, 0.04]} />
+          <primitive object={hotelWindowMat} attach="material" />
+        </mesh>
+      ))}
+      {[-1, 1].map((s) => (
+        <mesh key={`b${s}`} position={[s * 0.082, -HOTEL_H / 2 + 0.05, FACE_Z]} castShadow={false}>
+          <planeGeometry args={[0.03, 0.036]} />
+          <primitive object={hotelWindowMat} attach="material" />
+        </mesh>
+      ))}
+    </group>
+  );
+}
 
 // Phase 25: small flicker driver — ref so material updates don't trigger
 // React re-renders. Period in ms; depth is how dim the dim-flicker goes.
@@ -309,14 +456,15 @@ function useNeonFlicker(matRef: React.MutableRefObject<THREE.MeshStandardMateria
 }
 
 function HouseChimney() {
-  // Tiny brick stub on the back-right of the house roof. Sized so it
-  // poke just above the roofline (~0.04u) — chimney smoke positions in
-  // Smoke.tsx already terminate slightly above this.
+  // Tiny brick stub on the back-right of the house roof. Phase 45: taller
+  // and centered at the old roofline so its base sinks into the new pyramid
+  // roof slope (surface ≈ y 0.056 at this x/z) while the cap still clears
+  // the apex — chimney smoke in Smoke.tsx keeps terminating above it.
   const cw = 0.022;
-  const ch = 0.060;
+  const ch = 0.075;
   const cx = HOUSE_W * 0.30;
   const cz = HOUSE_D * 0.22;
-  const cy = HOUSE_H / 2 + ch / 2;
+  const cy = HOUSE_H / 2;
   return (
     <group position={[cx, cy, cz]}>
       <mesh castShadow={false} receiveShadow={false}>
@@ -412,7 +560,7 @@ function NeonSign({ facing, color }: NeonSignProps) {
   );
 }
 
-function EmergingBuilding({ position, geomArgs, color, roughness, chimney, neonColor, neonFacing }: EmergingBuildingProps) {
+function EmergingBuilding({ position, geomArgs, color, roughness, chimney, neonColor, neonFacing, facing }: EmergingBuildingProps) {
   const groupRef = useRef<THREE.Group>(null!);
   const mountedAt = useRef<number>(performance.now());
   const [showDust, setShowDust] = useState(true);
@@ -426,21 +574,40 @@ function EmergingBuilding({ position, geomArgs, color, roughness, chimney, neonC
 
   useFrame(() => {
     if (!groupRef.current) return;
-    const t = clamp01((performance.now() - mountedAt.current) / EMERGE_MS);
+    const sinceMount = performance.now() - mountedAt.current;
+    const t = clamp01(sinceMount / EMERGE_MS);
     const s = t < 1 ? easeOutBack(t, EMERGE_OVERSHOOT_K) : 1;
     groupRef.current.scale.setScalar(s);
     const yOff = (1 - easeInCubic(t)) * 0.20;
     groupRef.current.position.y = position[1] + yOff;
+    // Phase 45: settle wobble — once the pop-in completes, a brief decaying
+    // z-rock so the placement lands with weight instead of freezing.
+    const sinceEmerge = sinceMount - EMERGE_MS;
+    if (sinceEmerge > 0 && sinceEmerge < WOBBLE_MS) {
+      const k = 1 - sinceEmerge / WOBBLE_MS;
+      groupRef.current.rotation.z = Math.sin(sinceEmerge * 0.045) * 0.035 * k;
+    } else if (groupRef.current.rotation.z !== 0) {
+      groupRef.current.rotation.z = 0;
+    }
   });
+
+  const isHouse = chimney === "house";
 
   return (
     <group ref={groupRef} position={position}>
-      <mesh castShadow receiveShadow>
-        <boxGeometry args={geomArgs} />
-        <meshStandardMaterial color={color} roughness={roughness} />
-      </mesh>
+      {isHouse ? (
+        // Phase 45: composed house (body + roof + door + windows).
+        <HouseArchitecture color={color} roughness={roughness} facing={facing} />
+      ) : (
+        <mesh castShadow receiveShadow>
+          <boxGeometry args={geomArgs} />
+          <meshStandardMaterial color={color} roughness={roughness} />
+        </mesh>
+      )}
       {chimney === "house" && <HouseChimney />}
       {chimney === "hotel" && <HotelChimney />}
+      {/* Phase 45: hotel facade shares the neon's outward face. */}
+      {chimney === "hotel" && <HotelArchitecture facing={neonFacing ?? facing} />}
       {neonFacing && neonColor && <NeonSign facing={neonFacing} color={neonColor} />}
       {showDust && (
         <Sparkles
@@ -550,6 +717,9 @@ export function Board({ ownership, players, building, lastMove }: BoardProps = {
       {/* Phase 20: GO tile pulse driver. */}
       <GoPulseDriver pulseRef={goPulseRef} startedAtRef={goPulseStartedAt} />
 
+      {/* Phase 45: ONE driver for every building window on the board. */}
+      <WindowGlowDriver />
+
       {/* PHYSICS-FIXED FELT BASE — visible mesh IS the collider. */}
       <RigidBody type="fixed" colliders="cuboid" friction={0.9} restitution={0.25}>
         <mesh position={[0, -BASE_THICKNESS / 2, 0]} receiveShadow castShadow={false}>
@@ -648,13 +818,14 @@ function GoPulseDriver({
 }
 
 function FeltSurface() {
-  const tex = useTexture("/art/pattern-felt.png");
-  if (tex && tex.wrapS !== undefined) {
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(2, 2);
-    tex.anisotropy = 4;
-  }
+  // Phase 45: procedural tileable felt (feltTexture.ts, generated once and
+  // cached module-level) replaces the static PNG — richer fiber detail and
+  // one less network fetch. Wrapping/anisotropy are set by the generator.
+  const tex = useMemo(() => {
+    const t = makeFeltTexture();
+    t.repeat.set(2, 2);
+    return t;
+  }, []);
   return (
     <mesh position={[0, 0.001, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
       <planeGeometry args={[BOARD_SIZE - CORNER_SIZE * 2, BOARD_SIZE - CORNER_SIZE * 2]} />

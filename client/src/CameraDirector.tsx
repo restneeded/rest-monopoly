@@ -7,10 +7,16 @@
 //   100  intro flyover    — once when game enters in-game; user-interruptible
 //    90  win celebration  — when phase=finished
 //    70  dice focus       — when dice are rolled (transient)
+//    65  jail slam        — Phase 45: a player is thrown into jail
 //    60  card cinematic   — while a card is being shown
+//    55  purchase dolly   — Phase 45: a property is bought (new ownership key)
 //    50  token spotlight  — while a token is hopping
 //    10  idle drift       — after >15s of no events + no interaction
 //     0  default          — at DEFAULT_CAMERA_POS, lookAt origin
+//
+// Phase 45: jail < dice on purpose — the jail teleport always follows a roll,
+// so a jail event arriving during the dice shot is queued (pending ref with a
+// ~6s TTL) and promoted the moment the dice shot evolves back to default.
 //
 // User OrbitControls drag pauses ALL director shots for SUPPRESS_AFTER_DRAG_MS.
 // During suppression we don't write camera position at all — OrbitControls
@@ -58,6 +64,18 @@ const DICE_FOCUS_OUT_MS = 500;
 const TOKEN_FOCUS_SAFETY_MS = 4000;
 const IDLE_TRIGGER_MS = 15_000;
 const WIN_ORBIT_MS = 12000; // Phase 26: multi-act flyover
+// Phase 45: purchase dolly — IN + hold + OUT = ~1800ms total.
+const PURCHASE_IN_MS = 600;
+const PURCHASE_OUT_MS = 600;
+const PURCHASE_SHOT_MS = 1800;
+// Phase 45: jail slam — swing in, hold ~1.2s on the cell, ease back.
+const JAIL_IN_MS = 600;
+const JAIL_HOLD_MS = 1200;
+const JAIL_OUT_MS = 400;
+const JAIL_SHOT_MS = JAIL_IN_MS + JAIL_HOLD_MS + JAIL_OUT_MS; // 2200
+// Phase 45: how long a queued jail shot survives waiting for the dice shot.
+const PENDING_JAIL_TTL_MS = 6000;
+const JAIL_TILE_IDX = 10;
 
 // ---- Cinematic mode singleton (persisted) --------------------------------
 const LS_KEY = "monopoly:cinematic";
@@ -109,13 +127,17 @@ export function CinematicToggle() {
 }
 
 // ---- Director -------------------------------------------------------------
-type ShotKind = "default" | "intro" | "dice" | "card" | "token" | "win" | "idle";
+type ShotKind =
+  | "default" | "intro" | "dice" | "card" | "token" | "win" | "idle"
+  | "purchase" | "jail"; // Phase 45
 
 const PRIO: Record<ShotKind, number> = {
   default: 0,
   idle: 10,
   token: 50,
+  purchase: 55, // Phase 45
   card: 60,
+  jail: 65, // Phase 45
   dice: 70,
   win: 90,
   intro: 100,
@@ -124,6 +146,8 @@ const PRIO: Record<ShotKind, number> = {
 interface ShotState {
   kind: ShotKind;
   startedAt: number;
+  /** Phase 45: target tile for the purchase dolly (the freshly bought tile). */
+  tileIdx?: number;
 }
 
 interface CameraDirectorProps {
@@ -153,6 +177,14 @@ export function CameraDirector({ gameState, controlsRef, onLockedChange }: Camer
   const prevMoveSeqRef = useRef<number | null>(null);
   const prevCardSeqRef = useRef<number | null>(null);
   const prevFinishedRef = useRef<boolean>(false);
+  // Phase 45: purchase + jail event detection
+  const prevOwnedRef = useRef<Set<string>>(new Set());
+  // First ownership sync is skipped so a mid-game (re)join doesn't read every
+  // already-owned tile as a fresh purchase.
+  const ownershipSyncedRef = useRef<boolean>(false);
+  const prevInJailRef = useRef<Map<string, boolean>>(new Map());
+  /** Expiry timestamp (ms) of a jail shot queued behind an active dice shot. */
+  const pendingJailUntilRef = useRef<number>(0);
 
   // ---- One-time initial camera placement (high above) for intro flyover ----
   useEffect(() => {
@@ -170,6 +202,13 @@ export function CameraDirector({ gameState, controlsRef, onLockedChange }: Camer
     onLockedChange?.(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Phase 45: cheap derived deps so the event effect re-runs on ownership /
+  // jail changes without depending on the whole gameState object. Note
+  // propertyOwnership may be undefined on early/partial states.
+  const ownedCount = Object.keys(gameState.propertyOwnership ?? {}).length;
+  let jailedCount = 0;
+  for (const p of gameState.players) if (p.inJail) jailedCount++;
 
   // ---- Event detection (effect-driven, dependent on observable seq fields) ----
   useEffect(() => {
@@ -213,13 +252,51 @@ export function CameraDirector({ gameState, controlsRef, onLockedChange }: Camer
       lastEventAtRef.current = now;
     }
 
+    // Phase 45: property purchase → gentle dolly toward the bought tile.
+    // A purchase is a NEW key in propertyOwnership (trades/transfers reuse
+    // existing keys and must not fire this shot).
+    const ownership = gameState.propertyOwnership;
+    if (ownership) {
+      let newTile: number | null = null;
+      for (const k in ownership) {
+        if (!prevOwnedRef.current.has(k)) newTile = Number(k);
+      }
+      // Rebuild the prev set (also handles bankruptcies returning tiles).
+      prevOwnedRef.current.clear();
+      for (const k in ownership) prevOwnedRef.current.add(k);
+      if (newTile !== null && ownershipSyncedRef.current && cinematic
+          && canOverride(shotRef.current.kind, "purchase")) {
+        shotRef.current = { kind: "purchase", startedAt: now, tileIdx: newTile };
+        lastEventAtRef.current = now;
+      }
+      ownershipSyncedRef.current = true;
+    }
+
+    // Phase 45: player transitions INTO jail → dramatic jail-corner shot.
+    // The teleport follows a dice roll, so if the dice shot is still running
+    // we queue the jail shot and promote it when the dice shot ends.
+    let jailedNow = false;
+    for (const p of gameState.players) {
+      const was = prevInJailRef.current.get(p.socketId) === true;
+      if (p.inJail && !was) jailedNow = true;
+      prevInJailRef.current.set(p.socketId, p.inJail);
+    }
+    if (jailedNow && cinematic) {
+      if (canOverride(shotRef.current.kind, "jail")) {
+        shotRef.current = { kind: "jail", startedAt: now };
+      } else if (shotRef.current.kind === "dice") {
+        pendingJailUntilRef.current = now + PENDING_JAIL_TTL_MS;
+      }
+      lastEventAtRef.current = now;
+    }
+
     // Token spotlight — fires on animating-move regardless of card vs dice path
     if (cinematic && gameState.turnPhase === "animating-move") {
       // Will be evolved/cleared in useFrame when phase changes back.
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameState.phase, gameState.lastMove?.seq, gameState.lastCardDrawn?.seq,
-      gameState.turnPhase]);
+      gameState.turnPhase, ownedCount, jailedCount]);
 
   function setLocked(v: boolean) {
     if (lockedRef.current === v) return;
@@ -238,6 +315,8 @@ export function CameraDirector({ gameState, controlsRef, onLockedChange }: Camer
     if (userControlled) {
       // User is in control — refresh idle, kill non-essential director shots.
       lastEventAtRef.current = now;
+      // Phase 45: a queued jail shot is non-essential too — drop it.
+      pendingJailUntilRef.current = 0;
       // Intro is interruptible — exit early to default.
       if (shotRef.current.kind === "intro") {
         shotRef.current = { kind: "default", startedAt: now };
@@ -265,6 +344,25 @@ export function CameraDirector({ gameState, controlsRef, onLockedChange }: Camer
         break;
       case "dice":
         if (elapsed > DICE_FOCUS_IN_MS + DICE_FOCUS_HOLD_MS + DICE_FOCUS_OUT_MS) {
+          // Phase 45: promote a queued jail shot the moment the dice shot
+          // ends (the jail teleport always follows a roll, see header).
+          if (pendingJailUntilRef.current > now && cinematicRef.current
+              && gameState.phase !== "finished") {
+            pendingJailUntilRef.current = 0;
+            shotRef.current = { kind: "jail", startedAt: now };
+            lastEventAtRef.current = now;
+          } else {
+            shotRef.current = { kind: "default", startedAt: now };
+          }
+        }
+        break;
+      case "purchase":
+        if (elapsed > PURCHASE_SHOT_MS) {
+          shotRef.current = { kind: "default", startedAt: now };
+        }
+        break;
+      case "jail":
+        if (elapsed > JAIL_SHOT_MS) {
           shotRef.current = { kind: "default", startedAt: now };
         }
         break;
@@ -316,6 +414,8 @@ export function CameraDirector({ gameState, controlsRef, onLockedChange }: Camer
       case "dice":  fovTarget = 40; posAlpha = 0.10; break;
       case "card":  fovTarget = 41; posAlpha = 0.06; break;
       case "token": fovTarget = 42; posAlpha = 0.05; break;
+      case "purchase": fovTarget = 42; posAlpha = 0.07; break; // Phase 45
+      case "jail":  fovTarget = 38; posAlpha = 0.08; break;    // Phase 45
       case "idle":  fovTarget = 45; posAlpha = 0.015; break;
       default:      fovTarget = DEFAULT_FOV; posAlpha = 0.07;
     }
@@ -331,11 +431,13 @@ export function CameraDirector({ gameState, controlsRef, onLockedChange }: Camer
     currentLook.x = lerp(currentLook.x, tmpLook.x, posAlpha);
     currentLook.y = lerp(currentLook.y, tmpLook.y, posAlpha);
     currentLook.z = lerp(currentLook.z, tmpLook.z, posAlpha);
-    if (cur.kind === "intro" || cur.kind === "win" || cur.kind === "dice") {
+    if (cur.kind === "intro" || cur.kind === "win" || cur.kind === "dice"
+        || cur.kind === "purchase" || cur.kind === "jail") {
       // Phase 30: dice shot also applies lookAt so the camera tracks the
       // ROLL PAD (which is offset from origin) rather than fighting
       // OrbitControls' default origin target. OrbitControls is suppressed
       // during the dice shot anyway (no drag = no conflict).
+      // Phase 45: purchase + jail target off-origin tiles for the same reason.
       cam.lookAt(currentLook.x, currentLook.y, currentLook.z);
     }
 
@@ -532,6 +634,66 @@ function computeShotTarget(
         DEFAULT_CAMERA_POS[2] + landingZ * k,
       );
       outLook.set(0, 0, 0);
+      return;
+    }
+    case "purchase": {
+      // Phase 45: gentle dolly toward the freshly bought tile. Camera eases
+      // 35% of the way from DEFAULT toward a point above/just outboard of the
+      // tile; lookAt walks from the origin to the tile; then both ease back.
+      let z01: number;
+      if (elapsed < PURCHASE_IN_MS) {
+        z01 = elapsed / PURCHASE_IN_MS;
+      } else if (elapsed > PURCHASE_SHOT_MS - PURCHASE_OUT_MS) {
+        z01 = 1 - clamp01((elapsed - (PURCHASE_SHOT_MS - PURCHASE_OUT_MS)) / PURCHASE_OUT_MS);
+      } else {
+        z01 = 1;
+      }
+      const ez = easeInOutCubic(z01);
+      const tt = tileTransform(shot.tileIdx ?? 0);
+      // Position only travels 35% of the way — a nudge, not a cut.
+      const dolly = ez * 0.35;
+      outPos.set(
+        lerp(DEFAULT_CAMERA_POS[0], tt.x * 1.3, dolly),
+        lerp(DEFAULT_CAMERA_POS[1], 4.5, dolly),
+        lerp(DEFAULT_CAMERA_POS[2], tt.z * 1.3, dolly),
+      );
+      // lookAt walks the full distance so the tile lands near frame center.
+      outLook.set(
+        lerp(0, tt.x, ez),
+        lerp(DEFAULT_LOOK_AT[1], 0.3, ez),
+        lerp(0, tt.z, ez),
+      );
+      return;
+    }
+    case "jail": {
+      // Phase 45: dramatic low swing to the jail corner. Ease in over IN,
+      // hold ~1.2s framing the cell from a low 3/4 angle, ease back over OUT.
+      let z01: number;
+      if (elapsed < JAIL_IN_MS) {
+        z01 = elapsed / JAIL_IN_MS;
+      } else if (elapsed > JAIL_IN_MS + JAIL_HOLD_MS) {
+        z01 = 1 - clamp01((elapsed - JAIL_IN_MS - JAIL_HOLD_MS) / JAIL_OUT_MS);
+      } else {
+        z01 = 1;
+      }
+      const ez = easeInOutCubic(z01);
+      const tt = tileTransform(JAIL_TILE_IDX);
+      // Camera sits on the outward radial through the corner, swung toward
+      // the default-camera side so the move reads as a swing, not a cut.
+      // Horizontal 4.5 + (y 6 vs tile ~0.6) ≈ 7 units from the tile.
+      const ang = Math.atan2(tt.z, tt.x) - 0.45 * ez;
+      const cx = tt.x + Math.cos(ang) * 4.5;
+      const cz = tt.z + Math.sin(ang) * 4.5;
+      outPos.set(
+        lerp(DEFAULT_CAMERA_POS[0], cx, ez),
+        lerp(DEFAULT_CAMERA_POS[1], 6, ez),
+        lerp(DEFAULT_CAMERA_POS[2], cz, ez),
+      );
+      outLook.set(
+        lerp(0, tt.x, ez),
+        lerp(DEFAULT_LOOK_AT[1], 0.6, ez),
+        lerp(0, tt.z, ez),
+      );
       return;
     }
     case "idle": {

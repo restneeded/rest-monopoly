@@ -1,0 +1,174 @@
+/* Phase 45: depth + glow micro-animation layer.
+ *
+ * phase44.css owns the interaction fundamentals (button tactility, glass
+ * inner highlight, spring entrances, scrollbars). This layer adds the next
+ * tier — ambient life on panels and per-surface micro-detail. Same rules:
+ * additive only, transforms/shadows only (no layout properties), everything
+ * neutered under prefers-reduced-motion.
+ */
+
+/* ── Draggable HUD panels: hover elevation (suppressed while dragging) ─── */
+
+.hud-panel-draggable {
+  transition: box-shadow 180ms ease, transform 180ms ease;
+}
+.hud-panel-draggable:hover:not(.hud-dragging) {
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 245, 215, 0.10),
+    0 14px 40px rgba(0, 0, 0, 0.5);
+}
+
+/* ── Active-turn dock card: gold halo breathe ──────────────────────────── */
+
+.dock-card-turn-badge {
+  animation: p45-halo-breathe 2.6s ease-in-out infinite;
+}
+.dock-card-halo {
+  animation: p45-halo-breathe 2.6s ease-in-out infinite;
+}
+@keyframes p45-halo-breathe {
+  0%, 100% { filter: drop-shadow(0 0 2px rgba(244, 212, 101, 0.25)); }
+  50%      { filter: drop-shadow(0 0 9px rgba(244, 212, 101, 0.65)); }
+}
+
+/* ── Money tick: attach .money-tick-up / .money-tick-down from JS on value
+ *    change (e.g. dock money readout); self-removes visually after 500ms. ── */
+
+.money-tick-up {
+  animation: p45-money-up 500ms ease-out;
+}
+.money-tick-down {
+  animation: p45-money-down 500ms ease-out;
+}
+@keyframes p45-money-up {
+  0%   { text-shadow: 0 0 12px rgba(46, 204, 113, 0.95); color: #6fe3a1; }
+  100% { text-shadow: 0 0 0 rgba(46, 204, 113, 0); }
+}
+@keyframes p45-money-down {
+  0%   { text-shadow: 0 0 12px rgba(231, 76, 60, 0.95); color: #ff8a7a; }
+  100% { text-shadow: 0 0 0 rgba(231, 76, 60, 0); }
+}
+
+/* ── Free Parking pot: amber shimmer on the amount ─────────────────────── */
+
+.free-parking-pot-amount {
+  animation: p45-pot-shimmer 3s ease-in-out infinite;
+}
+@keyframes p45-pot-shimmer {
+  0%, 100% { text-shadow: 0 0 2px rgba(243, 156, 18, 0.2); }
+  50%      { text-shadow: 0 0 10px rgba(243, 156, 18, 0.6); }
+}
+
+/* ── Chat: message slide-in; system lines fade in italic ───────────────── */
+
+.chat-message {
+  animation: p45-chat-in 160ms ease-out both;
+}
+@keyframes p45-chat-in {
+  from { opacity: 0; transform: translateX(-8px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+.chat-system {
+  animation: p45-fade-in 300ms ease-out both;
+}
+@keyframes p45-fade-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+/* ── Property cards: perspective tilt + glow border on hover ───────────── */
+
+.pcard,
+.token-card {
+  transition: transform 180ms ease, box-shadow 180ms ease;
+}
+.pcard:hover,
+.token-card:hover {
+  transform: perspective(600px) rotateX(2deg) translateY(-2px);
+  box-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.45),
+    0 0 0 1px rgba(244, 212, 101, 0.30);
+}
+.pmini-card {
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+.pmini-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
+}
+
+/* ── Event log: newest row highlight that decays ───────────────────────── */
+
+.event-row {
+  animation: p45-event-flash 1.2s ease-out both;
+}
+@keyframes p45-event-flash {
+  from { background-color: rgba(212, 175, 55, 0.16); }
+  to   { background-color: rgba(212, 175, 55, 0); }
+}
+
+/* ── Status pills: gradient depth ──────────────────────────────────────── */
+
+.status-pill {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(0, 0, 0, 0.10));
+  box-shadow: inset 0 1px 0 rgba(255, 245, 215, 0.08), inset 0 -1px 2px rgba(0, 0, 0, 0.25);
+}
+
+/* ── Win overlay: headline tracking expand; medals rock gently ─────────── */
+
+.winx-headline {
+  animation: p45-tracking-in 900ms cubic-bezier(0.2, 0.8, 0.3, 1) both;
+}
+@keyframes p45-tracking-in {
+  from { letter-spacing: 0.6em; opacity: 0; }
+  to   { letter-spacing: normal; opacity: 1; }
+}
+.winx-medal {
+  animation: p45-medal-rock 3.4s ease-in-out infinite;
+  transform-origin: 50% 20%;
+}
+@keyframes p45-medal-rock {
+  0%, 100% { transform: rotate(-2deg); }
+  50%      { transform: rotate(2deg); }
+}
+
+/* ── Toggle cluster: unified hover ring glow ───────────────────────────── */
+
+.daynight-pill,
+.cinematic-toggle,
+.sfx-toggle,
+.ambient-toggle,
+.hud-compact-toggle {
+  transition: box-shadow 160ms ease, transform 160ms ease;
+}
+.daynight-pill:hover,
+.cinematic-toggle:hover,
+.sfx-toggle:hover,
+.ambient-toggle:hover,
+.hud-compact-toggle:hover {
+  box-shadow: 0 0 0 2px rgba(244, 212, 101, 0.35), 0 4px 12px rgba(0, 0, 0, 0.4);
+  transform: translateY(-1px);
+}
+
+/* ── Reduced motion ────────────────────────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-panel-draggable,
+  .pcard, .token-card, .pmini-card,
+  .daynight-pill, .cinematic-toggle, .sfx-toggle, .ambient-toggle,
+  .hud-compact-toggle {
+    transition: none;
+  }
+  .dock-card-turn-badge, .dock-card-halo,
+  .money-tick-up, .money-tick-down,
+  .free-parking-pot-amount,
+  .chat-message, .chat-system,
+  .event-row,
+  .winx-headline, .winx-medal {
+    animation: none;
+  }
+  .pcard:hover, .token-card:hover, .pmini-card:hover {
+    transform: none;
+  }
+}
