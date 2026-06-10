@@ -24,9 +24,20 @@
 //   - Removed Phase 20 Vehicles (animated railroad cars/trains) and
 //     Pedestrians (ground-level wandering specks). Both read as low-fidelity
 //     against the rest of the city polish; HouseSmoke / SkyscraperSteam stay.
+//
+// Phase 44 (visual overhaul):
+//   - PostFX composer (bloom + vignette) — see PostFX.tsx. Canvas MSAA is
+//     traded for composer multisampling when FX are on.
+//   - Procedural <Environment> built from three Lightformers (warm key, cool
+//     rim, soft top strip) rendered once into a PMREM — gives every standard/
+//     physical material real reflections with zero network fetches. Gold trim,
+//     tokens and dice pick up most of the value.
+//   - Scene fog: distance haze whose color tracks the day/night sky (driven
+//     from DayNightCycle's heavy tick). Near plane sits past the board so
+//     gameplay stays crisp; only the city skyline and far rim soften.
 
 import { Canvas, useThree } from "@react-three/fiber";
-import { OrbitControls, Sparkles } from "@react-three/drei";
+import { Environment, Lightformer, OrbitControls, Sparkles } from "@react-three/drei";
 import { Physics } from "@react-three/rapier";
 import { useMemo, useRef, useState } from "react";
 import * as THREE from "three";
@@ -41,8 +52,24 @@ import { HouseSmoke, SkyscraperSteam } from "./Smoke";
 import { Tokens, TokenLandingFX } from "./Tokens";
 import { Fireworks } from "./Fireworks";
 import { CameraDirector, DEFAULT_FOV } from "./CameraDirector";
+import { PostFX, POSTFX_ENABLED } from "./PostFX";
 import type { GameState } from "./types";
 import { BOARD_SIZE } from "./board";
+
+// Phase 44: static studio-style environment. frames={1} renders the
+// lightformers into the PMREM exactly once — zero per-frame cost.
+function StudioEnvironment() {
+  return (
+    <Environment frames={1} resolution={64} background={false}>
+      {/* Warm key — main specular interest, matches the sun side. */}
+      <Lightformer intensity={1.2} color="#ffe9c4" position={[6, 7, 5]} scale={[8, 6, 1]} target={[0, 0, 0]} />
+      {/* Cool rim — separates silhouettes from the navy background. */}
+      <Lightformer intensity={0.55} color="#86a8ff" position={[-7, 4, -6]} scale={[7, 5, 1]} target={[0, 0, 0]} />
+      {/* Soft top strip — long highlight across gold trim + dice clearcoat. */}
+      <Lightformer intensity={0.4} color="#ffd9a0" position={[0, 9, -8]} scale={[14, 3, 1]} target={[0, 0, 0]} />
+    </Environment>
+  );
+}
 
 function SpinningKnot() {
   const ref = useRef<Mesh>(null!);
@@ -121,6 +148,11 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
           arc across the sky, ambient/sky tint with t-of-day, shadow params
           preserved on the sun light. */}
       <DayNightLights />
+
+      {/* Phase 44: PBR environment + sky-tracking distance haze. Fog color/
+          near/far are mutated by DayNightCycle's driver each heavy tick. */}
+      <StudioEnvironment />
+      <fog attach="fog" args={["#0a1422", 32, 85]} />
 
       <Sparkles
         count={20}
@@ -208,7 +240,13 @@ export function GameCanvas({
       camera={{ position: [0, 3, 8], fov: 45 }}
       dpr={[1, 2]}
       shadows="soft"
-      gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.05 }}
+      gl={{
+        // Phase 44: when the composer is on, AA comes from its multisampled
+        // buffer — paying canvas MSAA on top would be wasted GPU time.
+        antialias: !POSTFX_ENABLED,
+        toneMapping: THREE.ACESFilmicToneMapping,
+        toneMappingExposure: 1.08,
+      }}
     >
       <color attach="background" args={["#0a1422"]} />
       {view === "in-game" && gameState ? (
@@ -216,6 +254,7 @@ export function GameCanvas({
       ) : (
         <LobbyContent />
       )}
+      <PostFX />
     </Canvas>
   );
 }

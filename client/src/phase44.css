@@ -1,0 +1,249 @@
+/* Phase 44: interaction-feel polish layer.
+ *
+ * Purely additive on top of design-system.css — no layout changes, no new
+ * components. Three ideas applied consistently across every interactive
+ * surface:
+ *
+ *   1. TACTILITY — buttons lift on hover, compress on press, and show a
+ *      gold focus ring for keyboard users. One shared transition curve.
+ *   2. DEPTH — glass panels get a 1px inner top highlight (light catching
+ *      the pane edge) so they read as physical sheets, not flat rects.
+ *   3. ENTRANCE — toasts/banners arrive with a small overshoot spring
+ *      instead of a linear fade, matching the 3D scene's easeOutBack
+ *      vocabulary (anim.ts).
+ *
+ * Everything respects prefers-reduced-motion.
+ */
+
+/* ── 1. Tactility ──────────────────────────────────────────────────────── */
+
+.btn,
+.btn-mini,
+.btn-primary,
+.action-roll-btn,
+.action-trade-btn,
+.landing-join-btn,
+.lobby-start-btn-v2,
+.lobby-leave-btn,
+.trade-v2-send,
+.trade-v2-accept,
+.trade-v2-decline,
+.trade-v2-back,
+.chat-send,
+.winx-back-btn {
+  transition:
+    transform 150ms cubic-bezier(0.2, 0.9, 0.35, 1.2),
+    box-shadow 150ms ease,
+    filter 150ms ease;
+  will-change: transform;
+}
+
+.btn:hover:not(:disabled),
+.btn-mini:hover:not(:disabled),
+.btn-primary:hover:not(:disabled),
+.action-roll-btn:hover:not(:disabled),
+.action-trade-btn:hover:not(:disabled),
+.landing-join-btn:hover:not(:disabled),
+.lobby-start-btn-v2:hover:not(:disabled),
+.trade-v2-send:hover:not(:disabled),
+.trade-v2-accept:hover:not(:disabled),
+.chat-send:hover:not(:disabled),
+.winx-back-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.08);
+}
+
+.btn:active:not(:disabled),
+.btn-mini:active:not(:disabled),
+.btn-primary:active:not(:disabled),
+.action-roll-btn:active:not(:disabled),
+.action-trade-btn:active:not(:disabled),
+.landing-join-btn:active:not(:disabled),
+.lobby-start-btn-v2:active:not(:disabled),
+.lobby-leave-btn:active:not(:disabled),
+.trade-v2-send:active:not(:disabled),
+.trade-v2-accept:active:not(:disabled),
+.trade-v2-decline:active:not(:disabled),
+.chat-send:active:not(:disabled),
+.winx-back-btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.97);
+  filter: brightness(0.96);
+  transition-duration: 60ms;
+}
+
+/* Keyboard focus — one consistent gold ring everywhere. */
+.btn:focus-visible,
+.btn-mini:focus-visible,
+.btn-primary:focus-visible,
+.action-roll-btn:focus-visible,
+.action-trade-btn:focus-visible,
+.landing-join-btn:focus-visible,
+.lobby-start-btn-v2:focus-visible,
+.trade-v2-send:focus-visible,
+.trade-v2-accept:focus-visible,
+.trade-v2-decline:focus-visible,
+.chat-send:focus-visible,
+.chat-input:focus-visible,
+.landing-input:focus-visible,
+.winx-back-btn:focus-visible {
+  outline: 2px solid var(--accent-gold-bright);
+  outline-offset: 2px;
+}
+
+/* Primary CTA sheen — a light sweep that crosses on hover. Pseudo-element
+ * so it never touches the button's own layout/content. */
+.btn-primary,
+.action-roll-btn,
+.lobby-start-btn-v2,
+.landing-join-btn {
+  position: relative;
+  overflow: hidden;
+}
+.btn-primary::after,
+.action-roll-btn::after,
+.lobby-start-btn-v2::after,
+.landing-join-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    105deg,
+    transparent 38%,
+    rgba(255, 245, 215, 0.28) 50%,
+    transparent 62%
+  );
+  transform: translateX(-130%);
+  transition: transform 480ms ease;
+  pointer-events: none;
+}
+.btn-primary:hover:not(:disabled)::after,
+.action-roll-btn:hover:not(:disabled)::after,
+.lobby-start-btn-v2:hover:not(:disabled)::after,
+.landing-join-btn:hover:not(:disabled)::after {
+  transform: translateX(130%);
+}
+
+/* Your-turn roll button — soft breathing glow so the single most important
+ * button in the game is findable from peripheral vision. */
+.action-roll-btn:not(:disabled) {
+  animation: p44-roll-breathe 2.2s ease-in-out infinite;
+}
+@keyframes p44-roll-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(244, 212, 101, 0.0), 0 2px 10px rgba(0, 0, 0, 0.35); }
+  50%      { box-shadow: 0 0 18px 2px rgba(244, 212, 101, 0.35), 0 2px 10px rgba(0, 0, 0, 0.35); }
+}
+
+/* ── 2. Depth ──────────────────────────────────────────────────────────── */
+
+/* Inner top highlight on glass: light catching the upper pane edge. The
+ * inset shadow stacks with whatever box-shadow the panel already has. */
+.glass-v2 {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 245, 215, 0.09),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.22),
+    0 10px 32px rgba(0, 0, 0, 0.38);
+}
+
+/* Slim styled scrollbars inside panel lists (chat, properties, trade). */
+.chat-messages::-webkit-scrollbar,
+.dock-prop-list::-webkit-scrollbar,
+.trade-v2-props::-webkit-scrollbar,
+.my-props-rail::-webkit-scrollbar,
+.event-log::-webkit-scrollbar {
+  width: 8px;
+}
+.chat-messages::-webkit-scrollbar-thumb,
+.dock-prop-list::-webkit-scrollbar-thumb,
+.trade-v2-props::-webkit-scrollbar-thumb,
+.my-props-rail::-webkit-scrollbar-thumb,
+.event-log::-webkit-scrollbar-thumb {
+  background: rgba(212, 175, 55, 0.28);
+  border-radius: 4px;
+}
+.chat-messages::-webkit-scrollbar-thumb:hover,
+.dock-prop-list::-webkit-scrollbar-thumb:hover,
+.trade-v2-props::-webkit-scrollbar-thumb:hover,
+.my-props-rail::-webkit-scrollbar-thumb:hover,
+.event-log::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 175, 55, 0.45);
+}
+.chat-messages::-webkit-scrollbar-track,
+.dock-prop-list::-webkit-scrollbar-track,
+.trade-v2-props::-webkit-scrollbar-track,
+.my-props-rail::-webkit-scrollbar-track,
+.event-log::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ── 3. Entrances ──────────────────────────────────────────────────────── */
+
+/* Spring-in for transient notifications: small drop + overshoot settle. */
+.achievement-toast,
+.payin-toast {
+  animation: p44-spring-in 360ms cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+@keyframes p44-spring-in {
+  from { opacity: 0; transform: translateY(-10px) scale(0.96); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* Modals: scale-up settle instead of instant pop. */
+.buy-modal,
+.payment-modal,
+.trade-v2-modal,
+.card-modal {
+  animation: p44-modal-in 240ms cubic-bezier(0.2, 1.2, 0.4, 1) both;
+}
+@keyframes p44-modal-in {
+  from { opacity: 0; transform: scale(0.965) translateY(6px); }
+  to   { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+/* Dice banner total — gold flare as it lands, synced to the 3D settle glow. */
+.dice-roll-banner-total {
+  animation: p44-total-flare 700ms ease-out both;
+}
+@keyframes p44-total-flare {
+  0%   { text-shadow: 0 0 0 rgba(244, 212, 101, 0); }
+  25%  { text-shadow: 0 0 14px rgba(244, 212, 101, 0.9); }
+  100% { text-shadow: 0 0 4px rgba(244, 212, 101, 0.25); }
+}
+
+/* DOUBLES chip — celebratory shimmer sweep. */
+.dice-roll-banner-doubles {
+  background-image: linear-gradient(
+    100deg,
+    var(--accent-gold-dark) 0%,
+    var(--accent-gold-bright) 45%,
+    var(--accent-gold-dark) 90%
+  );
+  background-size: 220% 100%;
+  animation: p44-doubles-shimmer 1.4s linear infinite;
+}
+@keyframes p44-doubles-shimmer {
+  from { background-position: 110% 0; }
+  to   { background-position: -110% 0; }
+}
+
+/* ── Reduced motion: keep state changes, drop the theatrics. ──────────── */
+@media (prefers-reduced-motion: reduce) {
+  .btn, .btn-mini, .btn-primary,
+  .action-roll-btn, .action-trade-btn,
+  .landing-join-btn, .lobby-start-btn-v2, .lobby-leave-btn,
+  .trade-v2-send, .trade-v2-accept, .trade-v2-decline, .trade-v2-back,
+  .chat-send, .winx-back-btn {
+    transition: none;
+    animation: none;
+  }
+  .btn-primary::after,
+  .action-roll-btn::after,
+  .lobby-start-btn-v2::after,
+  .landing-join-btn::after {
+    display: none;
+  }
+  .achievement-toast, .payin-toast,
+  .buy-modal, .payment-modal, .trade-v2-modal, .card-modal,
+  .dice-roll-banner-total, .dice-roll-banner-doubles {
+    animation: none;
+  }
+}

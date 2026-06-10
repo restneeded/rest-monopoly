@@ -43,6 +43,11 @@ export default defineConfig({
           if (id.includes("/@react-three/rapier") || id.includes("/@dimforge/rapier")) {
             return "vendor-rapier";
           }
+          // Phase 44: postprocessing stack in its own chunk — only fetched
+          // when the lazy GameCanvas graph loads, never on landing.
+          if (id.includes("/@react-three/postprocessing") || id.includes("/postprocessing/")) {
+            return "vendor-postfx";
+          }
           if (id.includes("/@react-three/fiber") || id.includes("/@react-three/drei")) {
             return "vendor-r3f";
           }

@@ -19,6 +19,7 @@ import type { Group, Mesh } from "three";
 import { TILE_THICKNESS, tileTransform } from "./board";
 import { getDicePhaseMs } from "./anim";
 import { easeInOutCubic, easeOutCubic, tokenHopEase, clamp01 } from "./anim";
+import { triggerShake } from "./shake";
 import type { GamePlayer, LastMove } from "./types";
 
 // Phase 27: HOP_MS moved to anim.ts; import locally and re-export so existing
@@ -281,8 +282,12 @@ function TokenModel({ tokenName, tintColor, opacity }: TokenModelProps) {
           cl.transparent = true;
           cl.opacity = opacity;
         }
-        if ("metalness" in cl) cl.metalness = Math.min(0.3, (cl.metalness ?? 0));
-        if ("roughness" in cl) cl.roughness = Math.max(0.45, (cl.roughness ?? 0.6));
+        // Phase 44: with a real environment map the old conservative caps
+        // (metalness ≤0.3, roughness ≥0.45) read as plastic. Push toward a
+        // die-cast game-piece finish; the env sheen keeps color legible.
+        if ("metalness" in cl) cl.metalness = Math.min(0.55, Math.max(0.2, cl.metalness ?? 0.2));
+        if ("roughness" in cl) cl.roughness = Math.min(0.6, Math.max(0.32, cl.roughness ?? 0.5));
+        if ("envMapIntensity" in cl) cl.envMapIntensity = 1.15;
         return cl;
       };
       mesh.material = Array.isArray(src) ? src.map(cloneOne) : cloneOne(src);
@@ -475,10 +480,12 @@ function PlayerToken({ player, slot, slotCount, animPath, teleportLast, isActive
       <group ref={innerRef}>
         <mesh receiveShadow castShadow={false}>
           <cylinderGeometry args={[DISC_RADIUS, DISC_RADIUS, DISC_HEIGHT, 32]} />
+          {/* Phase 44: enamel base disc to match the owner markers. */}
           <meshStandardMaterial
             color={player.color}
-            roughness={0.55}
-            metalness={0.15}
+            roughness={0.3}
+            metalness={0.45}
+            envMapIntensity={1.1}
             emissive={player.color}
             emissiveIntensity={emissiveIntensity}
             transparent={opacity < 1}
@@ -491,7 +498,9 @@ function PlayerToken({ player, slot, slotCount, animPath, teleportLast, isActive
         {isActiveTurn && !isSpotlightWinner && (
           <mesh ref={ringRef} position={[0, -DISC_HEIGHT / 2 - 0.0008, 0]} rotation={[-Math.PI / 2, 0, 0]}>
             <ringGeometry args={[ACTIVE_RING_INNER, ACTIVE_RING_OUTER, 48]} />
-            <meshBasicMaterial color={player.color} transparent opacity={0.65} side={THREE.DoubleSide} />
+            {/* Phase 44: toneMapped=false lets the pulse peak cross the bloom
+                threshold — the whose-turn ring now reads from any distance. */}
+            <meshBasicMaterial color={player.color} transparent opacity={0.65} side={THREE.DoubleSide} toneMapped={false} />
           </mesh>
         )}
         {isSpotlightWinner && (
@@ -598,6 +607,10 @@ export function Tokens({ players, lastMove, onMoveComplete, currentTurnIdx, spot
 // ---------------------------------------------------------------------------
 const DUST_PARTICLE_COUNT = 10;
 const DUST_LIFETIME_MS = 720;
+// Phase 44: expanding shockwave ring under the landing token. Lifetime is
+// shorter than the dust so the ring leads and the dust trails.
+const SHOCK_LIFETIME_MS = 520;
+const SHOCK_MAX_RADIUS = 1.05;
 
 interface FXProps {
   players: GamePlayer[];
@@ -639,14 +652,37 @@ export function TokenLandingFX({ players, lastMove }: FXProps) {
         centerZ: z,
         color: mover.color,
       };
+      // Phase 44: soft landing thump — about a third of a dice impact.
+      triggerShake(0.3, 220);
     }, delay);
     return () => window.clearTimeout(tDust);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastMove?.seq]);
 
+  const shockRef = useRef<Mesh>(null);
+
   useFrame(() => {
     const now = performance.now();
     const dust = dustRef.current;
+
+    // Phase 44: shockwave ring — scales out fast, fades with a squared falloff.
+    const shock = shockRef.current;
+    if (shock) {
+      const age = dust ? now - dust.startedAt : Infinity;
+      if (!dust || age >= SHOCK_LIFETIME_MS) {
+        shock.visible = false;
+      } else {
+        shock.visible = true;
+        const t = age / SHOCK_LIFETIME_MS;
+        const eased = 1 - (1 - t) * (1 - t); // easeOutQuad
+        const r = 0.18 + eased * SHOCK_MAX_RADIUS;
+        shock.position.set(dust.centerX, TILE_THICKNESS + 0.012, dust.centerZ);
+        shock.scale.set(r, r, 1);
+        const mat = shock.material as THREE.MeshBasicMaterial;
+        mat.color.set(dust.color);
+        mat.opacity = 0.8 * (1 - t) * (1 - t);
+      }
+    }
     for (let i = 0; i < particleRefs.current.length; i++) {
       const m = particleRefs.current[i];
       if (!m) continue;
@@ -670,6 +706,11 @@ export function TokenLandingFX({ players, lastMove }: FXProps) {
 
   return (
     <group ref={groupRef}>
+      {/* Phase 44: shockwave ring (one reused mesh, unit radius, scaled). */}
+      <mesh ref={shockRef} rotation={[-Math.PI / 2, 0, 0]} visible={false} renderOrder={3}>
+        <ringGeometry args={[0.82, 1.0, 48]} />
+        <meshBasicMaterial transparent opacity={0} side={THREE.DoubleSide} toneMapped={false} depthWrite={false} />
+      </mesh>
       {Array.from({ length: DUST_PARTICLE_COUNT }).map((_, i) => (
         <mesh
           key={`dust-${i}`}

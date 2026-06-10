@@ -42,7 +42,9 @@ const DICE_SIZE = 0.46;
 const FIRST_IMPACT_FRAC = 0.18;
 const SPARKLE_MS = 850;
 const FADE_MS = 280;
-const SETTLED_GLOW_INTENSITY = 0.55;
+// Phase 44: raised so the settle flash crosses the bloom threshold — the
+// winning face genuinely flares for a beat instead of just tinting.
+const SETTLED_GLOW_INTENSITY = 0.85;
 
 const FACE_VALUES = [1, 6, 2, 5, 3, 4] as const;
 // Local-die-axis → face value (must match server/src/dicephysics.ts FACE_AXES).
@@ -155,12 +157,19 @@ function Die({ value, which, rollKey, trajectory }: DieProps) {
 
   const materials = useMemo(() => {
     const tex = buildPipTextures();
+    // Phase 44: physical material with clearcoat — casino-acrylic finish.
+    // The Lightformer env map slides a long highlight across each face as
+    // the die tumbles, which sells the rotation far better than diffuse
+    // shading ever did.
     return tex.map(
       (t) =>
-        new THREE.MeshStandardMaterial({
+        new THREE.MeshPhysicalMaterial({
           map: t,
-          roughness: 0.55,
+          roughness: 0.42,
           metalness: 0.04,
+          clearcoat: 0.7,
+          clearcoatRoughness: 0.22,
+          envMapIntensity: 0.9,
           transparent: true,
           opacity: 1,
           emissive: new THREE.Color(0, 0, 0),
@@ -381,8 +390,11 @@ export function DiceArena({ gameState }: DiceArenaProps) {
     setActive({ d1: lastRoll[0], d2: lastRoll[1], trajectory, key: seq });
 
     const totalMs = trajectory.durationMs + HOLD_MS;
+    // Phase 44: impact weight scales with the roll — a boxcars lands with
+    // noticeably more table-thump than snake eyes. Range ≈ 0.89..1.34.
+    const total = lastRoll[0] + lastRoll[1];
     const tShake = window.setTimeout(
-      () => triggerShake(1.0),
+      () => triggerShake(Math.min(1.35, 0.8 + total * 0.045)),
       Math.round(trajectory.durationMs * FIRST_IMPACT_FRAC),
     );
     const t = window.setTimeout(() => setActive(null), totalMs);

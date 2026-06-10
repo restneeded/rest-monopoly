@@ -274,9 +274,21 @@ function DayNightDriver({ sunRef, moonRef, ambientRef }: DayNightDriverProps) {
     dayNightShared.nightFactor = nightFactor(t);
     if (!_shouldHeavy()) return;
 
+    skyColor(t, _skyColor);
     if (scene.background instanceof THREE.Color) {
-      skyColor(t, _skyColor);
       scene.background.copy(_skyColor);
+    }
+
+    // Phase 44: distance haze tracks the sky. Slightly darker than the sky
+    // so silhouettes sink INTO it instead of washing out. Night pulls the
+    // far plane in — the city rim dissolves and the lit board reads like an
+    // island under a lamp.
+    if (scene.fog && (scene.fog as THREE.Fog).isFog) {
+      const fog = scene.fog as THREE.Fog;
+      fog.color.copy(_skyColor).multiplyScalar(0.88);
+      const nf = dayNightShared.nightFactor;
+      fog.near = lerp(32, 25, nf);
+      fog.far = lerp(85, 62, nf);
     }
 
     const sun = sunRef.current;
@@ -316,50 +328,75 @@ function DayNightDriver({ sunRef, moonRef, ambientRef }: DayNightDriverProps) {
 // inline points cloud at high y, fading in with nightFactor.
 // ---------------------------------------------------------------------------
 
+// Phase 44: two-layer star field (was a single 60-point cloud). A dense
+// faint layer for depth plus a sparse bright layer that twinkles slowly.
+// Still two draw calls, still gated behind nightFactor — negligible cost.
 function NightStars() {
-  const pointsRef = useRef<THREE.Points>(null!);
-  const matRef = useRef<THREE.PointsMaterial>(null!);
+  const dimMatRef = useRef<THREE.PointsMaterial>(null!);
+  const brightMatRef = useRef<THREE.PointsMaterial>(null!);
 
-  const geom = useRef<THREE.BufferGeometry | null>(null);
-  if (!geom.current) {
-    const g = new THREE.BufferGeometry();
-    const N = 60;
-    const pos = new Float32Array(N * 3);
-    for (let i = 0; i < N; i++) {
-      const r = 22 + Math.random() * 4;
-      const theta = Math.random() * Math.PI * 2;
-      const phi = Math.acos(0.5 + Math.random() * 0.5); // upper hemisphere
-      pos[i * 3 + 0] = r * Math.sin(phi) * Math.cos(theta);
-      pos[i * 3 + 1] = r * Math.cos(phi);
-      pos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
-    }
-    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    geom.current = g;
+  const geoms = useRef<{ dim: THREE.BufferGeometry; bright: THREE.BufferGeometry } | null>(null);
+  if (!geoms.current) {
+    const make = (n: number) => {
+      const g = new THREE.BufferGeometry();
+      const pos = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) {
+        const r = 21 + Math.random() * 6;
+        const theta = Math.random() * Math.PI * 2;
+        const phi = Math.acos(0.45 + Math.random() * 0.55); // upper hemisphere
+        pos[i * 3 + 0] = r * Math.sin(phi) * Math.cos(theta);
+        pos[i * 3 + 1] = r * Math.cos(phi);
+        pos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+      }
+      g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      return g;
+    };
+    geoms.current = { dim: make(120), bright: make(36) };
   }
 
-  // Phase 27: opacity tied to slow-changing nightFactor — 5Hz is plenty.
+  // Opacity tied to slow-changing nightFactor + a slow twinkle — 5Hz cadence.
   const _starsThrottle = makeThrottle(200);
   useFrame(() => {
     if (!_starsThrottle()) return;
-    const m = matRef.current;
-    if (!m) return;
     const nf = dayNightShared.nightFactor;
-    m.opacity = nf * 0.85;
-    m.visible = nf > 0.05;
+    const tw = 0.8 + 0.2 * Math.sin(performance.now() * 0.0011);
+    const dim = dimMatRef.current;
+    if (dim) {
+      dim.opacity = nf * 0.55;
+      dim.visible = nf > 0.05;
+    }
+    const bright = brightMatRef.current;
+    if (bright) {
+      bright.opacity = nf * 0.95 * tw;
+      bright.visible = nf > 0.05;
+    }
   });
 
   return (
-    <points ref={pointsRef} geometry={geom.current!}>
-      <pointsMaterial
-        ref={matRef}
-        color="#e8eeff"
-        size={0.18}
-        sizeAttenuation
-        transparent
-        opacity={0}
-        depthWrite={false}
-      />
-    </points>
+    <>
+      <points geometry={geoms.current.dim}>
+        <pointsMaterial
+          ref={dimMatRef}
+          color="#cdd8f5"
+          size={0.12}
+          sizeAttenuation
+          transparent
+          opacity={0}
+          depthWrite={false}
+        />
+      </points>
+      <points geometry={geoms.current.bright}>
+        <pointsMaterial
+          ref={brightMatRef}
+          color="#f2f6ff"
+          size={0.26}
+          sizeAttenuation
+          transparent
+          opacity={0}
+          depthWrite={false}
+        />
+      </points>
+    </>
   );
 }
 

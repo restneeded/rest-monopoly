@@ -143,11 +143,14 @@ function TileFace({ tile, glowColor, pulseRef, goPulseRef }: TileFacePropsExt) {
       receiveShadow
     >
       <boxGeometry args={[geomW, TILE_THICKNESS, geomD]} />
+      {/* Phase 44: slightly tighter roughness + a touch of env reflection so
+          tiles catch the Lightformer sheen like lacquered card stock. */}
       <meshStandardMaterial
         ref={matRef}
         map={texture}
-        roughness={0.62}
-        metalness={0.02}
+        roughness={0.55}
+        metalness={0.03}
+        envMapIntensity={0.55}
       />
     </mesh>
   );
@@ -165,10 +168,13 @@ function OwnerMarker({ x, z, side, width, depth, color, mortgaged }: OwnerMarker
   return (
     <mesh position={[x + off.x, MARKER_Y, z + off.z]} castShadow receiveShadow>
       <cylinderGeometry args={[MARKER_RADIUS, MARKER_RADIUS, MARKER_HEIGHT, 24]} />
+      {/* Phase 44: enamel-chip finish — the env map gives the colored disc a
+          poker-chip specular ring instead of a flat matte puck. */}
       <meshStandardMaterial
         color={color}
-        roughness={0.45}
-        metalness={0.15}
+        roughness={0.28}
+        metalness={0.5}
+        envMapIntensity={1.2}
         opacity={mortgaged ? 0.45 : 1.0}
         transparent={mortgaged}
       />
@@ -285,7 +291,9 @@ const EMERGE_OVERSHOOT_K = 3.0;
 
 // Phase 25: small flicker driver — ref so material updates don't trigger
 // React re-renders. Period in ms; depth is how dim the dim-flicker goes.
-function useNeonFlicker(matRef: React.MutableRefObject<THREE.MeshStandardMaterial | null>, baseIntensity = 1.55) {
+// Phase 44: base intensity raised — with the bloom threshold at 0.85 the
+// neon now spills actual light halo instead of relying on the fake plane.
+function useNeonFlicker(matRef: React.MutableRefObject<THREE.MeshStandardMaterial | null>, baseIntensity = 2.3) {
   const startRef = useRef<number>(performance.now());
   useFrame(() => {
     const m = matRef.current;
@@ -358,7 +366,7 @@ interface NeonSignProps {
 
 function NeonSign({ facing, color }: NeonSignProps) {
   const matRef = useRef<THREE.MeshStandardMaterial | null>(null);
-  useNeonFlicker(matRef, 1.65);
+  useNeonFlicker(matRef, 2.4);
 
   // Sign size + offset from hotel center.
   const SIGN_W = 0.18;
@@ -557,10 +565,11 @@ export function Board({ ownership, players, building, lastMove }: BoardProps = {
         <meshBasicMaterial color="#2d8348" transparent opacity={0.10} />
       </mesh>
 
-      {/* Gold trim ring */}
+      {/* Gold trim ring — Phase 44: true polished metal now that there's an
+          environment to reflect; this is the piece the env map was bought for. */}
       <mesh position={[0, 0.0008, 0]} rotation={[-Math.PI / 2, 0, 0]}>
         <ringGeometry args={[BASE_OUTER / 2, BASE_OUTER / 2 + 0.18, 64]} />
-        <meshStandardMaterial color={TRIM_GOLD} metalness={0.7} roughness={0.35} side={THREE.DoubleSide} />
+        <meshStandardMaterial color={TRIM_GOLD} metalness={0.9} roughness={0.22} envMapIntensity={1.5} side={THREE.DoubleSide} />
       </mesh>
 
       {TILES.map((t) => {

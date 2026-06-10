@@ -23,6 +23,8 @@ import "./phase41.css";
 import "./phase42.css";
 // Phase 43: visual trade UI — property cards, color bands, current rent, mortgage overlay.
 import "./phase43.css";
+// Phase 44: interaction-feel polish — tactile buttons, panel depth, spring entrances.
+import "./phase44.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
