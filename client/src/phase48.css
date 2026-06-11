@@ -1,0 +1,85 @@
+/* Phase 48: measured mobile fixes — live DOM audit at 606px viewport.
+ *
+ * BUG 1  .player-strip (centered, z 60) overlapped .hud-controls-cluster
+ *        (right-pinned, z 95) by 55px — the toolbar clipped the last card.
+ * BUG 2  .chat-panel bottom (y723) overlapped .action-bar top (y713) by 10px.
+ * BUG 3  .action-bar could clip at true 390px (min-width insurance).
+ * BUG 4  Cards rendered 170px tall on mobile: the compact anatomy is gated
+ *        on the HudPrefs 'compact' class, and a stored desktop pref
+ *        (compact=false) overrides the Phase 46 mobile default — so the
+ *        collapse must be unconditional CSS at these sizes.
+ *
+ * Loaded last; wins all equal-specificity ties with phase24/29/46/47.
+ */
+
+/* ── Dock: left-anchored scroll row + forced compact cards ─────────────── */
+
+@media (max-width: 640px), (max-height: 480px) {
+  /* BUG 1: stop centering the strip — pin it left and hard-bound the right
+     edge against the controls cluster (right:14 + ~210px + 14px gap). Drag
+     is disabled at these sizes, so the transform only ever centered.
+     Overflow scrolls horizontally; the strip grows downward when a card's
+     property list opens (in-flow), so nothing is clipped vertically. */
+  .player-strip.player-dock {
+    top: 12px;
+    left: 10px !important;
+    right: 238px !important;
+    transform: none !important;
+    max-width: none !important;
+    justify-content: flex-start;
+    align-items: flex-start;
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .player-strip.player-dock::-webkit-scrollbar { display: none; }
+
+  /* BUG 4: unconditional compact anatomy — avatar row + money + a slim
+     properties button (kept so tap-to-expand still works; the in-flow
+     dock-prop-list opens below the card). */
+  .player-strip.player-dock .dock-bot,
+  .player-strip.player-dock .dock-card-tags,
+  .player-strip.player-dock .dock-card-piece,
+  .player-strip.player-dock .dock-card-self-summary {
+    display: none !important;
+  }
+  .player-strip.player-dock .pcard.dock-card {
+    padding: 8px 10px !important;
+    /* Rise/scale transforms had only 12px of headroom here and caused the
+       original under-paint bug class — keep mobile cards planted. */
+    transform: none !important;
+  }
+  .player-strip.player-dock .dock-name { font-size: 12px; }
+  .player-strip.player-dock .dock-money .money-inline { font-size: 15px !important; }
+  .player-strip.player-dock .dock-card-props {
+    min-height: 30px;
+    padding: 4px 6px;
+  }
+  .player-strip.player-dock .dock-card-props .pcard-stat-label { display: none; }
+
+  /* The dock now owns the top-left band (y 12-~110) — the left-edge pills
+     stack below it instead of underneath it. Specificity must match
+     phase46's !important code-corner rule. */
+  .game-code-corner.game-code-corner-v2 { top: 112px !important; }
+  .free-parking-pot { top: 156px; }
+}
+
+/* ── Bottom band: chat clearance + action bar insurance (portrait) ─────── */
+
+@media (max-width: 640px) {
+  /* BUG 2: chat sat 96px off the bottom while the action bar reaches
+     ~106-120px tall with the jail row — 150px clears it with margin. */
+  .chat-panel {
+    bottom: calc(150px + env(safe-area-inset-bottom));
+    max-height: 38dvh;
+  }
+
+  /* BUG 3: the bar's desktop min-width (540px) must never win at phone
+     widths; keep it centered and viewport-capped. */
+  .action-bar,
+  .action-bar.action-bar-v2 {
+    min-width: 0 !important;
+    max-width: calc(100vw - 12px);
+  }
+}
