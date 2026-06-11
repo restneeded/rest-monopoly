@@ -53,7 +53,7 @@ import { Tokens, TokenLandingFX } from "./Tokens";
 import { Fireworks } from "./Fireworks";
 import { EventFX } from "./EventFX";
 import { Skyline } from "./Skyline";
-import { CameraDirector, DEFAULT_FOV } from "./CameraDirector";
+import { CameraDirector, DEFAULT_FOV, fovFor } from "./CameraDirector";
 import { PostFX, POSTFX_ENABLED } from "./PostFX";
 import type { GameState } from "./types";
 import { BOARD_SIZE } from "./board";
@@ -110,7 +110,10 @@ function CameraInit() {
   const didRef = useRef(false);
   if (!didRef.current) {
     didRef.current = true;
-    (camera as PerspectiveCamera).fov = DEFAULT_FOV;
+    const cam = camera as PerspectiveCamera;
+    // Phase 49: portrait-aware — narrow viewports get a wider vertical FOV
+    // so the near board corner stays in frame (see CameraDirector.fovFor).
+    cam.fov = fovFor(DEFAULT_FOV, cam.aspect);
     camera.updateProjectionMatrix();
   }
   return null;

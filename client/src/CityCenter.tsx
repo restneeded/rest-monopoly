@@ -69,13 +69,34 @@
 //     roofs, AC units on the rest. Pure decoration, castShadow false.
 //   - Center plaza emblem: gold embossed MONOPOLY plane + thin gold ring at
 //     the board's dead center (see CenterEmblem for clearance math).
+//
+// PHASE 49 — GROUP-COLOR READABILITY PASS (mobile audit: "generic brown/tan
+// boxes" — the muted palette failed at the ~17-unit game camera):
+//   - CITY_TINTS went BOLD (see cityTextures.ts) so each building calls its
+//     Monopoly group from across the board.
+//   - Tint assignment rebuilt: the Phase 47 raw-hash pick dealt red 5×,
+//     brown 4×, and green/pink ZERO times across 17 buildings. Now a
+//     mulberry32-seeded Fisher–Yates over two full palette cycles (TINT_DECK)
+//     gives every group exactly two buildings on bi 1–16, with the seed
+//     searched offline so no spatial neighbors share a tint or near-hue
+//     family and every cluster's tints are all distinct.
+//   - HEIGHT RHYTHM: per-building multipliers (~0.65×–1.55×, RHYTHM table +
+//     seeded jitter) give each cluster one tall landmark and one squat
+//     member. The -Z (far-side) cluster is pinned under its existing 1.2u
+//     ceiling — the sightline from the default camera to the far-edge tiles
+//     crosses z=-3.05 at y≈1.0, so that cluster sits AT the clearance limit.
+//   - ROOFLINE: flat roofs get a 4-strip parapet rim ~0.028 proud of the
+//     roof edge in a darker shade of the wall tint; the squat tier
+//     (post-rhythm h < 0.7 — the shortest ~30%) gets a pyramid roof instead
+//     (4-segment cone rotated 45°, Board.tsx HouseArchitecture-style).
+//     Water towers / AC units stay on the roofs that remain flat.
 
 import { useFrame } from "@react-three/fiber";
 import { memo, useMemo, useRef } from "react";
 import * as THREE from "three";
 import {
   CITY_TINTS,
-  TINT_SANDSTONE,
+  TINT_OCHRE,
   getCityFacades,
   getEmblemTexture,
   mulberry32,
@@ -92,7 +113,7 @@ const ROOF_COLOR = "#23232a";
 // The old system painted one canvas pair per palette and built one material
 // pair PER BUILDING. Now cityTextures.ts paints three neutral facade
 // variants once, and per-building personality comes from material.color
-// tinting (multiplies the near-white albedo) with the muted Monopoly-group
+// tinting (multiplies the near-white albedo) with the bold Monopoly-group
 // palette. Materials are cached module-level per (variant, tint) pair.
 // Fast-flicker buildings get a private clone (same textures, own
 // emissiveIntensity) so their twinkle phase doesn't drag every same-tint
@@ -136,12 +157,72 @@ function getFacadeMaterials(variant: number, tintIdx: number, cloneKey?: number)
   return made;
 }
 
-// Phase 47: deterministic per-building tint pick — every client hashes the
-// same building index through the same PRNG, so all players see the same
-// city. The imul scramble (golden-ratio constant) decorrelates consecutive
-// indices; with plain `seed + bi` the whole +X cluster drew the same tint.
+// Phase 49: deterministic per-building tint pick, rebuilt as a BALANCED DECK.
+// The Phase 47 raw-hash pick decorrelated neighbors but distributed terribly:
+// across bi 1–17 it dealt red 5×, brown 4×, and green and pink never — fatal
+// for "identify property groups by building color". TINT_DECK is two full
+// palette cycles shuffled by a seeded Fisher–Yates (same seed on every client
+// → identical city), so each of the 8 groups gets EXACTLY two buildings on
+// bi 1–16. Seed 0x49230 was searched offline against the cluster layout so:
+//   - no spatially adjacent pair shares a tint or a near-hue family
+//     (brown/orange/red warm trio, light-blue/blue, red/pink, orange/yellow),
+//   - each cluster's tints are all distinct,
+//   - neither building flanking the ochre-pinned centerpiece (bi 3, 15) is
+//     itself ochre.
+// Resulting deal: +X red/green/yellow/pink · -X yellow/lt-blue/brown ·
+// +Z red/blue/orange/lt-blue/green · -Z pink/orange/blue/brown.
+const TINT_DECK: number[] = (() => {
+  const d = [0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7];
+  const rng = mulberry32(0x49230);
+  for (let i = d.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [d[i], d[j]] = [d[j], d[i]];
+  }
+  return d;
+})();
+
 function pickTintIdx(bi: number): number {
-  return Math.floor(mulberry32(Math.imul(bi + 1, 0x9e3779b9))() * CITY_TINTS.length);
+  // bi 0 is the centerpiece and always pins an explicit tintIdx, but keep the
+  // modulo non-negative anyway so a future bi=0 caller can't index deck[-1].
+  return TINT_DECK[(((bi - 1) % TINT_DECK.length) + TINT_DECK.length) % TINT_DECK.length];
+}
+
+// ---------------------------------------------------------------------------
+// Phase 49: HEIGHT RHYTHM — per-building multipliers on the Phase 19 base
+// heights so each cluster's skyline has one tall landmark, one squat member,
+// and a varied middle instead of a uniform block row. Hand-assigned by height
+// rank (the boost never lands on a cluster's current tallest, which already
+// defines its ceiling) and clamped against the camera sightlines:
+//   - default camera [0, 11.5, 13] → far-edge tiles (z≈-4.5) clears y≈3.0 at
+//     x≈±3 side clusters, y≈2.7 over the +Z (near) cluster to the plaza, but
+//     only y≈1.0 over the -Z (far) cluster — that cluster is AT the clearance
+//     limit, so its boost is capped to keep post-multiplier max ≤ the
+//     existing 1.2u ceiling (the 1.6-tall clocktower landmark was already
+//     grandfathered there by Phase 19).
+// ---------------------------------------------------------------------------
+const RHYTHM: Record<number, number> = {
+  // +X cluster — tower bi2 keeps the crown (×0.95), mid-rise bi3 becomes the
+  // boosted landmark (1.15 → ~1.78 < tower's 1.9 < clearance 3.0).
+  2: 0.95, 3: 1.55, 4: 0.70, 5: 0.80,
+  // -X cluster — bi6 1.25 → ~1.75 (clearance ≈3.7), bi7 squat, bi8 cottage.
+  6: 1.40, 7: 0.65, 8: 0.90,
+  // +Z cluster — bi9 1.3 → ~1.76 (clearance ≈2.7), bi10 squat, townhouses
+  // split tall/short so the front row isn't twins.
+  9: 1.35, 10: 0.70, 11: 0.95, 12: 0.75, 13: 1.25,
+  // -Z cluster (far side, AT the clearance limit): boost capped — bi16
+  // 0.85 → ~1.16 stays under the existing 1.2 ceiling; the clocktower
+  // remains this cluster's tall landmark.
+  14: 0.85, 15: 0.68, 16: 1.36,
+};
+
+/** Phase 49: rhythm-adjusted height. Applied at the CALL SITE so everything
+ *  derived from height (facade-variant pick, parapet-vs-peak split, rooftop
+ *  props, gable position) sees the final value. The ±3% mulberry32 jitter
+ *  keeps rows from reading machine-stamped while the curated table keeps the
+ *  guarantees; both are pure functions of bi, so every client agrees. */
+function rh(bi: number, h: number): number {
+  const m = RHYTHM[bi] ?? 1;
+  return h * m * (0.97 + mulberry32(Math.imul(bi + 1, 0x9e3779b1))() * 0.06);
 }
 
 // Phase 31: thin cornice ring extruded around each setback. Shared geometry
@@ -254,7 +335,7 @@ interface BoxBuildingProps {
   /** Phase 47: building index — seeds the deterministic tint pick. Tiers of
    *  one logical building share a bi so the whole tower is one color. */
   bi: number;
-  /** Phase 47: facade variant — 0 tall 4×14 grid, 1 mid 3×7, 2 low 2×4. */
+  /** Phase 49: facade variant — 0 tall 3×9 grid, 1 mid 2×5, 2 low 2×3. */
   variant?: 0 | 1 | 2;
   /** Phase 47: pin a specific palette entry (landmarks stay curated). */
   tintIdx?: number;
@@ -301,24 +382,26 @@ function BoxBuilding({ position, size, bi, variant = 1, tintIdx, rotationY = 0, 
 function CenterpieceSkyscraper({ position, handle }: { position: [number, number, number]; handle: TwinkleHandle }) {
   const [px, , pz] = position;
 
-  // Phase 47: the landmark pins to sandstone (muted yellow-group tint) —
-  // a sage or mauve Empire State silhouette read as a toy in testing.
+  // Phase 47: the landmark pins to the yellow-group tint — a sage or mauve
+  // Empire State silhouette read as a toy in testing. Phase 49: that tint is
+  // now warm ochre (bold palette), so the tower doubles as the yellow
+  // group's ambassador; its silhouette + spire keep it reading "landmark".
   return (
     <group position={[px, 0, pz]}>
       {/* Tier 1 (base, 1.0 wide, h=1.4 → top at y=1.4) */}
-      <BoxBuilding position={[0, 0, 0]} size={[1.0, 1.4, 1.0]} bi={0} variant={0} tintIdx={TINT_SANDSTONE} handle={handle} />
+      <BoxBuilding position={[0, 0, 0]} size={[1.0, 1.4, 1.0]} bi={0} variant={0} tintIdx={TINT_OCHRE} handle={handle} />
       {/* Cornice between tier 1 and tier 2 — wider than tier 2's footprint. */}
       <CorniceRing y={1.40} width={1.04} depth={1.04} thickness={0.07} overhang={0.06} />
       <CorniceRing y={1.46} width={0.84} depth={0.84} thickness={0.025} overhang={0.04} gold />
 
       {/* Tier 2 (h=1.05 → top at y=2.45) */}
-      <BoxBuilding position={[0, 1.4, 0]} size={[0.78, 1.05, 0.78]} bi={0} variant={0} tintIdx={TINT_SANDSTONE} handle={handle} />
+      <BoxBuilding position={[0, 1.4, 0]} size={[0.78, 1.05, 0.78]} bi={0} variant={0} tintIdx={TINT_OCHRE} handle={handle} />
       {/* Cornice between tier 2 and tier 3. */}
       <CorniceRing y={2.45} width={0.82} depth={0.82} thickness={0.06} overhang={0.05} />
       <CorniceRing y={2.50} width={0.62} depth={0.62} thickness={0.022} overhang={0.035} gold />
 
       {/* Tier 3 (h=0.7 → top at y=3.15) */}
-      <BoxBuilding position={[0, 2.45, 0]} size={[0.55, 0.7, 0.55]} bi={0} variant={1} tintIdx={TINT_SANDSTONE} handle={handle} />
+      <BoxBuilding position={[0, 2.45, 0]} size={[0.55, 0.7, 0.55]} bi={0} variant={1} tintIdx={TINT_OCHRE} handle={handle} />
       {/* Cornice between tier 3 and tier 4. */}
       <CorniceRing y={3.15} width={0.58} depth={0.58} thickness={0.05} overhang={0.04} />
       <CorniceRing y={3.19} width={0.36} depth={0.36} thickness={0.02} overhang={0.03} gold />
@@ -326,7 +409,7 @@ function CenterpieceSkyscraper({ position, handle }: { position: [number, number
       {/* Tier 4 (h=0.32 → top at y=3.47, but the spire base sits at 3.85 = 3.15+0.7?
           Original spire was placed at y=3.85; tier4 was 0.32 tall starting at 3.15.
           We keep the spire base position unchanged. */}
-      <BoxBuilding position={[0, 3.15, 0]} size={[0.30, 0.32, 0.30]} bi={0} variant={1} tintIdx={TINT_SANDSTONE} handle={handle} />
+      <BoxBuilding position={[0, 3.15, 0]} size={[0.30, 0.32, 0.30]} bi={0} variant={1} tintIdx={TINT_OCHRE} handle={handle} />
       {/* Tiny ledge under the spire base. */}
       <CorniceRing y={3.47} width={0.32} depth={0.32} thickness={0.04} overhang={0.03} />
 
@@ -450,12 +533,71 @@ function RooftopProps({ bi, h, w, d }: { bi: number; h: number; w: number; d: nu
   );
 }
 
-// Mid-rise — single box with a flat roof.
+// ---------------------------------------------------------------------------
+// Phase 49: roofline silhouette — parapet rims on flat roofs, pyramid roofs
+// on the squat tier. The Phase 31 limestone CorniceRing on mid-rise roofs was
+// a full covering box, so every roof top read as the same flat tan slab; the
+// parapet is a hollow 4-strip ring instead, leaving the dark roof visible.
+// ---------------------------------------------------------------------------
+
+// Parapet coping materials — a step darker than the wall tint so the rim
+// reads as built masonry. Cached per tint (≤8 ever exist), like the facades.
+const _parapetMats = new Map<number, THREE.MeshStandardMaterial>();
+function getParapetMat(tintIdx: number): THREE.MeshStandardMaterial {
+  let m = _parapetMats.get(tintIdx);
+  if (!m) {
+    m = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(CITY_TINTS[tintIdx]).multiplyScalar(0.72),
+      roughness: 0.9,
+      metalness: 0.0,
+    });
+    _parapetMats.set(tintIdx, m);
+  }
+  return m;
+}
+
+// ONE shared slate material for all pyramid roofs (Townhouse gable family).
+const _peakMat = new THREE.MeshStandardMaterial({
+  color: "#3f3028",
+  roughness: 0.86,
+  metalness: 0.05,
+});
+
+const PARA_T = 0.035; // strip plan thickness
+const PARA_H = 0.055; // strip height — centered on the roof line → 0.028 proud
+
+/** Phase 49: four thin coping strips ringing the roof edge, ~0.028 proud of
+ *  the roof plane. The x-running strips span the corners; the z-running pair
+ *  butts against them. Pure decoration: castShadow false, shared material. */
+function ParapetRim({ w, d, h, tintIdx }: { w: number; d: number; h: number; tintIdx: number }) {
+  const mat = getParapetMat(tintIdx);
+  const lx = w + PARA_T * 2;
+  return (
+    <group position={[0, h, 0]}>
+      <mesh material={mat} position={[0, 0, d / 2 + PARA_T / 2]} castShadow={false}>
+        <boxGeometry args={[lx, PARA_H, PARA_T]} />
+      </mesh>
+      <mesh material={mat} position={[0, 0, -(d / 2 + PARA_T / 2)]} castShadow={false}>
+        <boxGeometry args={[lx, PARA_H, PARA_T]} />
+      </mesh>
+      <mesh material={mat} position={[w / 2 + PARA_T / 2, 0, 0]} castShadow={false}>
+        <boxGeometry args={[PARA_T, PARA_H, d]} />
+      </mesh>
+      <mesh material={mat} position={[-(w / 2 + PARA_T / 2), 0, 0]} castShadow={false}>
+        <boxGeometry args={[PARA_T, PARA_H, d]} />
+      </mesh>
+    </group>
+  );
+}
+
+// Mid-rise — single box, flat roof + parapet, or pyramid roof on the squat tier.
 //
-// Phase 31: wraps a slim parapet ring around the roof of taller mid-rises so
-// the flat top doesn't read as a chopped-off cube. We add the parapet only
-// when h ≥ 1.0 so squat tile-corner mid-rises don't get visually busy.
 // Phase 47: flat roofs get deterministic rooftop props (water tower / AC).
+// Phase 49: the limestone roof-covering cornice is gone — flat roofs wear a
+// tint-matched ParapetRim; post-rhythm h < 0.7 (the shortest ~30% of the
+// city) gets a Board.tsx-HouseArchitecture-style square pyramid instead.
+// Pitched roofs drop their rooftop props (nothing perches on a peak); the
+// roofs that remain flat keep the same bi-seeded water-tower/AC picks.
 function MidRise({
   position,
   size,
@@ -467,15 +609,31 @@ function MidRise({
 }: BoxBuildingProps) {
   const [px, py, pz] = position;
   const [w, h, d] = size;
-  // Phase 47: short mid-rises read better with the low 2×4 grid.
-  const v = variant ?? (h >= 1.0 ? 1 : 2);
+  // Phase 47: short mid-rises read better with the low window grid.
+  // Phase 49: the rhythm-boosted ~1.75u landmarks graduate to the tall grid
+  // so their storey scale matches their new height. (bi 3/6/9 — the only
+  // mid-rises that reach 1.5 — are all flicker buildings with private
+  // material clones, so this adds no shared-material cache entries.)
+  const v = variant ?? (h >= 1.5 ? 0 : h >= 1.0 ? 1 : 2);
+  const tintIdx = pickTintIdx(bi);
+  const peaked = h < 0.7;
+  // 4-segment cone rotated 45° = square pyramid; corners land on the box
+  // diagonals, so radius 0.78·min(w,d) ≈ half-diagonal + a small eave.
+  const peakR = Math.min(w, d) * 0.78;
+  const peakH = Math.min(w, d) * 0.42;
   return (
     <group position={[px, py, pz]} rotation={[0, rotationY, 0]}>
-      <BoxBuilding position={[0, 0, 0]} size={[w, h, d]} bi={bi} variant={v} flicker={flicker} handle={handle} />
-      {h >= 1.0 && (
-        <CorniceRing y={h - 0.01} width={w} depth={d} thickness={0.06} overhang={0.045} />
+      <BoxBuilding position={[0, 0, 0]} size={[w, h, d]} bi={bi} variant={v} tintIdx={tintIdx} flicker={flicker} handle={handle} />
+      {peaked ? (
+        <mesh position={[0, h + peakH / 2, 0]} rotation={[0, Math.PI / 4, 0]} castShadow={false} material={_peakMat}>
+          <coneGeometry args={[peakR, peakH, 4]} />
+        </mesh>
+      ) : (
+        <>
+          <ParapetRim w={w} d={d} h={h} tintIdx={tintIdx} />
+          <RooftopProps bi={bi} h={h} w={w} d={d} />
+        </>
       )}
-      <RooftopProps bi={bi} h={h} w={w} d={d} />
     </group>
   );
 }
@@ -819,12 +977,17 @@ export const CityCenter = memo(function CityCenter() {
       {/* SIDE-MIDPOINT CLUSTERS — pushed close to inner tile edges (z≈±3.0,
           x≈±3.0) so the central dice area stays clear. */}
 
+      {/* Phase 49: cluster heights run through rh(bi, base) — the second
+          argument is the original Phase 19 base height; RHYTHM does the rest.
+          Resulting skylines (≈): +X 1.9/1.8/0.66/0.44 · -X 1.75/0.62/0.50 ·
+          +Z 1.76/0.60/0.95/0.38/0.63 · -Z 1.02/0.65/1.16 + clocktower. */}
+
       {/* +X side cluster */}
-      <ArtDecoTower bi={2} position={[3.05, 0, 0.0]} handle={handleRef.current} rotationY={Math.PI / 2} height={2.0} />
+      <ArtDecoTower bi={2} position={[3.05, 0, 0.0]} handle={handleRef.current} rotationY={Math.PI / 2} height={rh(2, 2.0)} />
       <MidRise
         bi={3}
         position={[3.0, 0, -0.85]}
-        size={[0.65, 1.15, 0.55]}
+        size={[0.65, rh(3, 1.15), 0.55]}
         rotationY={Math.PI / 2}
         handle={handleRef.current}
         flicker
@@ -832,17 +995,17 @@ export const CityCenter = memo(function CityCenter() {
       <MidRise
         bi={4}
         position={[3.05, 0, 0.85]}
-        size={[0.55, 0.95, 0.55]}
+        size={[0.55, rh(4, 0.95), 0.55]}
         rotationY={Math.PI / 2}
         handle={handleRef.current}
       />
-      <Townhouse bi={5} position={[3.10, 0, 1.55]} size={[0.45, 0.55, 0.45]} rotationY={Math.PI / 2} handle={handleRef.current} />
+      <Townhouse bi={5} position={[3.10, 0, 1.55]} size={[0.45, rh(5, 0.55), 0.45]} rotationY={Math.PI / 2} handle={handleRef.current} />
 
       {/* -X side cluster */}
       <MidRise
         bi={6}
         position={[-3.05, 0, 0.85]}
-        size={[0.65, 1.25, 0.55]}
+        size={[0.65, rh(6, 1.25), 0.55]}
         rotationY={-Math.PI / 2}
         handle={handleRef.current}
         flicker
@@ -850,47 +1013,47 @@ export const CityCenter = memo(function CityCenter() {
       <MidRise
         bi={7}
         position={[-3.0, 0, -0.85]}
-        size={[0.55, 0.95, 0.55]}
+        size={[0.55, rh(7, 0.95), 0.55]}
         rotationY={-Math.PI / 2}
         handle={handleRef.current}
       />
-      <Townhouse bi={8} position={[-3.10, 0, -1.55]} size={[0.45, 0.55, 0.45]} rotationY={-Math.PI / 2} handle={handleRef.current} />
+      <Townhouse bi={8} position={[-3.10, 0, -1.55]} size={[0.45, rh(8, 0.55), 0.45]} rotationY={-Math.PI / 2} handle={handleRef.current} />
 
       {/* +Z side cluster */}
       <MidRise
         bi={9}
         position={[0.0, 0, 3.05]}
-        size={[0.7, 1.30, 0.55]}
+        size={[0.7, rh(9, 1.30), 0.55]}
         handle={handleRef.current}
         flicker
       />
       <MidRise
         bi={10}
         position={[0.85, 0, 3.05]}
-        size={[0.55, 0.85, 0.55]}
+        size={[0.55, rh(10, 0.85), 0.55]}
         handle={handleRef.current}
       />
       <MidRise
         bi={11}
         position={[-0.85, 0, 3.05]}
-        size={[0.55, 1.0, 0.55]}
+        size={[0.55, rh(11, 1.0), 0.55]}
         handle={handleRef.current}
       />
-      <Townhouse bi={12} position={[1.55, 0, 3.10]} size={[0.45, 0.50, 0.45]} handle={handleRef.current} />
-      <Townhouse bi={13} position={[-1.55, 0, 3.10]} size={[0.45, 0.50, 0.45]} handle={handleRef.current} />
+      <Townhouse bi={12} position={[1.55, 0, 3.10]} size={[0.45, rh(12, 0.50), 0.45]} handle={handleRef.current} />
+      <Townhouse bi={13} position={[-1.55, 0, 3.10]} size={[0.45, rh(13, 0.50), 0.45]} handle={handleRef.current} />
 
       {/* -Z side cluster */}
       <MidRise
         bi={14}
         position={[0.0, 0, -3.05]}
-        size={[0.7, 1.20, 0.55]}
+        size={[0.7, rh(14, 1.20), 0.55]}
         rotationY={Math.PI}
         handle={handleRef.current}
       />
       <MidRise
         bi={15}
         position={[0.85, 0, -3.05]}
-        size={[0.55, 0.95, 0.55]}
+        size={[0.55, rh(15, 0.95), 0.55]}
         rotationY={Math.PI}
         handle={handleRef.current}
         flicker
@@ -898,7 +1061,7 @@ export const CityCenter = memo(function CityCenter() {
       <MidRise
         bi={16}
         position={[-0.85, 0, -3.05]}
-        size={[0.55, 0.85, 0.55]}
+        size={[0.55, rh(16, 0.85), 0.55]}
         rotationY={Math.PI}
         handle={handleRef.current}
       />

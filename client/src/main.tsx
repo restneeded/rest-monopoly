@@ -35,6 +35,9 @@ import "./phase47.css";
 // Phase 48: measured mobile fixes — dock vs toolbar overlap, chat/action-bar
 // clearance, unconditional compact dock cards on phones.
 import "./phase48.css";
+// Phase 49: mobile dock readability — vertical toolbar column, flexing
+// cards with name ellipsis.
+import "./phase49.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

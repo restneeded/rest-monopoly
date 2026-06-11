@@ -52,10 +52,23 @@ export const DEFAULT_CAMERA_POS: [number, number, number] = [0, 11.5, 13];
 export const DEFAULT_CAMERA_POS_PORTRAIT: [number, number, number] = [0, 19.5, 22];
 export const DEFAULT_LOOK_AT: [number, number, number] = [0, 0.5, 0];
 export const DEFAULT_FOV = 45;
+// Phase 49: live mobile audit — the angled perspective still clipped the
+// near (bottom-right) corner in portrait: the Phase 46 fit math measured
+// the mid-plane, but the GO corner is ~6 units nearer the camera and
+// projects wider. A vertical-FOV boost (45 → 56) restores the margin
+// without pulling the camera so far back the board turns into a postage
+// stamp. Applied as a delta to EVERY shot so cinematics keep their
+// relative framing in portrait.
+const PORTRAIT_FOV_BOOST = 11;
 
 /** Aspect-aware default — portrait (aspect < 0.9) gets the high wide shot. */
 function defaultCamPos(aspect: number): [number, number, number] {
   return aspect < 0.9 ? DEFAULT_CAMERA_POS_PORTRAIT : DEFAULT_CAMERA_POS;
+}
+
+/** Phase 49: per-shot FOV widening for narrow viewports. */
+export function fovFor(baseFov: number, aspect: number): number {
+  return aspect < 0.9 ? baseFov + PORTRAIT_FOV_BOOST : baseFov;
 }
 
 const SUPPRESS_AFTER_DRAG_MS = 5000;
@@ -204,7 +217,7 @@ export function CameraDirector({ gameState, controlsRef, onLockedChange }: Camer
     const cam = camera as PerspectiveCamera;
     cam.position.set(0, 25, 0.001);
     cam.lookAt(0, 0.5, 0);
-    cam.fov = DEFAULT_FOV;
+    cam.fov = fovFor(DEFAULT_FOV, cam.aspect); // Phase 49: portrait-aware
     cam.updateProjectionMatrix();
     const now = performance.now();
     shotRef.current = { kind: "intro", startedAt: now };
@@ -436,6 +449,9 @@ export function CameraDirector({ gameState, controlsRef, onLockedChange }: Camer
       case "idle":  fovTarget = 45; posAlpha = 0.015; break;
       default:      fovTarget = DEFAULT_FOV; posAlpha = 0.07;
     }
+    // Phase 49: widen every shot on narrow viewports (aspect updates live on
+    // orientation change — the lerp below glides to the new target).
+    fovTarget = fovFor(fovTarget, cam.aspect);
 
     // Lerp position
     cam.position.x = lerp(cam.position.x, tmpPos.x, posAlpha);

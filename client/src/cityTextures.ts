@@ -1,10 +1,18 @@
-// Phase 47: canvas-generated city textures + the muted city palette.
+// Phase 47: canvas-generated city textures + the city palette.
 //
 // Split out of CityCenter.tsx so the texture painters live apart from scene
 // layout. Everything here is module-level and LAZY: canvases are painted
 // once on first use and cached forever — zero per-frame cost, zero work at
 // import time (important: this module is imported by the landing bundle's
 // dependency graph, so nothing here may touch document until called).
+//
+// Phase 49: BOLD palette + distance-readable windows. The Phase 47 muted
+// masonry tints failed a live mobile audit — at the game camera's ~17-unit
+// distance the desaturated palette collapsed into uniform brown/tan and
+// property groups were unidentifiable. CITY_TINTS is now rich "painted
+// rowhouse" color (≈55–70% of each tile color's saturation at masonry
+// lightness), and the facade grids use FEWER, BIGGER windows with darker
+// glass + light mullions so the grid survives minification.
 //
 // DETERMINISM: all "random" facade detail (lit windows, per-floor warmth
 // variance, vacant floors) is drawn from a seeded mulberry32 stream, so
@@ -39,7 +47,7 @@ export function mulberry32(seed: number): () => number {
 }
 
 // ---------------------------------------------------------------------------
-// Muted city palette — derived from the 8 Monopoly group colors.
+// Bold city palette — derived from the 8 Monopoly group colors.
 // ---------------------------------------------------------------------------
 
 /** Extract the HSL hue (0–360) of a #rrggbb color. */
@@ -74,30 +82,35 @@ function hslToHex(h: number, s: number, l: number): string {
   return `#${to(r)}${to(g)}${to(b)}`;
 }
 
-// Phase 47: curated saturation/lightness targets per group. Each tint keeps
-// its group's HUE (pulled live from COLOR_GROUP_HEX) but is desaturated to
-// masonry midtones — brick red, brownstone, slate, sage — so the city stays
-// sophisticated against the green felt and gold trim instead of reading as
-// saturated toy blocks.
-const GROUP_MUTE: Array<[ColorGroup, number, number]> = [
-  ["brown",      0.30, 0.42], // → brownstone
-  ["light-blue", 0.25, 0.58], // → slate sky
-  ["pink",       0.22, 0.52], // → dusty mauve
-  ["orange",     0.35, 0.50], // → terracotta
-  ["red",        0.30, 0.44], // → brick red
-  ["yellow",     0.24, 0.56], // → sandstone
-  ["green",      0.18, 0.48], // → sage green
-  ["blue",       0.26, 0.46], // → harbor slate
+// Phase 49: curated saturation/lightness targets per group. Each tint keeps
+// its group's HUE (pulled live from COLOR_GROUP_HEX) at roughly 55–70% of
+// the tile color's saturation and masonry lightness — painted-rowhouse /
+// Copenhagen-harbor color: saturated enough to call its property group from
+// the game camera (~17 units), architectural enough not to read as neon
+// toys. (The Phase 47 muted palette — s ≈ 0.2–0.35 — all blurred into tan
+// at that distance.) The two near-hue pairs split on lightness: steel blue
+// (l .55) vs harbor blue (l .38), chestnut (l .30) vs burnt orange (l .46).
+const GROUP_BOLD: Array<[ColorGroup, number, number]> = [
+  ["brown",      0.48, 0.30], // → rich chestnut    (~#714628)
+  ["light-blue", 0.52, 0.55], // → bold steel blue  (~#50a1c8)
+  ["pink",       0.48, 0.50], // → painted rose     (~#bd428a)
+  ["orange",     0.65, 0.46], // → burnt orange     (~#c27d29)
+  ["red",        0.56, 0.42], // → deep brick red   (~#a72f35)
+  ["yellow",     0.62, 0.48], // → warm ochre       (~#c6bf2e)
+  ["green",      0.52, 0.36], // → strong viridian  (~#2c8c52)
+  ["blue",       0.65, 0.38], // → harbor blue      (~#2270a0)
 ];
 
-/** Phase 47: the 8 muted building tints, in Monopoly group order. */
-export const CITY_TINTS: string[] = GROUP_MUTE.map(([g, s, l]) =>
+/** Phase 49: the 8 bold building tints, in Monopoly group order. */
+export const CITY_TINTS: string[] = GROUP_BOLD.map(([g, s, l]) =>
   hslToHex(hueOf(COLOR_GROUP_HEX[g]), s, l),
 );
 
-/** Index of the sandstone (muted yellow-group) tint — landmark buildings pin
- *  to this so the centerpiece skyscraper always reads stately cream-stone. */
-export const TINT_SANDSTONE = 5;
+/** Index of the warm-ochre (yellow-group) tint — landmark buildings pin to
+ *  this so the centerpiece skyscraper reads as one curated gold-stone tower
+ *  (and doubles as the yellow group's ambassador). Phase 49: renamed from
+ *  TINT_SANDSTONE when the palette went bold. */
+export const TINT_OCHRE = 5;
 
 // ---------------------------------------------------------------------------
 // Facade textures — three neutral window-grid variants shared by all
@@ -200,6 +213,11 @@ function paintFacade(spec: FacadeSpec, rng: () => number): CityFacadeTextures {
   }
 
   // Window grid.
+  // Phase 49: cells got BIGGER (0.66/0.68 coverage, was 0.55/0.62) and the
+  // grids coarser (specs below) — at the game camera's ~17-unit distance a
+  // few large dark panes survive minification where many small ones smeared
+  // into flat wall. Glass darkened a step for the same reason: the
+  // wall-vs-glass contrast is what carries "this is a building" by day.
   const padX = 16;
   const padTop = 30;
   const padBottom = 50;
@@ -207,10 +225,10 @@ function paintFacade(spec: FacadeSpec, rng: () => number): CityFacadeTextures {
   const gridH = TEX_H - padTop - padBottom;
   const cellW = gridW / spec.cols;
   const cellH = gridH / spec.rows;
-  const winW = cellW * 0.55;
-  const winH = cellH * 0.62;
+  const winW = cellW * 0.66;
+  const winH = cellH * 0.68;
   const windowLit = "#ffd966";
-  const windowDark = "#1c2126"; // cold dark glass — day-time look
+  const windowDark = "#10151c"; // cold dark glass — day-time look
 
   for (let r = 0; r < spec.rows; r++) {
     // Per-floor "interior temperature" — some floors skew warm
@@ -226,22 +244,23 @@ function paintFacade(spec: FacadeSpec, rng: () => number): CityFacadeTextures {
       const lit = !wholeFloorDark && rng() < spec.litChance;
       const winAmp = floorBrightness * (0.85 + rng() * 0.30); // 0.66..1.43
       const winTinted = tintWarm(windowLit, floorWarm + (rng() - 0.5) * 16);
+      // Phase 49: light stone surround first — a wall-toned lintel/sill frame
+      // so each window reads as punched masonry, not a decal.
+      a.fillStyle = shade(WALL, +0.07);
+      a.fillRect(x - 3, y - 3, winW + 6, winH + 6);
       // Albedo: dark glass when off, dimmed warm pane when on — by day the
       // grid reads as glass either way; at night the emissive mask takes over.
-      a.fillStyle = lit ? shade(winTinted, -0.55) : windowDark;
+      a.fillStyle = lit ? shade(winTinted, -0.45) : windowDark;
       a.fillRect(x, y, winW, winH);
-      // Subtle frame.
-      a.strokeStyle = "rgba(0,0,0,0.40)";
-      a.lineWidth = 1;
-      a.strokeRect(x + 0.5, y + 0.5, winW - 1, winH - 1);
-      // Glass mullions — three thin vertical bars + sash bar.
-      a.fillStyle = "rgba(0,0,0,0.32)";
-      a.fillRect(x + winW * 0.34, y, 0.8, winH); // left mullion
-      a.fillRect(x + winW * 0.66, y, 0.8, winH); // right mullion
-      a.fillRect(x, y + winH * 0.42, winW, 0.8); // sash bar
-      // Inner highlight — top-left glass shimmer (very subtle).
-      a.fillStyle = "rgba(255,255,255,0.07)";
-      a.fillRect(x + 1, y + 1, winW * 0.30, winH * 0.30);
+      // Phase 49: mullions flipped from dark-on-dark (invisible at distance)
+      // to LIGHT bars over the dark glass — one chunky cross (3px, was three
+      // 0.8px dark hairlines) reads as a classic 4-pane sash from 17 units.
+      a.fillStyle = "rgba(235,231,222,0.88)";
+      a.fillRect(x + winW * 0.5 - 1.5, y, 3, winH);          // center mullion
+      a.fillRect(x, y + winH * 0.45 - 1.5, winW, 3);          // sash bar
+      // Inner highlight — top-left glass shimmer (subtle sky reflection).
+      a.fillStyle = "rgba(255,255,255,0.10)";
+      a.fillRect(x + 2, y + 2, winW * 0.30, winH * 0.30);
       // Emissive: only lit windows; glow scales with the per-floor amp.
       if (lit) {
         e.fillStyle = scaleEmissive(winTinted, winAmp);
@@ -285,16 +304,19 @@ function paintFacade(spec: FacadeSpec, rng: () => number): CityFacadeTextures {
 
 let _facades: CityFacadeTextures[] | null = null;
 
-/** Phase 47: the three shared facade variants —
- *  [0] tall 4×14 grid, [1] mid 3×7 grid, [2] low 2×4 grid. */
+/** Phase 49: the three shared facade variants —
+ *  [0] tall 3×9 grid, [1] mid 2×5 grid, [2] low 2×3 grid.
+ *  (Coarsened from Phase 47's 4×14 / 3×7 / 2×4: fewer, bigger windows are
+ *  what still read as windows at gameplay distance. litChance nudged up so
+ *  the sparser grids keep a comparable lit-pixel budget at night.) */
 export function getCityFacades(): CityFacadeTextures[] {
   if (_facades) return _facades;
   // One seeded stream across all three paints → identical on every client.
   const rng = mulberry32(0x47c17f);
   _facades = [
-    paintFacade({ cols: 4, rows: 14, litChance: 0.62, weathered: true, cornicesEvery: 4 }, rng),
-    paintFacade({ cols: 3, rows: 7, litChance: 0.58, weathered: true, cornicesEvery: 3 }, rng),
-    paintFacade({ cols: 2, rows: 4, litChance: 0.52, weathered: false, cornicesEvery: 0 }, rng),
+    paintFacade({ cols: 3, rows: 9, litChance: 0.65, weathered: true, cornicesEvery: 3 }, rng),
+    paintFacade({ cols: 2, rows: 5, litChance: 0.60, weathered: true, cornicesEvery: 0 }, rng),
+    paintFacade({ cols: 2, rows: 3, litChance: 0.55, weathered: false, cornicesEvery: 0 }, rng),
   ];
   return _facades;
 }
