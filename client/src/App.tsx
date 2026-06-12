@@ -35,6 +35,11 @@ import {
   AfkSelfBanner,
 } from "./HUD";
 import { isWinSimEnabled, getSimRoom } from "./winSim";
+// Phase 50b: IS_MOBILE is a tiny module-load const (perf.ts, no three). The
+// MobileShell component itself is LAZY (below) — it pulls the three-based
+// day/night + cinematic toggles, which must stay out of the landing entry
+// chunk (Phase 46.1 bundle-split; see monopoly-vps-topology memory).
+import { IS_MOBILE } from "./perf";
 import { useChat, useAchievements, type PlayerStats } from "./Phase15Panels";
 // Phase 34: payment-received toasts (rent, GO, card payouts, trade in).
 import { usePaymentToasts, PaymentReceivedToasts } from "./PaymentToasts";
@@ -66,6 +71,9 @@ const HudTintBridge = lazy(() => import("./HudTintBridge").then((m) => ({ defaul
 const HudControlsCluster = lazy(() => import("./HudControls").then((m) => ({ default: m.HudControlsCluster })));
 const GameCodeCorner = lazy(() => import("./HudControls").then((m) => ({ default: m.GameCodeCorner })));
 const FreeParkingPotPill = lazy(() => import("./HudControls").then((m) => ({ default: m.FreeParkingPotPill })));
+// Phase 50b: lazy for the same reason — MobileShell pulls DayNightCycle +
+// CameraDirector (three/r3f) via its menu toggles. Only mounts in-game.
+const MobileShell = lazy(() => import("./MobileShell").then((m) => ({ default: m.MobileShell })));
 
 type View = "landing" | "lobby" | "in-game";
 
@@ -814,26 +822,36 @@ export default function App() {
         <>
           <Suspense fallback={null}><MoneyFlow gameState={room.gameState} /></Suspense>
 
+          {/* HudTintBridge (day/night CSS var) runs on both; the draggable
+              desktop chrome below it is gated off on mobile — MobileShell
+              renders the pot, room code, and toggles in its own layout. */}
           <Suspense fallback={null}>
             <HudTintBridge />
-            <HudControlsCluster />
-            <GameCodeCorner code={room.code} onLeave={onLeave} />
-            <FreeParkingPotPill pot={room.freeParkingPot ?? 0} />
+            {!IS_MOBILE && (
+              <>
+                <HudControlsCluster />
+                <GameCodeCorner code={room.code} onLeave={onLeave} />
+                <FreeParkingPotPill pot={room.freeParkingPot ?? 0} />
+              </>
+            )}
           </Suspense>
 
-          <PlayerStrip
-            players={room.gameState.players}
-            lobbyPlayers={room.players}
-            currentTurnIdx={room.gameState.currentTurnIdx}
-            selfId={selfId}
-            ownership={room.gameState.propertyOwnership}
-            building={room.gameState.building ?? {}}
-            moneyPulses={moneyPulses}
-            afkSecondsLeft={afkSecondsLeft}
-          />
+          {!IS_MOBILE && (
+            <PlayerStrip
+              players={room.gameState.players}
+              lobbyPlayers={room.players}
+              currentTurnIdx={room.gameState.currentTurnIdx}
+              selfId={selfId}
+              ownership={room.gameState.propertyOwnership}
+              building={room.gameState.building ?? {}}
+              moneyPulses={moneyPulses}
+              afkSecondsLeft={afkSecondsLeft}
+            />
+          )}
 
-          {/* Right rail: My Properties (collapsible) */}
-          {me && !me.bankrupt && (
+          {/* Right rail: My Properties (collapsible) — desktop only; on mobile
+              it's the Property sheet inside MobileShell. */}
+          {!IS_MOBILE && me && !me.bankrupt && (
             <MyPropertiesPanel
               selfId={selfId}
               myMoney={me.money}
@@ -860,27 +878,67 @@ export default function App() {
             <AfkSelfBanner secondsLeft={afkSecondsLeft} phase={afkPhase} />
           )}
 
-          {/* Bottom action bar — Roll / Wait + Trade button. */}
-          <DicePanel
-            gameState={room.gameState}
-            selfId={selfId}
-            onRoll={onRoll}
-            rolling={rolling}
-            onUseJailFree={onUseJailFree}
-            onOpenTrade={() => {
-              if (incomingTrade) return;
-              setTradeModalOpen(true);
-            }}
-            tradeEnabled={
-              gs?.phase === "playing" &&
-              !!me &&
-              !me.bankrupt &&
-              (!gs.pendingTrade || gs.pendingTrade.targetId === selfId)
-            }
-            hasIncomingTrade={!!incomingTrade}
-          />
+          {/* Bottom action bar — Roll / Wait + Trade button. Desktop only;
+              MobileShell renders its own (reused) DicePanel. */}
+          {!IS_MOBILE && (
+            <DicePanel
+              gameState={room.gameState}
+              selfId={selfId}
+              onRoll={onRoll}
+              rolling={rolling}
+              onUseJailFree={onUseJailFree}
+              onOpenTrade={() => {
+                if (incomingTrade) return;
+                setTradeModalOpen(true);
+              }}
+              tradeEnabled={
+                gs?.phase === "playing" &&
+                !!me &&
+                !me.bankrupt &&
+                (!gs.pendingTrade || gs.pendingTrade.targetId === selfId)
+              }
+              hasIncomingTrade={!!incomingTrade}
+            />
+          )}
 
-          <EventLog events={inGameLog} />
+          {!IS_MOBILE && <EventLog events={inGameLog} />}
+
+          {/* Phase 50b: the entire mobile HUD — top bar, reused action bar,
+              tab strip, and Players/Property/Chat/Log/Menu sheets. Lazy so
+              its three-pulling toggles stay off the landing entry. */}
+          {IS_MOBILE && (
+            <Suspense fallback={null}>
+            <MobileShell
+              gameState={room.gameState}
+              selfId={selfId}
+              me={me}
+              code={room.code}
+              freeParkingPot={room.freeParkingPot ?? 0}
+              events={inGameLog}
+              chatMessages={chatMessages}
+              onRoll={onRoll}
+              rolling={rolling}
+              onUseJailFree={onUseJailFree}
+              onOpenTrade={() => {
+                if (incomingTrade) return;
+                setTradeModalOpen(true);
+              }}
+              tradeEnabled={
+                gs?.phase === "playing" &&
+                !!me &&
+                !me.bankrupt &&
+                (!gs.pendingTrade || gs.pendingTrade.targetId === selfId)
+              }
+              hasIncomingTrade={!!incomingTrade}
+              onBuildHouse={onBuildHouse}
+              onSellHouse={onSellHouse}
+              onMortgage={onMortgage}
+              onUnmortgage={onUnmortgage}
+              onSendChat={sendChat}
+              onLeave={onLeave}
+            />
+            </Suspense>
+          )}
 
           {isMyDecision && gs?.pendingPurchase && (
             <BuyModal
@@ -992,11 +1050,14 @@ export default function App() {
               they stream in together once the in-game chunk loads.
               Phase 34: StatsPanel removed from HUD. */}
           <Suspense fallback={null}>
-            <ChatPanel
-              messages={chatMessages}
-              onSend={sendChat}
-              selfName={me?.name ?? ""}
-            />
+            {/* Chat is desktop-only here; mobile uses the Chat sheet. */}
+            {!IS_MOBILE && (
+              <ChatPanel
+                messages={chatMessages}
+                onSend={sendChat}
+                selfName={me?.name ?? ""}
+              />
+            )}
             <AchievementToasts
               unlocks={achievementUnlocks}
               onDismiss={dismissAchievement}

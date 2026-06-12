@@ -40,6 +40,8 @@ import "./phase48.css";
 import "./phase49.css";
 // Phase 50: graphics quality control popover.
 import "./phase50.css";
+// Phase 50b: dedicated mobile HUD shell.
+import "./mobileShell.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

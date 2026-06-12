@@ -409,7 +409,9 @@ interface PropertyControlsProps {
   onUnmortgage: (tileIdx: number) => void;
 }
 
-function PropertyControls({ owned, myMoney, selfId, ownership, building, lastDiceSum, onBuildHouse, onSellHouse, onMortgage, onUnmortgage }: PropertyControlsProps) {
+// Phase 50: exported so the dedicated mobile Properties sheet (MobileShell)
+// reuses the exact build/sell/mortgage logic instead of duplicating it.
+export function PropertyControls({ owned, myMoney, selfId, ownership, building, lastDiceSum, onBuildHouse, onSellHouse, onMortgage, onUnmortgage }: PropertyControlsProps) {
   const propsByGroup: Record<string, number[]> = {};
   const nonPropBuyables: number[] = [];
   for (const idx of owned) {

@@ -1,0 +1,229 @@
+/* Phase 50b: dedicated mobile HUD shell.
+ *
+ * .mshell is display:contents — it generates NO box, so it adds zero
+ * positioning/pointer side effects; each fixed child owns its own layer and
+ * the gaps between top bar and bottom bar pass taps straight to the 3D board
+ * (orbit/pinch). Only mounts on touch devices (App.tsx IS_MOBILE fork).
+ */
+
+.mshell { display: contents; }
+
+/* ── Top bar ──────────────────────────────────────────────────────────── */
+.mshell-top {
+  position: fixed;
+  top: calc(8px + env(safe-area-inset-top));
+  left: calc(8px + env(safe-area-inset-left));
+  right: calc(8px + env(safe-area-inset-right));
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none; /* bar background is transparent; buttons re-enable */
+}
+.mshell-top > * { pointer-events: auto; }
+
+.mshell-turn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 48vw;
+  padding: 8px 12px;
+  border-radius: 999px;
+  background: rgba(16, 26, 46, 0.9);
+  border: 1px solid rgba(212, 175, 55, 0.28);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+.mshell-turn-dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
+.mshell-turn-dot.is-you { box-shadow: 0 0 8px currentColor; }
+.mshell-turn-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.mshell-pot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 11px;
+  border-radius: 999px;
+  background: rgba(243, 156, 18, 0.16);
+  border: 1px solid rgba(243, 156, 18, 0.4);
+  color: #f4d465;
+  font-size: 12px;
+  font-weight: 700;
+}
+.mshell-pot-p {
+  width: 16px; height: 16px; border-radius: 50%;
+  background: #f4d465; color: #2a1d05;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 800;
+}
+
+.mshell-top-right { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
+.mshell-cash {
+  padding: 7px 11px;
+  border-radius: 999px;
+  background: rgba(16, 26, 46, 0.9);
+  border: 1px solid rgba(46, 204, 113, 0.3);
+  font-weight: 700;
+}
+.mshell-menu-btn {
+  width: 40px; height: 40px;
+  border-radius: 50%;
+  background: rgba(16, 26, 46, 0.9);
+  border: 1px solid rgba(212, 175, 55, 0.28);
+  color: var(--text-secondary);
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.mshell-menu-btn:active { transform: scale(0.94); }
+
+/* ── Tab strip (just above the shared action bar) ─────────────────────── */
+.mshell-tabs {
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  bottom: calc(104px + env(safe-area-inset-bottom));
+  z-index: 70;
+  display: flex;
+  gap: 6px;
+  pointer-events: none;
+}
+.mshell-tab {
+  position: relative;
+  flex: 1 1 0;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 7px 0 6px;
+  border-radius: 12px;
+  background: rgba(16, 26, 46, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+}
+.mshell-tab.on {
+  color: var(--accent-gold-bright);
+  border-color: rgba(212, 175, 55, 0.5);
+  background: rgba(212, 175, 55, 0.14);
+}
+.mshell-tab:active { transform: scale(0.96); }
+.mshell-tab-badge {
+  position: absolute;
+  top: 3px; right: 18%;
+  min-width: 15px; height: 15px; padding: 0 3px;
+  border-radius: 999px;
+  background: var(--accent-gold);
+  color: #1a1208;
+  font-size: 10px; font-weight: 800;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+
+/* ── Bottom sheets ────────────────────────────────────────────────────── */
+.mshell-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(4, 8, 16, 0.5);
+}
+.mshell-sheet {
+  position: fixed;
+  left: 0; right: 0; bottom: 0;
+  z-index: 1001;
+  max-height: 82dvh;
+  display: flex;
+  flex-direction: column;
+  background: rgba(14, 22, 38, 0.98);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-radius: 18px 18px 0 0;
+  border-top: 1px solid rgba(212, 175, 55, 0.3);
+  box-shadow: 0 -16px 44px rgba(0, 0, 0, 0.5);
+  padding-bottom: env(safe-area-inset-bottom);
+  animation: mshell-sheet-in 240ms cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+@keyframes mshell-sheet-in { from { transform: translateY(100%); } to { transform: translateY(0); } }
+.mshell-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+.mshell-sheet-title {
+  font-family: "Cinzel", serif;
+  font-size: 15px;
+  letter-spacing: 0.06em;
+  color: var(--accent-gold-bright);
+}
+.mshell-sheet-close {
+  width: 36px; height: 36px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.06);
+  border: none;
+  color: var(--text-secondary);
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.mshell-sheet-body {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 14px calc(14px + env(safe-area-inset-bottom));
+}
+
+/* ── Sheet contents ───────────────────────────────────────────────────── */
+.mshell-empty { color: var(--text-muted); font-size: 13px; text-align: center; padding: 24px 8px; }
+
+.mshell-players { display: flex; flex-direction: column; gap: 8px; }
+.mshell-player {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid transparent;
+}
+.mshell-player.active { border-color: rgba(212, 175, 55, 0.45); background: rgba(212, 175, 55, 0.08); }
+.mshell-player.bankrupt { opacity: 0.5; }
+.mshell-player-mid { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.mshell-player-name { font-weight: 700; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mshell-player-name em { color: var(--text-muted); font-style: normal; font-weight: 400; }
+.mshell-player-sub { font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.mshell-log { display: flex; flex-direction: column; gap: 6px; }
+.mshell-log-row { font-size: 12.5px; color: var(--text-secondary); line-height: 1.4; padding: 6px 8px; border-radius: 8px; background: rgba(255, 255, 255, 0.025); }
+
+.mshell-chat { display: flex; flex-direction: column; gap: 10px; }
+.mshell-chat-msgs { display: flex; flex-direction: column; gap: 7px; max-height: 46dvh; overflow-y: auto; }
+.mshell-chat-input { display: flex; gap: 8px; }
+.mshell-chat-input input {
+  flex: 1 1 auto; min-width: 0;
+  font-size: 16px; /* <16 triggers iOS zoom */
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text-primary);
+}
+.mshell-chat-input .btn { flex: 0 0 auto; min-height: 44px; }
+
+.mshell-menu { display: flex; flex-direction: column; gap: 14px; }
+.mshell-menu-code { display: flex; align-items: center; justify-content: space-between; }
+.mshell-menu-label { color: var(--text-muted); font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; }
+.mshell-menu-codeval { font-size: 22px; font-weight: 800; letter-spacing: 0.12em; color: var(--accent-gold-bright); }
+.mshell-menu-toggles { display: flex; gap: 14px; align-items: center; }
+/* Re-home the cluster toggles: they ship as fixed pills — neutralize that
+   inside the menu sheet so they sit inline. */
+.mshell-menu-toggles .sfx-toggle,
+.mshell-menu-toggles .cinematic-toggle,
+.mshell-menu-toggles .daynight-pill {
+  position: static; top: auto; right: auto; bottom: auto; left: auto; margin: 0;
+}
+.mshell-menu .gfx-panel {
+  position: static;
+  width: auto;
+  box-shadow: none;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+.mshell-leave { min-height: 46px; }
