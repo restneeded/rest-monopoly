@@ -38,6 +38,8 @@ import "./phase48.css";
 // Phase 49: mobile dock readability — vertical toolbar column, flexing
 // cards with name ellipsis.
 import "./phase49.css";
+// Phase 50: graphics quality control popover.
+import "./phase50.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

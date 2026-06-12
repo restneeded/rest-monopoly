@@ -39,7 +39,7 @@
 import { Canvas, useThree } from "@react-three/fiber";
 import { Environment, Lightformer, OrbitControls, Sparkles } from "@react-three/drei";
 import { useMemo, useRef, useState } from "react";
-import { IS_MOBILE } from "./perf";
+import { GFX_TIER, gfxDprMax } from "./perf";
 import * as THREE from "three";
 import type { Mesh, PerspectiveCamera } from "three";
 import { useFrame } from "@react-three/fiber";
@@ -272,10 +272,10 @@ export function GameCanvas({
     <Canvas
       style={{ position: "fixed", inset: 0, zIndex: 0 }}
       camera={{ position: [0, 3, 8], fov: 45 }}
-      // Phase 46: phones cap at 1.5 dpr — 44% fewer pixels through the
-      // composer; plain PCF shadows (soft PCF's kernel is a mobile fill hog).
-      dpr={[1, IS_MOBILE ? 1.5 : 2]}
-      shadows={IS_MOBILE ? true : "soft"}
+      // Phase 50: dpr + shadow type follow the resolved quality tier —
+      // low: dpr 1, no shadows; medium: 1.5, plain PCF; high: 2, soft PCF.
+      dpr={[1, gfxDprMax()]}
+      shadows={GFX_TIER === "low" ? false : GFX_TIER === "high" ? "soft" : true}
       gl={{
         // Phase 44: when the composer is on, AA comes from its multisampled
         // buffer — paying canvas MSAA on top would be wasted GPU time.

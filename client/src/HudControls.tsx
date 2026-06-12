@@ -20,6 +20,7 @@ import { SfxToggle } from "./SfxToggle";
 import { CinematicToggle } from "./CameraDirector";
 import { DayNightIndicator } from "./DayNightCycle";
 import { HudCompactToggle } from "./HudPrefs";
+import { QualitySettings } from "./QualitySettings";
 import { IconGrip, IconLayoutReset } from "./Icons";
 
 export function HudControlsCluster() {
@@ -42,6 +43,7 @@ export function HudControlsCluster() {
         <DayNightIndicator />
         <CinematicToggle />
         <SfxToggle />
+        <QualitySettings />
         <HudCompactToggle />
         <LayoutResetButton />
       </div>

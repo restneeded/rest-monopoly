@@ -30,9 +30,11 @@
 //     antialias=false on the Canvas when FX are on, so AA isn't paid twice.
 
 import { EffectComposer, N8AO, Bloom, Vignette } from "@react-three/postprocessing";
-import { IS_MOBILE, IS_WEAK_MOBILE } from "./perf";
+import { IS_MOBILE, GFX_TIER } from "./perf";
 
-/** Decided once at module load — Scene.tsx reads this for its gl config. */
+/** Decided once at module load — Scene.tsx reads this for its gl config.
+ *  Phase 50: the low quality tier (software renderer, weak mobile, or an
+ *  explicit user choice) skips the composer entirely; ?fx still overrides. */
 export const POSTFX_ENABLED: boolean = (() => {
   try {
     if (typeof window === "undefined") return false;
@@ -40,9 +42,7 @@ export const POSTFX_ENABLED: boolean = (() => {
     const fx = p.get("fx");
     if (fx === "0") return false;
     if (fx === "1" || fx === "2") return true;
-    // Phase 46: weak phones skip the composer entirely (canvas MSAA instead).
-    // Core count alone was the wrong signal — see perf.ts IS_MOBILE.
-    if (IS_WEAK_MOBILE) return false;
+    if (GFX_TIER === "low") return false;
     const cores = navigator.hardwareConcurrency ?? 8;
     if (cores <= 3) return false;
   } catch {
@@ -52,10 +52,10 @@ export const POSTFX_ENABLED: boolean = (() => {
 })();
 
 /**
- * Phase 45: AO tier — same decision style as POSTFX_ENABLED. ?fx=2 forces it
- * on, ?fx=1 pins the bloom-only stack, default needs >=6 cores of headroom.
- * Phase 46: never by default on mobile — phones report 4-8 cores but their
- * GPUs can't afford a depth/normal AO pass on top of bloom at 60fps.
+ * Phase 45: AO tier. ?fx=2 forces it on, ?fx=1 pins the bloom-only stack.
+ * Phase 46: never on mobile (phones can't afford a depth/normal AO pass).
+ * Phase 50: AO is the marker of the "high" tier — medium tier is bloom+
+ * vignette only. Still requires >=6 cores and a non-mobile GPU.
  */
 export const HIGH_FX: boolean = (() => {
   try {
@@ -64,7 +64,7 @@ export const HIGH_FX: boolean = (() => {
     const fx = p.get("fx");
     if (fx === "2") return true;
     if (fx === "0" || fx === "1") return false;
-    if (IS_MOBILE) return false;
+    if (IS_MOBILE || GFX_TIER !== "high") return false;
     return (navigator.hardwareConcurrency ?? 8) >= 6;
   } catch {
     return false; // unlike bloom, AO defaults off when in doubt
