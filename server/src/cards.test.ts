@@ -224,7 +224,21 @@ console.log("\n== card-driven move into Chance tile does NOT recursively draw ==
 console.log("\n== deck reshuffle when exhausted ==");
 {
   const gs = initGameState(mkPlayers(2));
-  // Drain the chance deck by drawing all 16 cards (and discarding them all).
+  // Determinism: initGameState shuffles the chance deck with the unseeded
+  // global Math.random, which made the post-reshuffle assertion below ~35%
+  // flaky. Re-seed THIS test's deck order with a seeded mulberry32 closure
+  // (same PRNG as duel-sim.ts) so the drawn card is stable run-to-run.
+  // Production games keep their random shuffle — only this test is pinned.
+  let prng = 0x9e3779b9;
+  const seededRng = () => {
+    prng = (prng + 0x6d2b79f5) >>> 0;
+    let t = prng;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  gs.chanceDeckOrder = shuffleIndices(CHANCE_DECK.length, seededRng);
+  // Drain the chance deck by drawing all 24 cards (and discarding them all).
   for (let i = 0; i < 24; i++) {
     const { cardId } = drawCard(gs, "chance");
     discardCard(gs, "chance", cardId);
@@ -233,7 +247,7 @@ console.log("\n== deck reshuffle when exhausted ==");
   assertEq("discard has 24", gs.chanceDiscardOrder.length, 24);
   // Next drawCard should reshuffle (move discard back into deck).
   const { cardId } = drawCard(gs, "chance");
-  assertTrue("got a valid card after reshuffle", typeof cardId === "number" && cardId >= 0 && cardId < 16);
+  assertTrue("got a valid card after reshuffle", typeof cardId === "number" && cardId >= 0 && cardId < CHANCE_DECK.length);
   assertEq("discard now empty", gs.chanceDiscardOrder.length, 0);
   assertEq("deck has 23 after one re-draw", gs.chanceDeckOrder.length, 23);
 }
