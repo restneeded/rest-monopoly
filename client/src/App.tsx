@@ -74,6 +74,12 @@ const FreeParkingPotPill = lazy(() => import("./HudControls").then((m) => ({ def
 // Phase 50b: lazy for the same reason — MobileShell pulls DayNightCycle +
 // CameraDirector (three/r3f) via its menu toggles. Only mounts in-game.
 const MobileShell = lazy(() => import("./MobileShell").then((m) => ({ default: m.MobileShell })));
+// Phase 55b: the Rent Gulag duel layer. Lazy (it lazy-loads the three-based
+// DuelScene one level deeper, so three stays off the landing entry). Mounted
+// for the whole in-game session and self-activates on a 'duel:start' socket
+// event — it does NOT gate on gs.activeDuel, because the Phase 55 debug
+// trigger starts a duel without setting that field (rent wiring is Phase 57).
+const DuelLayer = lazy(() => import("./DuelLayer").then((m) => ({ default: m.DuelLayer })));
 
 type View = "landing" | "lobby" | "in-game";
 
@@ -820,6 +826,10 @@ export default function App() {
 
       {view === "in-game" && room && room.gameState && (
         <>
+          {/* Phase 55b: Rent Gulag duel overlay — self-activates on duel:start,
+              renders null otherwise. Lazy so three loads only when it fires. */}
+          <Suspense fallback={null}><DuelLayer /></Suspense>
+
           <Suspense fallback={null}><MoneyFlow gameState={room.gameState} /></Suspense>
 
           {/* HudTintBridge (day/night CSS var) runs on both; the draggable

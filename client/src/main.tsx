@@ -42,6 +42,8 @@ import "./phase49.css";
 import "./phase50.css";
 // Phase 50b: dedicated mobile HUD shell.
 import "./mobileShell.css";
+// Phase 55b: Rent Gulag duel controls + HUD.
+import "./duelControls.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

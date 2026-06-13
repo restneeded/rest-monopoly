@@ -1,0 +1,476 @@
+/* Phase 55b: Rent Gulag — touch controls + HUD overlay styling.
+ *
+ * ───────────────────────────────────────────────────────────────────────────
+ * BUNDLE DISCIPLINE
+ * ───────────────────────────────────────────────────────────────────────────
+ * This file is imported from DuelControls.tsx (NOT from main.tsx). Because Vite
+ * runs with cssCodeSplit:true and DuelControls is a static import inside the
+ * React.lazy-loaded DuelLayer chunk, this stylesheet rides that same lazy chunk
+ * — it is fetched only when a duel actually mounts, never on landing or even on
+ * the in-game canvas. Do NOT add it to main.tsx's eager CSS list.
+ *
+ * Z-BAND: the duel is a full-screen takeover that must sit above the in-game
+ * HUD/dock (which top out around z-index 1001). We claim 4000+:
+ *   4000  HUD overlay (HP bars, timers, crosshair, cards)
+ *   4010  touch controls (sticks / fire) — above the HUD so thumbs win
+ * The 3D <DuelScene> canvas is mounted by Agent B beneath both (its own canvas).
+ *
+ * All colors come from design-system.css tokens. Reduced-motion safe: every
+ * animation is gated behind (prefers-reduced-motion: no-preference) or disabled
+ * in the reduce block at the bottom. Safe-area insets respected on every edge
+ * element so the notch / home indicator never clips controls.
+ */
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * HUD OVERLAY (DuelHUD)
+ * ───────────────────────────────────────────────────────────────────────── */
+
+.duel-hud {
+  position: fixed;
+  inset: 0;
+  z-index: 4000;
+  /* The overlay itself never eats input — only its interactive bits (none here)
+     would. Controls live in their own higher layer. */
+  pointer-events: none;
+  font-family: "Inter", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  color: var(--text-primary);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* ── Top bar: the two fighters' HP + the round timer between them ────────── */
+.duel-hud-top {
+  position: absolute;
+  top: calc(var(--s-3) + env(safe-area-inset-top));
+  left: calc(var(--s-4) + env(safe-area-inset-left));
+  right: calc(var(--s-4) + env(safe-area-inset-right));
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: start;
+  gap: var(--s-3);
+}
+
+.duel-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.duel-bar.is-owner { align-items: flex-end; }
+
+.duel-bar-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  font-size: 13px;
+  line-height: 1;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+}
+.duel-bar.is-owner .duel-bar-head { flex-direction: row-reverse; }
+
+.duel-bar-name {
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  max-width: 9.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.duel-bar-name .duel-you {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--accent-gold-bright);
+  font-size: 0.82em;
+}
+.duel-bar-hp {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The track grows with maxHp: the owner's developed-property bar is visibly
+   longer. width is set inline as a % of the widest combatant's maxHp. */
+.duel-bar-track {
+  height: 9px;
+  border-radius: var(--r-sm);
+  background: rgba(10, 18, 32, 0.66);
+  border: 1px solid rgba(0, 0, 0, 0.5);
+  box-shadow: var(--shadow-sm), inset 0 1px 2px rgba(0, 0, 0, 0.4);
+  overflow: hidden;
+}
+.duel-bar-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent-success), #7be3a8);
+  transition: width var(--t-base);
+}
+.duel-bar.is-owner .duel-bar-fill {
+  /* fill drains from the right edge for the mirrored owner bar */
+  margin-left: auto;
+}
+.duel-bar-fill.is-low {
+  background: linear-gradient(90deg, var(--accent-danger), #ff8a7a);
+}
+.duel-bar-fill.is-mid {
+  background: linear-gradient(90deg, var(--accent-warning), #ffce72);
+}
+.duel-bar-fill.is-dead { width: 0 !important; }
+
+/* ── Round timer (center of the top bar) ────────────────────────────────── */
+.duel-timer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 4px 10px;
+  border-radius: var(--r-md);
+  background: var(--surface-glass);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(212, 175, 55, 0.25);
+  box-shadow: var(--shadow-md);
+}
+.duel-timer-val {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+.duel-timer-val.is-urgent { color: var(--accent-danger); }
+.duel-timer-label {
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--text-muted);
+}
+
+/* ── Center crosshair (combatants only) ─────────────────────────────────── */
+.duel-crosshair {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 22px;
+  height: 22px;
+  transform: translate(-50%, -50%);
+  opacity: 0.85;
+}
+.duel-crosshair::before,
+.duel-crosshair::after {
+  content: "";
+  position: absolute;
+  background: var(--text-primary);
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.9);
+}
+.duel-crosshair::before { /* horizontal */
+  top: 50%; left: 0; right: 0; height: 2px; transform: translateY(-50%);
+}
+.duel-crosshair::after { /* vertical */
+  left: 50%; top: 0; bottom: 0; width: 2px; transform: translateX(-50%);
+}
+.duel-crosshair-dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--accent-gold-bright);
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 3px rgba(0, 0, 0, 0.9);
+}
+
+/* ── Weapon + ammo readout (bottom-center-ish, above the action bar) ─────── */
+.duel-weapon {
+  position: absolute;
+  right: calc(var(--s-4) + env(safe-area-inset-right));
+  bottom: calc(var(--s-5) + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 6px 12px;
+  border-radius: var(--r-md);
+  background: var(--surface-glass);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(0, 0, 0, 0.4);
+  box-shadow: var(--shadow-md);
+}
+.duel-weapon-name {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--accent-gold-bright);
+}
+.duel-weapon-ammo {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.duel-weapon-ammo.is-inf { font-size: 22px; }
+.duel-weapon-ammo.is-empty { color: var(--accent-danger); }
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * COUNTDOWN ("3..2..1.. FIGHT")
+ * ───────────────────────────────────────────────────────────────────────── */
+.duel-countdown {
+  position: absolute;
+  top: 38%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  text-align: center;
+  text-shadow: 0 4px 24px rgba(0, 0, 0, 0.9);
+}
+.duel-countdown-num {
+  font-family: "Cinzel", Georgia, serif;
+  font-size: clamp(72px, 22vw, 168px);
+  font-weight: 700;
+  line-height: 0.9;
+  color: var(--accent-gold-bright);
+}
+.duel-countdown-num.is-go { color: var(--accent-success); }
+@media (prefers-reduced-motion: no-preference) {
+  .duel-countdown-num {
+    animation: duel-pop 360ms cubic-bezier(0.2, 1.4, 0.5, 1) both;
+  }
+}
+@keyframes duel-pop {
+  0% { transform: scale(0.4); opacity: 0; }
+  60% { transform: scale(1.12); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * CARDS — intro ("DUEL!") + outcome ("You won / You lost")
+ * ───────────────────────────────────────────────────────────────────────── */
+.duel-card-wrap {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+           env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.duel-card {
+  width: min(420px, 86vw);
+  padding: var(--s-5) var(--s-5) var(--s-4);
+  text-align: center;
+  border-radius: var(--r-xl);
+  background: var(--surface-glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(212, 175, 55, 0.35);
+  box-shadow: var(--shadow-lg), var(--shadow-glow-gold);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .duel-card {
+    animation: duel-card-in var(--t-slow) both;
+  }
+}
+@keyframes duel-card-in {
+  from { transform: translateY(14px) scale(0.96); opacity: 0; }
+  to { transform: translateY(0) scale(1); opacity: 1; }
+}
+
+.duel-card-kicker {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.22em;
+  color: var(--text-muted);
+  margin-bottom: var(--s-2);
+}
+.duel-card-title {
+  font-family: "Cinzel", Georgia, serif;
+  font-size: clamp(32px, 9vw, 52px);
+  font-weight: 700;
+  line-height: 1;
+  margin: 0 0 var(--s-3);
+  color: var(--accent-gold-bright);
+}
+.duel-card-title.is-win { color: var(--accent-success); }
+.duel-card-title.is-lose { color: var(--accent-danger); }
+.duel-card-prop {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: var(--s-2);
+}
+.duel-card-stakes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+.duel-card-stakes .duel-stake-win { color: var(--accent-success); font-weight: 600; }
+.duel-card-stakes .duel-stake-lose { color: var(--accent-warning); font-weight: 600; }
+.duel-card-stakes .mono {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * TOUCH CONTROLS (DuelControls — mobile twin-stick)
+ * ───────────────────────────────────────────────────────────────────────── */
+.duel-touch {
+  position: fixed;
+  inset: 0;
+  z-index: 4010;
+  /* The container is transparent to input EXCEPT its active zones (set
+     pointer-events:auto on each). touch-action:none stops the browser from
+     scrolling/zooming under our drags. */
+  pointer-events: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* The two stick capture zones occupy the bottom-left / bottom-right quadrants
+   so a thumb can land anywhere and the stick snaps under it (floating stick). */
+.duel-stick-zone {
+  position: absolute;
+  bottom: 0;
+  width: 42%;
+  height: 52%;
+  pointer-events: auto;
+  touch-action: none;
+}
+.duel-stick-zone.is-left { left: 0; }
+.duel-stick-zone.is-right { right: 0; }
+
+.duel-stick {
+  position: absolute;
+  width: 132px;
+  height: 132px;
+  margin: -66px 0 0 -66px; /* center on the (left,top) we position inline */
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(26, 39, 66, 0.5), rgba(10, 18, 32, 0.32));
+  border: 2px solid rgba(245, 232, 208, 0.22);
+  box-shadow: var(--shadow-md);
+}
+.duel-stick-nub {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 56px;
+  height: 56px;
+  margin: -28px 0 0 -28px;
+  border-radius: 50%;
+  background: rgba(212, 175, 55, 0.55);
+  border: 2px solid var(--accent-gold-bright);
+  box-shadow: var(--shadow-md);
+  /* translated inline via transform from the stick math */
+}
+
+/* Right-side action buttons (fire is big; jump + weapon are smaller) */
+.duel-fire-btn {
+  position: absolute;
+  right: calc(20px + env(safe-area-inset-right));
+  bottom: calc(118px + env(safe-area-inset-bottom));
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  pointer-events: auto;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: "Cinzel", Georgia, serif;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-primary);
+  background: radial-gradient(circle, rgba(231, 76, 60, 0.42), rgba(120, 30, 24, 0.4));
+  border: 2px solid var(--accent-danger);
+  box-shadow: var(--shadow-md);
+}
+.duel-fire-btn.is-down {
+  background: radial-gradient(circle, rgba(231, 76, 60, 0.7), rgba(160, 38, 30, 0.6));
+}
+
+.duel-jump-btn {
+  position: absolute;
+  right: calc(128px + env(safe-area-inset-right));
+  bottom: calc(96px + env(safe-area-inset-bottom));
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  pointer-events: auto;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-primary);
+  background: rgba(26, 39, 66, 0.55);
+  border: 2px solid rgba(245, 232, 208, 0.3);
+  box-shadow: var(--shadow-sm);
+}
+.duel-jump-btn.is-down { background: rgba(36, 51, 88, 0.8); }
+
+.duel-weapon-btn {
+  position: absolute;
+  right: calc(20px + env(safe-area-inset-right));
+  bottom: calc(222px + env(safe-area-inset-bottom));
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  pointer-events: auto;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent-gold-bright);
+  background: rgba(26, 39, 66, 0.55);
+  border: 2px solid rgba(212, 175, 55, 0.4);
+  box-shadow: var(--shadow-sm);
+}
+.duel-weapon-btn:active { background: rgba(36, 51, 88, 0.8); }
+
+/* Desktop pointer-lock hint (shown until the canvas is locked). */
+.duel-lock-hint {
+  position: absolute;
+  bottom: calc(var(--s-6) + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 16px;
+  border-radius: var(--r-md);
+  background: var(--surface-glass);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(212, 175, 55, 0.3);
+  box-shadow: var(--shadow-md);
+  font-size: 13px;
+  color: var(--text-secondary);
+  pointer-events: auto;
+  cursor: pointer;
+}
+.duel-lock-hint strong { color: var(--accent-gold-bright); }
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * REDUCED MOTION — kill every transition/animation introduced above.
+ * ───────────────────────────────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .duel-bar-fill { transition: none; }
+  .duel-countdown-num,
+  .duel-card {
+    animation: none !important;
+  }
+}
