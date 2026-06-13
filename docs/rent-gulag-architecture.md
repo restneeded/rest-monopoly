@@ -343,6 +343,22 @@ Minor findings (debug:force-land `!io` bypass, `lastMove`-null event sink, misbe
 
 ---
 
+# Appendix A.1 — Phase 53 load-harness result (GO)
+
+Ran `server/src/duel-loadtest.ts` on the production VPS (2 CPUs, node v22.22) **concurrently with the live `monopoly-server`**, 30 Hz, 6 subscribers/duel, 6 s/level:
+
+| N duels | tickJitter p99 | loopDelay p99 / max | hbJitter p99 | starved? |
+|---|---|---|---|---|
+| 1 | 1.17 ms | 2.18 / 2.45 ms | 0.95 ms | no |
+| 4 | 1.23 ms | 2.18 / 2.58 ms | 1.21 ms | no |
+| 8 | 1.36 ms | 2.17 / 2.40 ms | 0.83 ms | no |
+| 12 | 1.27 ms | 2.19 / 2.84 ms | 1.01 ms | no |
+| 16 | 1.17 ms | 2.17 / 3.51 ms | 0.86 ms | no |
+
+Budget was tickJitter p99 < 8.33 ms (¼ of the 33 ms tick). Even at **16 concurrent duels** we're ~7× under, event-loop-delay p99 holds ~2.2 ms, and the board-heartbeat probe (other-rooms-responsive proxy) stays ~1 ms. **Verdict: the single-event-loop 30 Hz model is sound.** `DUEL_MAX_CONCURRENT` kept at 4 (conservative for real 2–8p lobbies); harness shows headroom to 16+. Caveat: this is a CPU/scheduling ceiling — it approximates socket.io encode + per-sub write but not real network RTT / client counts / production GC, which Phase 59's real load test covers.
+
+---
+
 # Appendix B — Revised implementation phase plan
 
 Re-sequenced from the stress-test: the netcode bet is de-risked FIRST (load proof, then a determinism harness, then one weapon), the rent incision is its own carefully-tested phase, and the existing game never breaks at any step. Each phase is independently shippable through the VPS `tsc -b && vite build` gate.
