@@ -25,7 +25,22 @@
 //     client prediction.
 //   • Spectator: an orbit/follow cam framing BOTH fighters (looks at their
 //     midpoint from a slow auto-orbit), both fighters fully visible & interp'd.
+//   • KILL-CAM (phase==='ending' / outcome set): the camera eases off the eye/
+//     midpoint onto a slow hero-orbit around the WINNER for everyone (including
+//     the loser), so the duel ends on a readable beat instead of a frozen FPS.
+//   • SHAKE (phase 57): every frame the camera adds a tiny random positional
+//     kick scaled by duelShakeEnvelope() (useDuel fires it on hits/kills).
 //
+// ───────────────────────────────────────────────────────────────────────────
+// PHASE 57 — FIGHTER MODELS + JUICE (this file's upgrade)
+// ───────────────────────────────────────────────────────────────────────────
+//   • Fighters are CC0 GLB humanoids (duelAssets.ts; lander=fighter-a,
+//     owner=fighter-b), team-tinted + scaled to ~1.8u, with a rifle GLB stuck in
+//     their hands. Each fighter is wrapped in <Suspense fallback={CapsuleFighter}>
+//     so a slow/absent GLB still shows the old capsule — graceful degrade.
+//   • Muzzle flash is now an emissive billboard sprite + (HIGH tier only) a
+//     short-lived point-light, plus a fading tracer, all driven off the
+//     snapshot's per-fighter `firing` edge and decayed over ~MUZZLE_MS.
 // ───────────────────────────────────────────────────────────────────────────
 // GFX_TIER (per docs §"GFX_TIER respect")
 // ───────────────────────────────────────────────────────────────────────────
@@ -38,13 +53,16 @@
 // frame budget for a clean 30fps on a mid phone.
 // ───────────────────────────────────────────────────────────────────────────
 
-import { useMemo, useRef } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
+import { useAnimations } from "@react-three/drei";
 import * as THREE from "three";
 import type { DuelChildProps } from "./DuelLayer";
 import type { DuelClientState, RenderFighter } from "./useDuel";
 import { ROLE_ORDER, type DuelRole, type ArenaSpec } from "./duel-sim";
 import { gfxDprMax, type GfxTier } from "./perf";
+import { duelShakeEnvelope } from "./duelShake";
+import { useFighterModel, useRifleModel } from "./duelAssets";
 import {
   ARENA_PALETTE,
   TEAM_TINT,
@@ -68,6 +86,16 @@ const EYE_HEIGHT = 1.6;        // camera/muzzle height above the capsule base
 const CAPSULE_RADIUS = 0.4;    // body capsule radius (hit width)
 const CAPSULE_HEIGHT = 1.8;    // total avatar height (head sits atop the body)
 const HEAD_RADIUS = 0.18;      // head sphere radius
+
+// Phase 57 juice constants.
+/** Muzzle flash / tracer lifetime (ms) — short + punchy. The snapshot `firing`
+ *  edge re-arms it; the FX decays over this window so a single shot reads as a
+ *  pop, not a beam. */
+const MUZZLE_MS = 80;
+/** Local-space hand/muzzle anchor on a fighter (right hand, forward = -Z, at
+ *  chest height). The rifle barrel tip sits a little further forward. */
+const HAND_LOCAL: [number, number, number] = [0.26, EYE_HEIGHT * 0.82, -0.32];
+const BARREL_LOCAL: [number, number, number] = [0.26, EYE_HEIGHT * 0.82, -0.72];
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PUBLIC PROPS — exactly the shared DuelChildProps (contract from DuelLayer).
@@ -218,67 +246,246 @@ function Arena({ arena, tier }: { arena: ArenaSpec; tier: GfxTier }) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// FIGHTER AVATAR — a readable capsule body + head sphere + a stubby weapon,
-// team-tinted, posed at (x, y, z) facing yaw. Yaw 0 faces +Z (sim convention),
-// so the mesh's local -Z "forward" must be rotated by yaw to face +Z: a yaw of 0
-// should look toward +Z, hence rotation.y = yaw + PI puts the model's front
-// (default -Z) onto +Z. A dead fighter slumps (scaled flat) + dims.
+// CAPSULE FIGHTER — the Suspense FALLBACK body: a readable capsule + head + a
+// stubby weapon, team-tinted. Shown while a GLB streams in, or forever if the
+// asset is missing on a build that didn't ship the duel GLBs. Yaw 0 faces +Z
+// (sim convention); the mesh's local -Z "forward" rotates by yaw → +PI offset.
+// A dead fighter slumps (tilted) + dims. NOTE: muzzle FX lives in <Fighter>
+// (outside this) so the flash shows on the GLB path too.
 // ─────────────────────────────────────────────────────────────────────────────
-function Fighter({ f, tier }: { f: RenderFighter; tier: GfxTier }) {
+function CapsuleFighter({ f, tier }: { f: RenderFighter; tier: GfxTier }) {
   const tint = TEAM_TINT[f.role];
   const accent = TEAM_ACCENT[f.role];
   const shadows = tier !== "low";
 
-  // Body capsule spans [0, EYE_HEIGHT] (the sim's hit capsule); drei's <capsule>
-  // is centered, so place it at half its mid-height. We model the body as a
-  // capsule from the base to the shoulders, with the head sphere atop.
   const bodyH = EYE_HEIGHT; // visible body height to the shoulders
   const bodyCenterY = bodyH / 2;
   const headCenterY = CAPSULE_HEIGHT - HEAD_RADIUS; // 1.62 (matches sim head sphere)
-
   const dead = !f.alive;
-  // Face yaw: model's default forward is -Z; yaw 0 must look +Z → +PI offset.
-  const rotY = f.yaw + Math.PI;
 
   return (
-    <group position={[f.x, f.y, f.z]} rotation={[0, rotY, 0]}>
-      <group rotation={dead ? [Math.PI / 2.2, 0, 0] : [0, 0, 0]} position={dead ? [0, 0.2, 0] : [0, 0, 0]}>
-        {/* Body capsule. */}
-        <mesh position={[0, bodyCenterY, 0]} castShadow={shadows} receiveShadow={false}>
-          <capsuleGeometry args={[CAPSULE_RADIUS, Math.max(0.1, bodyH - CAPSULE_RADIUS * 2), 6, 12]} />
-          <Surface
-            color={tint}
-            tier={tier}
-            metalness={0.1}
-            roughness={0.6}
-            emissive={tint}
-            emissiveIntensity={dead ? 0 : 0.12}
+    <group rotation={dead ? [Math.PI / 2.2, 0, 0] : [0, 0, 0]} position={dead ? [0, 0.2, 0] : [0, 0, 0]}>
+      {/* Body capsule. */}
+      <mesh position={[0, bodyCenterY, 0]} castShadow={shadows} receiveShadow={false}>
+        <capsuleGeometry args={[CAPSULE_RADIUS, Math.max(0.1, bodyH - CAPSULE_RADIUS * 2), 6, 12]} />
+        <Surface
+          color={tint}
+          tier={tier}
+          metalness={0.1}
+          roughness={0.6}
+          emissive={tint}
+          emissiveIntensity={dead ? 0 : 0.12}
+        />
+      </mesh>
+
+      {/* Head sphere — sized to the sim's head hitbox (a touch larger so a
+          headshot silhouette is fair-feeling). */}
+      <mesh position={[0, headCenterY, 0]} castShadow={shadows}>
+        <sphereGeometry args={[HEAD_RADIUS * 1.4, 12, 10]} />
+        <Surface color={accent} tier={tier} metalness={0.2} roughness={0.4} />
+      </mesh>
+
+      {/* Stubby weapon held forward (model forward is -Z) at chest height. */}
+      <mesh position={HAND_LOCAL} castShadow={shadows}>
+        <boxGeometry args={[0.12, 0.12, 0.7]} />
+        <Surface color="#1d2129" tier={tier} metalness={0.6} roughness={0.4} />
+      </mesh>
+    </group>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// RIFLE PROP — the CC0 rifle GLB stuck in the fighter's right hand, forward
+// along -Z. Suspends on its own; the fighter still shows if the rifle 404s
+// (separate Suspense in <GltfFighter>). Approximate placement — it just needs to
+// read as "holding a gun".
+// ─────────────────────────────────────────────────────────────────────────────
+function RifleProp() {
+  const rifle = useRifleModel();
+  return (
+    // The GLB's longest axis is centred; orient barrel down -Z and seat it in
+    // the hand. The exact mesh forward varies per asset, so this is eyeballed to
+    // read plausibly rather than be anatomically exact.
+    <group position={HAND_LOCAL} rotation={[0, Math.PI, 0]}>
+      <primitive object={rifle} />
+    </group>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GLB FIGHTER — the real humanoid. Clones + tints via duelAssets, plays an idle
+// clip (and a run clip when moving, if present), and parents the rifle in its
+// hand. If the model is rigged with named clips we drive them; if it has none we
+// just show the static posed model (fine for v1, per the brief).
+// ─────────────────────────────────────────────────────────────────────────────
+function GltfFighter({ f, tier }: { f: RenderFighter; tier: GfxTier }) {
+  const { object, animations } = useFighterModel(f.role);
+  const groupRef = useRef<THREE.Group>(null);
+  const { actions, names } = useAnimations(animations, groupRef);
+
+  // Pick clips by fuzzy name match (Quaternius rigs name them e.g. "Idle",
+  // "Run", "Shoot"/"Punch"). Resolve once per clip-set.
+  const clipNames = useMemo(() => {
+    const find = (...needles: string[]) =>
+      names.find((n) => needles.some((q) => n.toLowerCase().includes(q))) ?? null;
+    return {
+      idle: find("idle", "stand"),
+      run: find("run", "walk", "jog"),
+      fire: find("shoot", "fire", "attack", "punch"),
+    };
+  }, [names]);
+
+  // MOVING detection: track the world XZ delta between frames with hysteresis so
+  // the idle↔run crossfade doesn't chatter at the walk/stop boundary. Lives here
+  // (not the parent) so it only costs anything when a GLB is actually mounted.
+  const [moving, setMoving] = useState(false);
+  const lastXZ = useRef<{ x: number; z: number } | null>(null);
+  useFrame((_, dt) => {
+    const prev = lastXZ.current;
+    lastXZ.current = { x: f.x, z: f.z };
+    if (!prev || dt <= 0) return;
+    const speed = Math.hypot(f.x - prev.x, f.z - prev.z) / dt; // m/s
+    // Hysteresis band: start running >1.2 m/s, settle to idle <0.5 m/s.
+    setMoving((m) => (m ? speed > 0.5 : speed > 1.2));
+  });
+
+  // Drive the locomotion state: run while moving (and a clip exists), else idle.
+  const dead = !f.alive;
+  useEffect(() => {
+    if (dead) {
+      // Death: freeze on whatever is playing (the slump rotation reads it as
+      // down); fade everything out so it doesn't keep running in place.
+      Object.values(actions).forEach((a) => a?.fadeOut(0.2));
+      return;
+    }
+    const want = moving && clipNames.run ? clipNames.run : clipNames.idle;
+    if (!want) return;
+    const next = actions[want];
+    if (!next) return;
+    next.reset().fadeIn(0.18).play();
+    return () => {
+      next.fadeOut(0.18);
+    };
+  }, [actions, clipNames.idle, clipNames.run, moving, dead]);
+
+  // One-shot fire pose layered on a firing edge (if the rig has a fire clip).
+  useEffect(() => {
+    if (!f.firing || dead) return;
+    const fire = clipNames.fire ? actions[clipNames.fire] : null;
+    if (!fire) return;
+    fire.reset();
+    fire.setLoop(THREE.LoopOnce, 1);
+    fire.clampWhenFinished = true;
+    fire.fadeIn(0.04).play();
+  }, [f.firing, dead, actions, clipNames.fire]);
+
+  return (
+    <group ref={groupRef} rotation={dead ? [Math.PI / 2.2, 0, 0] : [0, 0, 0]} position={dead ? [0, 0.2, 0] : [0, 0, 0]}>
+      <primitive object={object} />
+      {/* Rifle in hand — own Suspense so the fighter still shows if it fails. */}
+      <Suspense fallback={null}>
+        <RifleProp />
+      </Suspense>
+      {/* Team-color ground ring under each fighter — keeps lander/owner readable
+          at a glance against the cold floor even before the GLB tint resolves.
+          Cheap flat ring; skipped on low to save the draw. */}
+      {tier !== "low" && !dead && (
+        <mesh position={[0, 0.02, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[CAPSULE_RADIUS * 0.9, CAPSULE_RADIUS * 1.3, 32]} />
+          <meshBasicMaterial
+            color={TEAM_ACCENT[f.role]}
+            transparent
+            opacity={0.5}
+            side={THREE.DoubleSide}
+            toneMapped={false}
+            depthWrite={false}
           />
         </mesh>
+      )}
+    </group>
+  );
+}
 
-        {/* Head sphere — sized to the sim's head hitbox (a touch larger so a
-            headshot silhouette is fair-feeling). */}
-        <mesh position={[0, headCenterY, 0]} castShadow={shadows}>
-          <sphereGeometry args={[HEAD_RADIUS * 1.4, 12, 10]} />
-          <Surface color={accent} tier={tier} metalness={0.2} roughness={0.4} />
-        </mesh>
+// ─────────────────────────────────────────────────────────────────────────────
+// FIGHTER — places the body at (x, y, z) facing yaw, swaps the GLB humanoid in
+// behind <Suspense fallback={CapsuleFighter}>, and renders the muzzle FX (which
+// needs no GLB). The GLB child derives its own run/idle state from frame-to-
+// frame motion, so this wrapper just positions + orients.
+// ─────────────────────────────────────────────────────────────────────────────
+function Fighter({ f, tier }: { f: RenderFighter; tier: GfxTier }) {
+  // Face yaw: model's default forward is -Z; yaw 0 must look +Z → +PI offset.
+  const rotY = f.yaw + Math.PI;
+  return (
+    <group position={[f.x, f.y, f.z]} rotation={[0, rotY, 0]}>
+      <Suspense fallback={<CapsuleFighter f={f} tier={tier} />}>
+        <GltfFighter f={f} tier={tier} />
+      </Suspense>
+      <MuzzleFlash f={f} tier={tier} />
+    </group>
+  );
+}
 
-        {/* Stubby weapon held forward (model forward is -Z) at hip/chest height,
-            offset to the right hand. */}
-        <mesh position={[0.28, EYE_HEIGHT * 0.78, -0.42]} castShadow={shadows}>
-          <boxGeometry args={[0.12, 0.12, 0.7]} />
-          <Surface color="#1d2129" tier={tier} metalness={0.6} roughness={0.4} />
-        </mesh>
+// ─────────────────────────────────────────────────────────────────────────────
+// MUZZLE FLASH — an emissive billboard sprite at the barrel tip + (HIGH tier
+// only) a short-lived point-light, decayed over MUZZLE_MS. Rendered in the
+// fighter's LOCAL frame (so it tracks the gun); the firing edge from the
+// snapshot re-arms it, and useFrame fades it. Punchy + brief, no postFX.
+// ─────────────────────────────────────────────────────────────────────────────
+function MuzzleFlash({ f, tier }: { f: RenderFighter; tier: GfxTier }) {
+  const ref = useRef<THREE.Group>(null);
+  const matRef = useRef<THREE.MeshBasicMaterial>(null);
+  const lightRef = useRef<THREE.PointLight>(null);
+  // Performance.now() the last firing edge fired; -1 = idle.
+  const firedAt = useRef<number>(-1);
+  const lastFiring = useRef<boolean>(false);
+  const highTier = tier === "high";
 
-        {/* Muzzle flash on a firing tick — bright billboard sprite at the
-            barrel tip. Kept tiny + emissive so it pops without postFX. */}
-        {f.firing && f.alive && (
-          <mesh position={[0.28, EYE_HEIGHT * 0.78, -0.85]}>
-            <sphereGeometry args={[0.14, 8, 6]} />
-            <meshBasicMaterial color="#fff1b0" />
-          </mesh>
-        )}
-      </group>
+  // Latch the rising edge of `firing` into a timestamp the frame loop fades.
+  useEffect(() => {
+    if (f.firing && f.alive && !lastFiring.current) {
+      firedAt.current = typeof performance !== "undefined" ? performance.now() : Date.now();
+    }
+    lastFiring.current = f.firing && f.alive;
+  }, [f.firing, f.alive]);
+
+  useFrame(() => {
+    const g = ref.current;
+    if (!g) return;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const age = firedAt.current < 0 ? Infinity : now - firedAt.current;
+    if (age >= MUZZLE_MS) {
+      if (g.visible) g.visible = false;
+      if (lightRef.current) lightRef.current.intensity = 0;
+      return;
+    }
+    const k = 1 - age / MUZZLE_MS; // 1→0 over the window
+    g.visible = true;
+    // Flicker the scale a touch so two consecutive shots don't look identical.
+    const s = 0.16 * (0.7 + 0.5 * k) * (0.85 + Math.random() * 0.3);
+    g.scale.setScalar(s);
+    if (matRef.current) matRef.current.opacity = k;
+    if (lightRef.current) lightRef.current.intensity = highTier ? 6 * k : 0;
+  });
+
+  return (
+    <group ref={ref} position={BARREL_LOCAL} visible={false}>
+      {/* Emissive flash quad — toneMapped off so it stays hot without bloom. */}
+      <mesh>
+        <sphereGeometry args={[1, 8, 6]} />
+        <meshBasicMaterial
+          ref={matRef}
+          color="#fff1b0"
+          transparent
+          opacity={0}
+          toneMapped={false}
+          depthWrite={false}
+        />
+      </mesh>
+      {/* HIGH-tier only: a brief point-light kick so the flash lights the gun +
+          nearby walls. Off entirely on low/medium to respect the light budget. */}
+      {highTier && (
+        <pointLight ref={lightRef} color="#ffd98a" intensity={0} distance={6} decay={2} />
+      )}
     </group>
   );
 }
@@ -292,8 +499,13 @@ function Fighter({ f, tier }: { f: RenderFighter; tier: GfxTier }) {
 const TRACER_LEN = 40; // ~rifle range (duel-sim WEAPONS.rifle.range)
 
 function Tracer({ f }: { f: RenderFighter }) {
+  const matRef = useRef<THREE.LineBasicMaterial>(null);
+  const firedAt = useRef<number>(
+    typeof performance !== "undefined" ? performance.now() : Date.now(),
+  );
   // Origin = muzzle ≈ eye height; direction from yaw/pitch (sim aimDir:
-  // forward=(sin yaw, cos yaw) on XZ, pitch tilts +Y).
+  // forward=(sin yaw, cos yaw) on XZ, pitch tilts +Y). Frozen at mount: the
+  // tracer is a one-shot streak from where the shot left, not a tracking beam.
   const points = useMemo(() => {
     const ox = f.x;
     const oy = f.y + EYE_HEIGHT;
@@ -309,67 +521,131 @@ function Tracer({ f }: { f: RenderFighter }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [f.x, f.z, f.y, f.yaw, f.pitch]);
 
+  // Fade the streak out over the muzzle window for a snappy pop (instead of a
+  // hard one-frame flicker). The parent unmounts on the next non-firing frame.
+  useFrame(() => {
+    if (!matRef.current) return;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const k = Math.max(0, 1 - (now - firedAt.current) / MUZZLE_MS);
+    matRef.current.opacity = 0.9 * k;
+  });
+
   return (
     <line>
       <bufferGeometry>
         <bufferAttribute attach="attributes-position" args={[points, 3]} />
       </bufferGeometry>
-      <lineBasicMaterial color={TEAM_ACCENT[f.role]} transparent opacity={0.85} />
+      <lineBasicMaterial ref={matRef} color={TEAM_ACCENT[f.role]} transparent opacity={0.9} toneMapped={false} />
     </line>
   );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// CAMERA RIG — runs inside the Canvas (needs useThree/useFrame). For a combatant
-// it drives the camera to the self eye each frame (first-person); for a
-// spectator it auto-orbits framing both fighters. Returns null (it only mutates
-// the camera).
+// CAMERA RIG — runs inside the Canvas (needs useThree/useFrame). Three modes:
+//   • FIRST-PERSON (combatant, live): camera at the self eye, looking yaw/pitch.
+//   • SPECTATOR: slow auto-orbit framing both fighters' midpoint.
+//   • KILL-CAM (phase 'ending' / outcome set, ANY role): a slow hero-orbit
+//     around the WINNER. The blend from the live cam ramps in over ~0.9s so the
+//     hand-off reads as a deliberate cut-to-victory, not a snap.
+// Camera SHAKE (duelShakeEnvelope) is added as a tiny positional kick AFTER the
+// lookAt each frame, scaled by tier — applied in every mode. Returns null
+// (it only mutates the camera).
 // ─────────────────────────────────────────────────────────────────────────────
-function CameraRig({ duel }: { duel: DuelClientState }) {
+/** Tier multiplier for shake magnitude — full kick on high, muted on low so a
+ *  weak device isn't overwhelmed (and low has no postFX to sell the impact). */
+const SHAKE_TIER_SCALE: Record<GfxTier, number> = { low: 0.4, medium: 0.75, high: 1 };
+/** Metres of camera offset at envelope = 1 (before the tier scale). */
+const SHAKE_MAX_OFFSET = 0.32;
+
+function CameraRig({ duel, tier }: { duel: DuelClientState; tier: GfxTier }) {
   const { camera } = useThree();
   const orbitT = useRef(0);
+  const killOrbitT = useRef(0);
+  /** 0..1 ramp into the kill-cam (eased toward 1 while ending, snapped to 0 on
+   *  a fresh live frame). */
+  const killBlend = useRef(0);
   // Reusable temporaries (no per-frame allocation on the hot path).
   const tmpTarget = useRef(new THREE.Vector3());
   const tmpPos = useRef(new THREE.Vector3());
+  const killPos = useRef(new THREE.Vector3());
+  const killTarget = useRef(new THREE.Vector3());
 
   useFrame((_, dt) => {
     const role = duel.role;
+    const half = duel.arena.half;
+    const a = duel.fighters.lander;
+    const b = duel.fighters.owner;
 
+    // ── BASE cam (live behaviour) into tmpPos/tmpTarget ──────────────────────
+    let snapPos = false; // first-person sets position hard (zero latency)
     if (role === "lander" || role === "owner") {
-      // FIRST-PERSON: sit at the self fighter's eye, look along yaw/pitch.
       const self = duel.fighters[role];
-      camera.position.set(self.x, self.y + EYE_HEIGHT, self.z);
-      // Aim point one metre ahead along the sim's aim direction.
       const cp = Math.cos(self.pitch);
       const dx = Math.sin(self.yaw) * cp;
       const dy = Math.sin(self.pitch);
       const dz = Math.cos(self.yaw) * cp;
-      tmpTarget.current.set(
-        self.x + dx,
-        self.y + EYE_HEIGHT + dy,
-        self.z + dz,
+      tmpPos.current.set(self.x, self.y + EYE_HEIGHT, self.z);
+      tmpTarget.current.set(self.x + dx, self.y + EYE_HEIGHT + dy, self.z + dz);
+      snapPos = true;
+    } else {
+      // SPECTATOR: slow auto-orbit framing both fighters' midpoint.
+      orbitT.current += dt * 0.12;
+      const midX = (a.x + b.x) / 2;
+      const midZ = (a.z + b.z) / 2;
+      tmpPos.current.set(
+        midX + Math.sin(orbitT.current) * (half * 1.55),
+        half * 0.95,
+        midZ + Math.cos(orbitT.current) * (half * 1.55),
       );
-      camera.lookAt(tmpTarget.current);
-      return;
+      tmpTarget.current.set(midX, 1, midZ);
     }
 
-    // SPECTATOR: slow auto-orbit framing both fighters' midpoint.
-    orbitT.current += dt * 0.12;
-    const a = duel.fighters.lander;
-    const b = duel.fighters.owner;
-    const midX = (a.x + b.x) / 2;
-    const midZ = (a.z + b.z) / 2;
-    const half = duel.arena.half;
-    const radius = half * 1.55;
-    const height = half * 0.95;
-    tmpPos.current.set(
-      midX + Math.sin(orbitT.current) * radius,
-      height,
-      midZ + Math.cos(orbitT.current) * radius,
+    // ── KILL-CAM blend (ending / outcome) ────────────────────────────────────
+    const ending = duel.phase === "ending" || duel.outcome != null;
+    // Slow-mo feel: the orbit clock advances slower than wall time during the
+    // kill-cam ramp (and we keep it slow throughout for a hero-shot drift).
+    killBlend.current = ending
+      ? Math.min(1, killBlend.current + dt / 0.9) // ~0.9s ease-in
+      : 0;
+
+    let pos = tmpPos.current;
+    let target = tmpTarget.current;
+    if (killBlend.current > 0) {
+      const winner = duel.outcome ?? "lander";
+      const w = duel.fighters[winner];
+      killOrbitT.current += dt * 0.35; // slow hero-orbit
+      const r = half * 0.9;
+      killPos.current.set(
+        w.x + Math.sin(killOrbitT.current) * r,
+        CAPSULE_HEIGHT * 1.15,
+        w.z + Math.cos(killOrbitT.current) * r,
+      );
+      killTarget.current.set(w.x, CAPSULE_HEIGHT * 0.55, w.z);
+      const eased = killBlend.current * killBlend.current * (3 - 2 * killBlend.current); // smoothstep
+      tmpPos.current.lerp(killPos.current, eased);
+      tmpTarget.current.lerp(killTarget.current, eased);
+      pos = tmpPos.current;
+      target = tmpTarget.current;
+      snapPos = false; // always smooth during the cut-to-victory
+    }
+
+    // Apply position: hard-set for live first-person (zero latency), smooth
+    // otherwise (spectator follow + kill-cam easing).
+    if (snapPos) camera.position.copy(pos);
+    else camera.position.lerp(pos, 1 - Math.pow(0.001, dt));
+    camera.lookAt(target);
+
+    // ── SHAKE: a tiny random positional kick AFTER lookAt (keeps the framing,
+    //    just jitters the lens). Scaled by tier + the ease-out envelope. ──────
+    const env = duelShakeEnvelope(
+      typeof performance !== "undefined" ? performance.now() : Date.now(),
     );
-    camera.position.lerp(tmpPos.current, 1 - Math.pow(0.001, dt)); // smooth follow
-    tmpTarget.current.set(midX, 1, midZ);
-    camera.lookAt(tmpTarget.current);
+    if (env > 0) {
+      const amp = env * SHAKE_MAX_OFFSET * SHAKE_TIER_SCALE[tier];
+      camera.position.x += (Math.random() * 2 - 1) * amp;
+      camera.position.y += (Math.random() * 2 - 1) * amp;
+      camera.position.z += (Math.random() * 2 - 1) * amp;
+    }
   });
 
   return null;
@@ -411,6 +687,10 @@ function Lights({ arena, tier }: { arena: ArenaSpec; tier: GfxTier }) {
 // ─────────────────────────────────────────────────────────────────────────────
 function DuelWorld({ duel, tier }: { duel: DuelClientState; tier: GfxTier }) {
   const selfRole = duel.role === "spectator" ? null : duel.role;
+  // During the kill-cam the camera pulls OFF the self eye onto a 3rd-person
+  // hero-orbit, so the self body must become visible (otherwise the winning
+  // combatant orbits an empty spot). Reveal everyone once the duel is ending.
+  const ending = duel.phase === "ending" || duel.outcome != null;
 
   return (
     <>
@@ -418,17 +698,20 @@ function DuelWorld({ duel, tier }: { duel: DuelClientState; tier: GfxTier }) {
       {tier !== "low" && <fog attach="fog" args={[ARENA_PALETTE.fog, duel.arena.half * 1.6, duel.arena.half * 4]} />}
 
       <Lights arena={duel.arena} tier={tier} />
-      <CameraRig duel={duel} />
+      <CameraRig duel={duel} tier={tier} />
       <Arena arena={duel.arena} tier={tier} />
 
-      {/* Fighters. In first-person the self body is hidden (you don't see your
-          own capsule); the opponent (and both, for spectators) renders fully. */}
+      {/* Fighters. In LIVE first-person the self body is hidden (you don't see
+          your own capsule); the opponent (and both, for spectators) renders
+          fully. On the kill-cam (ending) we reveal the self too so the hero-
+          orbit has a body to frame. */}
       {ROLE_ORDER.map((role: DuelRole) => {
         const f = duel.fighters[role];
         const isSelf = role === selfRole;
+        const showBody = !isSelf || ending;
         return (
           <group key={role}>
-            {!isSelf && <Fighter f={f} tier={tier} />}
+            {showBody && <Fighter f={f} tier={tier} />}
             {/* Tracer on a firing tick — drawn even for the self (it reads as the
                 shot leaving your own muzzle in first-person). Skipped on low to
                 respect the no-trail budget there; a basic line is cheap, so we

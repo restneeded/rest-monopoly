@@ -58,6 +58,7 @@ import {
   type WeaponKind,
 } from "./duel-sim";
 import { DUEL_TICK_HZ } from "./duel";
+import { triggerDuelShake, resetDuelShake } from "./duelShake";
 import {
   duelSocket,
   emitDuelInput,
@@ -89,6 +90,19 @@ export interface RenderFighter {
   firing: boolean;
 }
 
+/** Phase 57 (juice): a recent hit/kill feed entry — drives the HUD kill-feed,
+ *  hitmarkers, and SFX. Newest last; capped + auto-pruned by the hook. */
+export interface DuelFeedEvent {
+  id: number;
+  kind: "hit" | "kill";
+  attacker: DuelRole;
+  target: DuelRole;
+  /** hit only. */
+  damage: number;
+  /** ms timestamp (perf.now) the event arrived — for fade-out. */
+  at: number;
+}
+
 /** The complete client-side duel view. Stable identity per render; the hot
  *  numbers update via React state at the render cadence. */
 export interface DuelClientState {
@@ -102,6 +116,8 @@ export interface DuelClientState {
   outcome: DuelRole | null;
   countdownMsLeft: number;
   roundMsLeft: number;
+  /** Phase 57: recent hit/kill events (last few, auto-pruned) for HUD + SFX. */
+  feed: DuelFeedEvent[];
   /** Stamp seq, throttle to tick rate, buffer for replay, emit 'duel:input'. */
   sendInput: (partial: Partial<Omit<DuelInput, "seq">>) => void;
 }
@@ -269,6 +285,10 @@ export function useDuel(): DuelClientState {
   const [start, setStart] = useState<DuelStartMsg | null>(null);
   const [phase, setPhase] = useState<DuelWirePhase | "idle">("idle");
   const [outcome, setOutcome] = useState<DuelRole | null>(null);
+  // Phase 57 (juice): recent hit/kill feed for the HUD + SFX, fed from
+  // duel:event (which the hook previously ignored). Capped + time-pruned.
+  const [feed, setFeed] = useState<DuelFeedEvent[]>([]);
+  const feedId = useRef(0);
 
   // ── Render-frame output (updated each rAF; React state so the scene re-reads) ─
   const [renderState, setRenderState] = useState<{
@@ -331,6 +351,8 @@ export function useDuel(): DuelClientState {
 
     const onStart = (msg: DuelStartMsg) => {
       if (endTimerId) { clearTimeout(endTimerId); endTimerId = undefined; }
+      setFeed([]);
+      resetDuelShake();
       // Reset all per-duel netcode state for a fresh duel.
       snapA.current = null;
       snapB.current = null;
@@ -364,6 +386,19 @@ export function useDuel(): DuelClientState {
     const onEvent = (ev: DuelEventMsg) => {
       if (ev.kind === "start") {
         clocks.current = { countdownMs: ev.countdownMs, roundDeadlineAt: ev.roundDeadlineAt };
+      } else if (ev.kind === "hit" || ev.kind === "kill") {
+        // Phase 57: surface hits/kills to the HUD + SFX (previously dropped),
+        // and shake the camera — harder when SELF is involved.
+        const self = roleRef.current;
+        const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+        const damage = ev.kind === "hit" ? ev.damage : 0;
+        if (ev.kind === "kill") {
+          triggerDuelShake(ev.target === self ? 1.4 : ev.attacker === self ? 0.85 : 0.6, 420);
+        } else {
+          triggerDuelShake(ev.target === self ? 0.45 + Math.min(0.5, damage / 80) : ev.attacker === self ? 0.22 : 0.14);
+        }
+        const entry: DuelFeedEvent = { id: ++feedId.current, kind: ev.kind, attacker: ev.attacker, target: ev.target, damage, at: now };
+        setFeed((prev) => [...prev.filter((e) => now - e.at < 4500), entry].slice(-8));
       } else if (ev.kind === "end") {
         setOutcome(ev.winner);
         setPhase("ending");
@@ -376,6 +411,8 @@ export function useDuel(): DuelClientState {
           setStart(null);
           setOutcome(null);
           setPhase("idle");
+          setFeed([]);
+          resetDuelShake();
         }, DUEL_OUTCOME_DISPLAY_MS);
       }
       // hit/kill are for Agent C's HUD/feed/SFX; the hook ignores them (they're
@@ -658,6 +695,7 @@ export function useDuel(): DuelClientState {
     outcome,
     countdownMsLeft: renderState?.countdownMsLeft ?? 0,
     roundMsLeft: renderState?.roundMsLeft ?? 0,
+    feed,
     sendInput,
   };
 }

@@ -38,6 +38,90 @@
   -webkit-user-select: none;
 }
 
+/* ── Low-HP vignette (combatants only; --vig set inline 0..~0.6) ─────────── */
+/* A red radial darkening at the screen edges that bites harder as hp drops. It
+   sits behind every other HUD element and never eats input. */
+.duel-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  --vig: 0;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(231, 76, 60, 0) 42%,
+    rgba(231, 76, 60, calc(var(--vig) * 0.55)) 82%,
+    rgba(150, 18, 12, var(--vig)) 100%
+  );
+}
+@media (prefers-reduced-motion: no-preference) {
+  .duel-vignette { transition: background 200ms ease-out; }
+  .duel-vignette.is-critical { animation: duel-vig-pulse 1100ms ease-in-out infinite; }
+}
+@keyframes duel-vig-pulse {
+  0%, 100% { opacity: 0.78; }
+  50%      { opacity: 1; }
+}
+
+/* ── Kill feed (top-right stack; entries fade by age, opacity set inline) ── */
+.duel-feed {
+  position: absolute;
+  top: calc(var(--s-6) + env(safe-area-inset-top) + 28px);
+  right: calc(var(--s-4) + env(safe-area-inset-right));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  max-width: min(60vw, 280px);
+  text-align: right;
+}
+.duel-feed-row {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: var(--r-sm);
+  background: rgba(10, 18, 32, 0.55);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  border: 1px solid rgba(0, 0, 0, 0.35);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .duel-feed-row { animation: duel-feed-in 220ms ease-out both; }
+}
+@keyframes duel-feed-in {
+  from { opacity: 0; transform: translateX(14px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+.duel-feed-name {
+  font-weight: 600;
+  color: var(--text-secondary);
+  max-width: 8em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.duel-feed-name.is-self {
+  font-weight: 800;
+  color: var(--accent-gold-bright);
+}
+.duel-feed-verb {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+/* Kills: bolder, danger-tinted, with a left accent border. Hits: muted. */
+.duel-feed-row.is-kill {
+  border-left: 3px solid var(--accent-danger);
+  background: rgba(60, 14, 12, 0.6);
+}
+.duel-feed-row.is-kill .duel-feed-verb { color: var(--accent-danger); font-size: 14px; }
+.duel-feed-row.is-hit { opacity: 0.95; }
+.duel-feed-row.is-hit .duel-feed-verb { color: var(--accent-warning); }
+
 /* ── Top bar: the two fighters' HP + the round timer between them ────────── */
 .duel-hud-top {
   position: absolute;
@@ -92,6 +176,7 @@
 /* The track grows with maxHp: the owner's developed-property bar is visibly
    longer. width is set inline as a % of the widest combatant's maxHp. */
 .duel-bar-track {
+  position: relative;
   height: 9px;
   border-radius: var(--r-sm);
   background: rgba(10, 18, 32, 0.66);
@@ -99,7 +184,37 @@
   box-shadow: var(--shadow-sm), inset 0 1px 2px rgba(0, 0, 0, 0.4);
   overflow: hidden;
 }
+/* Self bar at low hp: a pulsing red glow draws the eye to your own danger. */
+.duel-bar-track.is-low-self {
+  border-color: rgba(231, 76, 60, 0.6);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .duel-bar-track.is-low-self { animation: duel-lowhp-pulse 900ms ease-in-out infinite; }
+}
+@keyframes duel-lowhp-pulse {
+  0%, 100% { box-shadow: var(--shadow-sm), inset 0 1px 2px rgba(0,0,0,0.4), 0 0 4px rgba(231, 76, 60, 0.35); }
+  50%      { box-shadow: var(--shadow-sm), inset 0 1px 2px rgba(0,0,0,0.4), 0 0 12px rgba(231, 76, 60, 0.85); }
+}
+
+/* Chip-damage GHOST fill: sits behind the real fill and trails it down after a
+   short delay, so a hit reads as the live bar dropping with a bright chunk
+   draining a beat later. width is set inline (the component eases it via this
+   transition + delay). The mirrored owner bar drains from the right too. */
+.duel-bar-ghost {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, rgba(255, 240, 200, 0.85), rgba(255, 138, 122, 0.8));
+  transition: width 300ms ease-out 120ms;
+}
+.duel-bar.is-owner .duel-bar-ghost {
+  left: auto;
+  right: 0;
+}
 .duel-bar-fill {
+  position: relative;
   height: 100%;
   border-radius: inherit;
   background: linear-gradient(90deg, var(--accent-success), #7be3a8);
@@ -147,28 +262,19 @@
   color: var(--text-muted);
 }
 
-/* ── Center crosshair (combatants only) ─────────────────────────────────── */
+/* ── Center crosshair (combatants only) — DYNAMIC SPREAD (Phase 57) ──────── */
+/* Four ticks orbit a center dot. Their distance from center is driven by the
+   --spread custom property (px) the component animates on a fire edge, so the
+   reticle "blooms" when you shoot and recenters as the kick decays. */
 .duel-crosshair {
   position: absolute;
   top: 50%;
   left: 50%;
-  width: 22px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
   transform: translate(-50%, -50%);
-  opacity: 0.85;
-}
-.duel-crosshair::before,
-.duel-crosshair::after {
-  content: "";
-  position: absolute;
-  background: var(--text-primary);
-  box-shadow: 0 0 2px rgba(0, 0, 0, 0.9);
-}
-.duel-crosshair::before { /* horizontal */
-  top: 50%; left: 0; right: 0; height: 2px; transform: translateY(-50%);
-}
-.duel-crosshair::after { /* vertical */
-  left: 50%; top: 0; bottom: 0; width: 2px; transform: translateX(-50%);
+  opacity: 0.88;
+  --spread: 0px;
 }
 .duel-crosshair-dot {
   position: absolute;
@@ -180,6 +286,121 @@
   background: var(--accent-gold-bright);
   transform: translate(-50%, -50%);
   box-shadow: 0 0 3px rgba(0, 0, 0, 0.9);
+}
+/* The four spread ticks. Base offset (6px) + the dynamic --spread kick. Each
+   tick is a short bar pointing toward the center along its axis. */
+.duel-ch-tick {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  background: var(--text-primary);
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.9);
+}
+.duel-ch-tick.ch-up,
+.duel-ch-tick.ch-down {
+  width: 2px;
+  height: 6px;
+  margin-left: -1px;
+}
+.duel-ch-tick.ch-left,
+.duel-ch-tick.ch-right {
+  width: 6px;
+  height: 2px;
+  margin-top: -1px;
+}
+.duel-ch-tick.ch-up {
+  transform: translate(0, calc(-6px - var(--spread)));
+  margin-top: -6px;
+}
+.duel-ch-tick.ch-down {
+  transform: translate(0, calc(6px + var(--spread)));
+}
+.duel-ch-tick.ch-left {
+  transform: translate(calc(-6px - var(--spread)), 0);
+  margin-left: -6px;
+}
+.duel-ch-tick.ch-right {
+  transform: translate(calc(6px + var(--spread)), 0);
+}
+
+/* ── Center hitmarker (combatants only; flashes on a self-landed hit) ────── */
+.duel-hitmark {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 30px;
+  height: 30px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.duel-hitmark-tick {
+  position: absolute;
+  width: 9px;
+  height: 2px;
+  background: var(--text-primary);
+  box-shadow: 0 0 3px rgba(0, 0, 0, 0.95);
+  border-radius: 1px;
+}
+/* The four ticks form an X around the center. */
+.duel-hitmark-tick.t-tl { top: 4px;  left: 2px;  transform: rotate(45deg); }
+.duel-hitmark-tick.t-tr { top: 4px;  right: 2px; transform: rotate(-45deg); }
+.duel-hitmark-tick.t-bl { bottom: 4px; left: 2px;  transform: rotate(-45deg); }
+.duel-hitmark-tick.t-br { bottom: 4px; right: 2px; transform: rotate(45deg); }
+/* A kill marker is bigger, danger-red, and lingers a touch (own component key). */
+.duel-hitmark.is-kill {
+  width: 40px;
+  height: 40px;
+}
+.duel-hitmark.is-kill .duel-hitmark-tick {
+  width: 13px;
+  height: 3px;
+  background: var(--accent-danger);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .duel-hitmark { animation: duel-hitmark-pop 360ms ease-out both; }
+  .duel-hitmark.is-kill { animation: duel-hitmark-kill 420ms ease-out both; }
+}
+@keyframes duel-hitmark-pop {
+  0%   { opacity: 0; transform: translate(-50%, -50%) scale(1.5); }
+  18%  { opacity: 1; transform: translate(-50%, -50%) scale(0.85); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.1); }
+}
+@keyframes duel-hitmark-kill {
+  0%   { opacity: 0; transform: translate(-50%, -50%) scale(1.7) rotate(0deg); }
+  16%  { opacity: 1; transform: translate(-50%, -50%) scale(0.9) rotate(0deg); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.35) rotate(90deg); }
+}
+
+/* ── Floating damage numbers near the crosshair (self hits) ──────────────── */
+.duel-dmg-wrap {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.duel-dmg-num {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform: translate(-50%, -50%);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 17px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-gold-bright);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
+  --dx: 0px;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .duel-dmg-num { animation: duel-dmg-float 750ms cubic-bezier(0.2, 0.8, 0.3, 1) both; }
+}
+@keyframes duel-dmg-float {
+  0%   { opacity: 0; transform: translate(calc(-50% + var(--dx)), -50%) scale(0.7); }
+  16%  { opacity: 1; transform: translate(calc(-50% + var(--dx)), -120%) scale(1.05); }
+  100% { opacity: 0; transform: translate(calc(-50% + var(--dx)), -360%) scale(0.9); }
 }
 
 /* ── Weapon + ammo readout (bottom-center-ish, above the action bar) ─────── */
@@ -468,9 +689,20 @@
  * REDUCED MOTION — kill every transition/animation introduced above.
  * ───────────────────────────────────────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
-  .duel-bar-fill { transition: none; }
+  .duel-bar-fill,
+  .duel-bar-ghost,
+  .duel-vignette { transition: none; }
+  /* Chip ghost still catches up — it just snaps instead of easing — so a hit
+     still reads as a chunk; it simply doesn't animate. The JS clocks (feed fade,
+     crosshair recenter) self-throttle / skip rAF under reduced motion too. */
   .duel-countdown-num,
-  .duel-card {
+  .duel-card,
+  .duel-feed-row,
+  .duel-hitmark,
+  .duel-hitmark.is-kill,
+  .duel-dmg-num,
+  .duel-bar-track.is-low-self,
+  .duel-vignette.is-critical {
     animation: none !important;
   }
 }

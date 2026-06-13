@@ -35,6 +35,7 @@
 
 import { lazy, Suspense } from "react";
 import { useDuel, type DuelClientState } from "./useDuel";
+import { useDuelSfx } from "./duelSfx";
 import { GFX_TIER, IS_MOBILE, type GfxTier } from "./perf";
 // 2D overlays: normal (eager-within-this-lazy-chunk) imports — they're light and
 // must paint immediately alongside the scene. Authored by Agent C.
@@ -67,6 +68,10 @@ export interface DuelLayerProps {
 // ─────────────────────────────────────────────────────────────────────────────
 export function DuelLayer({ tier = GFX_TIER }: DuelLayerProps): JSX.Element | null {
   const duel = useDuel();
+  // Phase 57: duel SFX layer — called unconditionally (Rules of Hooks); it's a
+  // free no-op while duel.active is false, and plays shots/hits/kills/countdown
+  // off the same feed + firing flags the HUD/scene read.
+  useDuelSfx(duel);
 
   // No duel → render nothing. (useDuel still ran its hooks unconditionally above,
   // so the early null return never violates the Rules of Hooks.)
