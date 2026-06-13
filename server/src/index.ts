@@ -25,6 +25,23 @@ import { computeRent } from "./rent";
 // Phase 52: Rent Gulag duel record (type-only import — erased at compile time,
 // so the duel.ts ↔ index.ts type cycle has no runtime edge).
 import type { ActiveDuel } from "./duel";
+// Phase 54: value imports for the debug duel spinner. `./duel` only TYPE-imports
+// from this file, so this value edge resolves cleanly at runtime (CommonJS).
+import { DUEL_LANDER_HP, ownerSpawnHp } from "./duel";
+// Phase 54: Rent Gulag server runtime. The runtime owns the authoritative
+// 30 Hz tick loop for ONE duel; this file only feeds it validated inputs and
+// (behind the debug guard) spins test duels up. NO rent wiring here (Phase 57).
+import {
+  DuelRuntime,
+  activeDuels,
+  teardownDuel,
+  sanitizeDuelInput,
+  type Combatant,
+  type DuelOutcome,
+} from "./duel-runtime";
+// ARENA_DEFAULT for the debug duel:start descriptor. duel-sim.ts is a PURE
+// module (no socket.io / no runtime), so importing it here adds no side effects.
+import { ARENA_DEFAULT } from "./duel-sim";
 import { simulateDiceRoll, DiceTrajectory } from "./dicephysics";
 import {
   tryBuildHouse,
@@ -587,6 +604,9 @@ function forfeitDisconnected(io: SocketIOServer, room: Room, playerId: string): 
       const wasHost = room.players[idx].isHost;
       room.players.splice(idx, 1);
       if (room.players.length === 0) {
+        // Phase 54: leak-guard chokepoint — clear any live duel's 30 Hz timer
+        // before the room vanishes so no interval is ever stranded.
+        teardownDuel(room.code);
         rooms.delete(room.code);
         playerIdToRoom.delete(playerId);
         return;
@@ -640,6 +660,8 @@ function forfeitDisconnected(io: SocketIOServer, room: Room, playerId: string): 
   broadcastRoomState(io, room.code);
 
   if (room.players.every((p) => p.disconnected)) {
+    // Phase 54: tear down any live duel timer before deleting the room.
+    teardownDuel(room.code);
     rooms.delete(room.code);
     for (const p of room.players) if (p.playerId) playerIdToRoom.delete(p.playerId);
     console.log(`[room] deleted code=${room.code} (all disconnected)`);
@@ -989,6 +1011,18 @@ function checkAchievements(io: SocketIOServer, room: Room, player: GamePlayer): 
 
 function chatMsgId(): string {
   return `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+/** Phase 54: derive a stable 32-bit PRNG seed from a room code so a debug duel
+ *  is reproducible (the duel sim demands a deterministic, non-clock seed). FNV-1a
+ *  over the code's char codes — pure, no clock, no Math.random. */
+function hashRoomSeed(code: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < code.length; i++) {
+    h ^= code.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
 }
 
 function findActivePlayerSocketId(gs: GameState): string | null {
@@ -1986,6 +2020,8 @@ function removePlayerFromRoom(io: SocketIOServer, socketId: string) {
   if (goneId) playerIdToRoom.delete(goneId);
 
   if (room.players.length === 0) {
+    // Phase 54: tear down any live duel timer before deleting the room.
+    teardownDuel(code);
     rooms.delete(code);
     console.log(`[room] deleted code=${code} (empty)`);
     return;
@@ -2878,6 +2914,27 @@ io.on("connection", (socket: Socket) => {
     broadcastRoomState(io, code);
   });
 
+  // -------- Phase 54 (Rent Gulag): hot-path combatant input --------------
+  // The ONLY high-frequency C→S duel message. Fire-and-forget (no ack on the
+  // hot path). It is server-authoritative and anti-cheat hardened HERE:
+  //   - the socket must be in a room that has a live duel,
+  //   - and must be one of that duel's two combatants (spectators dropped),
+  // then `sanitizeDuelInput` clamps move/look + validates weapon/seq before the
+  // runtime even sees it (the pure sim re-sanitizes too — defense in depth).
+  // The runtime coalesces latest-wins and rejects stale seqs internally.
+  socket.on("duel:input", (payload) => {
+    const code = playerSockets.get(socket.id);
+    if (!code) return;
+    const runtime = activeDuels.get(code);
+    if (!runtime) return;
+    // Bind the input to a combatant role; spectator/foreign inputs are dropped.
+    const role = runtime.roleForSocket(socket.id);
+    if (!role) return;
+    const input = sanitizeDuelInput(payload);
+    if (!input) return;
+    runtime.applyInput(role, input);
+  });
+
   // -------- DEBUG: force position (dev only) --------
   // Useful for exercising card-tile landings during browser smoke tests.
   // Disabled in production.
@@ -3031,6 +3088,86 @@ io.on("connection", (socket: Socket) => {
       gs.building[tileIdx] = { houses, mortgaged: cur.mortgaged };
       cb({ ok: true });
       broadcastRoomState(io, code);
+    });
+
+    // Phase 54 debug: spin up a headless DuelRuntime for the caller's room so
+    // the netcode (tick loop, snapshots, input path, win detection) can be
+    // exercised end-to-end WITHOUT the Phase-57 rent incision. Strictly a QA
+    // hook — gated by the same debug guard as the other debug:* handlers. NO
+    // resolveLanding wiring, NO rent: onResolve just logs + broadcasts a
+    // duel:end-style room state so the board re-arms normally.
+    // payload: { tileIdx?, ownerSocketId? } — both optional (sensible defaults).
+    socket.on("debug:start-duel", (payload, ack) => {
+      const cb = typeof ack === "function" ? ack : () => {};
+      const code = playerSockets.get(socket.id);
+      if (!code) return cb({ ok: false, error: "Not in a room" });
+      const room = rooms.get(code);
+      if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
+      const gs = room.gameState;
+
+      // One duel per room (the board is frozen during a duel).
+      if (activeDuels.has(code)) return cb({ ok: false, error: "Duel already active" });
+
+      // Caller is the lander; pick the owner from payload or the first other
+      // connected player. Both must be real, distinct, connected players.
+      const lander = gs.players.find((p) => p.socketId === socket.id && !p.disconnected);
+      if (!lander) return cb({ ok: false, error: "Caller not in game" });
+      const ownerSocketId =
+        typeof payload?.ownerSocketId === "string" ? payload.ownerSocketId : null;
+      const ownerP = ownerSocketId
+        ? gs.players.find((p) => p.socketId === ownerSocketId && !p.disconnected)
+        : gs.players.find((p) => p.socketId !== socket.id && !p.disconnected);
+      if (!ownerP) return cb({ ok: false, error: "Need a second connected player" });
+      if (ownerP.socketId === lander.socketId) return cb({ ok: false, error: "Owner must differ from lander" });
+
+      // Owner HP scales off whatever is built on tileIdx (default 0 → base HP).
+      const tileIdxRaw = Number(payload?.tileIdx);
+      const tileIdx =
+        Number.isInteger(tileIdxRaw) && tileIdxRaw >= 0 && tileIdxRaw < NUM_TILES ? tileIdxRaw : 0;
+      const ownerMaxHp = ownerSpawnHp(gs.building, tileIdx);
+
+      const landerC: Combatant = {
+        role: "lander",
+        socketId: lander.socketId,
+        playerId: lander.playerId ?? lander.socketId,
+      };
+      const ownerC: Combatant = {
+        role: "owner",
+        socketId: ownerP.socketId,
+        playerId: ownerP.playerId ?? ownerP.socketId,
+      };
+
+      const runtime = new DuelRuntime({
+        io,
+        roomCode: code,
+        lander: landerC,
+        owner: ownerC,
+        landerMaxHp: DUEL_LANDER_HP,
+        ownerMaxHp,
+        // Deterministic seed from the room code so a debug duel is reproducible
+        // (never a clock). Simple stable hash of the 6-char code.
+        seed: hashRoomSeed(code),
+        onResolve: (outcome: DuelOutcome) => {
+          // Phase 54 has NO rent flow: just log the result and re-broadcast the
+          // (unchanged) room state. Phase 57 replaces this with resolveDuel.
+          console.log(
+            `[duel] debug duel in room ${code} resolved: winner=${outcome.winner} ` +
+              `reason=${outcome.reason} tick=${outcome.tick}`,
+          );
+          broadcastRoomState(io, code);
+        },
+      });
+      activeDuels.set(code, runtime);
+
+      // Tell the whole room a duel has started so renderers can spawn.
+      io.to(code).emit("duel:start", {
+        roomCode: code,
+        tileIdx,
+        arenaId: ARENA_DEFAULT.id,
+        lander: { socketId: landerC.socketId, name: lander.name, maxHp: DUEL_LANDER_HP },
+        owner: { socketId: ownerC.socketId, name: ownerP.name, maxHp: ownerMaxHp },
+      });
+      cb({ ok: true, roomCode: code });
     });
   }
 
