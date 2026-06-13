@@ -46,6 +46,10 @@ import {
   DUEL_MAX_MS,
   DUEL_ROUND_MS,
   DUEL_COUNTDOWN_MS,
+  DUEL_INPUT_SILENCE_MS,
+  DUEL_DECAY_HP_PER_SEC,
+  DUEL_IDLE_MS,
+  DUEL_DISCONNECT_GRACE_MS,
 } from "./duel";
 import {
   DUEL_DT,
@@ -74,8 +78,13 @@ const TICK_MS = 1000 / DUEL_TICK_HZ;
 /** Why a duel ended — passed verbatim to `onResolve` and folded into the
  *  reliable `duel:end` event. `hp` = a fighter reached 0; `timeout` = the round
  *  deadline elapsed and HP-fraction decided it; `cap` = the DUEL_MAX_MS hard
- *  watchdog fired (owner-favored). Phase 57 maps the winner onto rent. */
-export type DuelEndReason = "hp" | "timeout" | "cap";
+ *  watchdog fired (owner-favored); `idle` = a combatant went input-silent past
+ *  DUEL_IDLE_MS and forfeited; `disconnect` = a combatant's socket dropped and
+ *  the DUEL_DISCONNECT_GRACE_MS grace expired without a rejoin. For `idle` and
+ *  `disconnect` the LOSER is the silent/absent fighter; the winner is the other
+ *  role (both-gone resolves to owner — see checkDeadlines). Phase 57 maps the
+ *  winner onto rent (lander wins → waived, owner wins → paid). */
+export type DuelEndReason = "hp" | "timeout" | "cap" | "idle" | "disconnect";
 
 /** The outcome handed to `onResolve`. `winner` is a role (never a socketId) so
  *  the runtime stays identity-agnostic; the caller maps role→player. */
@@ -139,8 +148,16 @@ interface DuelStatePayload extends Omit<WireSnapshot, "fighters"> {
 // ─────────────────────────────────────────────────────────────────────────────
 export class DuelRuntime {
   readonly roomCode: string;
+  // Combatant identity records. `socketId` is MUTABLE (Phase 58 rejoin remap);
+  // the runtime keys everything by ROLE, so a remap touches only `socketId`.
   readonly lander: Combatant;
   readonly owner: Combatant;
+
+  /** Sockets currently spectating this duel. NOT used for broadcast (we emit to
+   *  the whole room), but Phase 58's rejoin remap patches it so a reconnecting
+   *  spectator's new socket id replaces the old one — keeping the set an honest
+   *  view of "who is watching" for any future targeted emit (duel:catchup). */
+  readonly spectators: Set<string> = new Set();
 
   private readonly io: SocketIOServer;
   private readonly onResolve: (outcome: DuelOutcome) => void;
@@ -165,9 +182,12 @@ export class DuelRuntime {
 
   private phase: "countdown" | "live" | "ending" = "countdown";
 
-  /** Wall-clock anchors (runtime-only — never fed into the sim). */
-  private readonly startedAt: number;
-  private readonly roundDeadlineAt: number;
+  /** Wall-clock anchors (runtime-only — never fed into the sim). Phase 57 reads
+   *  `startedAt`/`roundDeadlineAt`/`arenaId`/the spawn HPs to seed the coarse,
+   *  serializable `gs.activeDuel` summary (which rides lobby:state + survives
+   *  rejoin) so the two truths agree on the same clock/arena/HP from tick 0. */
+  readonly startedAt: number;
+  readonly roundDeadlineAt: number;
   private readonly hardCapAt: number;
 
   /** Fixed-step accumulator (ms). Real elapsed time is added here; whole
@@ -181,6 +201,22 @@ export class DuelRuntime {
    *  any in-flight tick from doing more work. */
   private resolved = false;
 
+  // ── Phase 58: input-silence + disconnect tracking (per role) ───────────────
+  /** Wall-clock ms of the last ACCEPTED input per role. Seeded to `startedAt`
+   *  so the silence clock only starts running once the duel begins (a fighter
+   *  isn't punished for not having sent input in the first frame). DRIVEN OFF
+   *  INPUT, NOT the socket event — the silence detector is the real liveness
+   *  signal (the socket `disconnect` lags ~25 s behind a true drop). */
+  private readonly lastInputAt: { lander: number; owner: number };
+  /** Wall-clock ms a combatant's SOCKET was reported dropped (index.ts →
+   *  onCombatantDisconnect), or null while connected. When set, a SHORTER
+   *  explicit disconnect-grace runs in parallel with the silence clock; a rejoin
+   *  (remapCombatantSocket → markReconnected) clears it and resumes the fight. */
+  private readonly disconnectedAt: { lander: number | null; owner: number | null } = {
+    lander: null,
+    owner: null,
+  };
+
   constructor(cfg: DuelRuntimeConfig) {
     this.io = cfg.io;
     this.roomCode = cfg.roomCode;
@@ -193,6 +229,9 @@ export class DuelRuntime {
     const now = Date.now();
     this.startedAt = now;
     this.lastNowMs = now;
+    // Seed both silence clocks to start: a fighter's silence is measured from
+    // the duel's start, not from process boot.
+    this.lastInputAt = { lander: now, owner: now };
     // Countdown is purely cosmetic spawn-protection in Phase 54 (combat starts
     // after it); the round/hard-cap clocks both start ticking from creation so
     // a stalled countdown can't extend the duel past its hard cap.
@@ -220,6 +259,33 @@ export class DuelRuntime {
     this.broadcastSnapshot();
   }
 
+  // ── COARSE-SUMMARY ACCESSORS (read by Phase 57's beginDuel) ────────────────
+  /** Arena id the sim was built with — the single source of truth for the
+   *  serializable summary + the renderer spawn descriptor. */
+  get arenaId(): string {
+    return this.sim.arena.id;
+  }
+  /** Authoritative spawn HP per role (already scaled at construction). Phase 57
+   *  copies these into the coarse summary's max/seed HP so the reconnect-seed
+   *  HP can never disagree with the sim's starting HP. */
+  get landerMaxHp(): number {
+    return this.sim.fighters.lander.maxHp;
+  }
+  get ownerMaxHp(): number {
+    return this.sim.fighters.owner.maxHp;
+  }
+  /** Live authoritative HP for a role. Exposed for Phase 58 tests (and any
+   *  future reconnect-seed re-stamp) to assert HP is PRESERVED across a rejoin
+   *  remap — the runtime never resets HP on a socket remap. */
+  hpFor(role: DuelRole): number {
+    return this.sim.fighters[role].hp;
+  }
+  /** Whether a role's combatant is currently flagged disconnected (its socket
+   *  was reported dropped and no rejoin has cleared it). Exposed for tests. */
+  isDisconnected(role: DuelRole): boolean {
+    return this.disconnectedAt[role] !== null;
+  }
+
   // ── INPUT (called from the index.ts `duel:input` handler) ──────────────────
   /**
    * Feed a validated input for `role`. The handler in index.ts is responsible
@@ -235,6 +301,10 @@ export class DuelRuntime {
     if (input.seq <= this.seenSeq[role]) return false;
     this.seenSeq[role] = input.seq;
     this.pendingInput[role] = input;
+    // Phase 58: a fresh input is the liveness heartbeat — reset the silence
+    // clock for this role. A still-connected-but-rejoined combatant proves
+    // liveness simply by resuming input (no separate "I'm back" signal needed).
+    this.lastInputAt[role] = Date.now();
     return true;
   }
 
@@ -244,6 +314,62 @@ export class DuelRuntime {
     if (socketId === this.lander.socketId) return "lander";
     if (socketId === this.owner.socketId) return "owner";
     return null;
+  }
+
+  /** Which role, if any, this STABLE playerId is. Identity survives a rejoin
+   *  (socketId changes, playerId does not), so this is the right key for the
+   *  disconnect/reconnect hooks index.ts drives. */
+  roleForPlayer(playerId: string): DuelRole | null {
+    if (playerId === this.lander.playerId) return "lander";
+    if (playerId === this.owner.playerId) return "owner";
+    return null;
+  }
+
+  // ── Phase 58: DISCONNECT / RECONNECT / REMAP HOOKS (driven by index.ts) ─────
+  /**
+   * A combatant's SOCKET dropped (index.ts `markDisconnected` saw the socket
+   * leave while this duel is live). Freeze+decay starts immediately (isSilent
+   * returns true for a disconnected role) and the SHORTER disconnect-grace
+   * (DUEL_DISCONNECT_GRACE_MS) begins; if the player doesn't rejoin within it
+   * they forfeit by "disconnect". Keyed by stable playerId. Idempotent.
+   */
+  onCombatantDisconnect(playerId: string): void {
+    if (this.resolved) return;
+    const role = this.roleForPlayer(playerId);
+    if (!role) return;
+    if (this.disconnectedAt[role] === null) this.disconnectedAt[role] = Date.now();
+  }
+
+  /**
+   * A combatant rejoined inside the grace (index.ts `remapSocketId` saw the
+   * lobby:rejoin for this playerId). Cancel the disconnect-grace and reset the
+   * silence clock so the fight resumes at preserved HP/position — the runtime
+   * kept the role record's HP the whole time. Keyed by stable playerId.
+   */
+  markReconnected(playerId: string): void {
+    if (this.resolved) return;
+    const role = this.roleForPlayer(playerId);
+    if (!role) return;
+    this.disconnectedAt[role] = null;
+    // Treat the rejoin as fresh liveness so decay/forfeit clocks restart clean.
+    this.lastInputAt[role] = Date.now();
+  }
+
+  /**
+   * Rewrite every reference to `oldSocketId` (a combatant's old socket, or a
+   * spectator's) to `newSocketId` after a lobby:rejoin. The runtime keys
+   * combatants by ROLE, so only the `Combatant.socketId` field changes — all
+   * HP/position/ammo state is preserved. Also migrates the spectators set. The
+   * stable playerId is untouched. Returns the affected role, or null (spectator
+   * / unknown). index.ts calls this from `remapSocketId`.
+   */
+  remapCombatantSocket(oldSocketId: string, newSocketId: string): DuelRole | null {
+    if (oldSocketId === newSocketId) return this.roleForSocket(newSocketId);
+    if (this.spectators.delete(oldSocketId)) this.spectators.add(newSocketId);
+    let role: DuelRole | null = null;
+    if (this.lander.socketId === oldSocketId) { this.lander.socketId = newSocketId; role = "lander"; }
+    if (this.owner.socketId === oldSocketId) { this.owner.socketId = newSocketId; role = "owner"; }
+    return role;
   }
 
   // ── TICK DRIVER ────────────────────────────────────────────────────────────
@@ -279,7 +405,16 @@ export class DuelRuntime {
       this.broadcastSnapshot();
       return;
     }
-    if (this.phase === "countdown") this.phase = "live";
+    if (this.phase === "countdown") {
+      this.phase = "live";
+      // Phase 58 review fix: re-seed the input-silence clocks at the LIVE start.
+      // Clients send no duel:input during the countdown, so without this both
+      // fighters would already be past DUEL_INPUT_SILENCE_MS (1.5s) when the
+      // 3s countdown ends → instant decay at the bell. Silence is only
+      // meaningful once the fight is actually live.
+      this.lastInputAt.lander = now;
+      this.lastInputAt.owner = now;
+    }
 
     // Drain whole fixed steps. Each step gets a FRESH coalesced input snapshot
     // and is fed exactly DUEL_DT — never the measured frame time.
@@ -293,10 +428,82 @@ export class DuelRuntime {
 
     if (this.resolved) return; // stepOnce already broadcast + resolved
 
+    // Phase 58: bleed any input-silent / disconnected fighter (freeze+decay). A
+    // silent fighter already moves like an idle one (missing input = null), so
+    // the only extra effect is HP decay so stalling can never out-last fighting.
+    // A KO from decay ends the duel right here (reason "hp" via stepless KO).
+    if (this.applySilenceDecay(now)) return;
+
     // Lifecycle clocks (checked even if no step ran, e.g. extreme starvation).
     if (this.checkDeadlines(now)) return;
 
     if (stepped) this.broadcastSnapshot();
+  }
+
+  /**
+   * Phase 58: freeze+decay. A fighter is "silent" if no input arrived for
+   * DUEL_INPUT_SILENCE_MS, or its socket was reported dropped. Silent fighters
+   * bleed DUEL_DECAY_HP_PER_SEC (runtime-authoritative HP write — like gas-creep,
+   * NOT a sim-deterministic op; the client renders HP off the next snapshot). If
+   * decay drives a fighter to 0 HP we resolve as a normal KO ("hp") so the
+   * money/feed path is identical to dying in combat. Returns true if it resolved.
+   *
+   * Only runs during the live phase (post-countdown, pre-resolution).
+   */
+  private applySilenceDecay(now: number): boolean {
+    if (this.phase !== "live") return false;
+    const decayPerTick = DUEL_DECAY_HP_PER_SEC * (TICK_MS / 1000);
+    let bled = false;
+    for (let i = 0; i < ROLE_ORDER.length; i++) {
+      const role = ROLE_ORDER[i];
+      if (!this.isSilent(role, now)) continue;
+      const f = this.sim.fighters[role];
+      if (!f.alive || f.hp <= 0) continue;
+      const before = f.hp;
+      f.hp = Math.max(0, f.hp - decayPerTick);
+      bled = true;
+      const dmg = Math.round((before - f.hp) * 10) / 10;
+      if (dmg > 0) {
+        const attacker: DuelRole = role === "lander" ? "owner" : "lander";
+        this.emitEvent({
+          kind: "hit",
+          tick: this.sim.tick,
+          attacker,
+          target: role,
+          damage: dmg,
+          targetHp: Math.max(0, Math.ceil(f.hp)),
+        });
+      }
+      if (f.hp <= 0) {
+        f.alive = false;
+        const winner: DuelRole = role === "lander" ? "owner" : "lander";
+        this.sim.winner = winner;
+        this.emitEvent({ kind: "kill", tick: this.sim.tick, attacker: winner, target: role });
+        this.resolve(winner, "hp");
+        return true;
+      }
+    }
+    if (bled) this.broadcastSnapshot();
+    return false;
+  }
+
+  /** True if `role` has been input-silent past DUEL_INPUT_SILENCE_MS, OR its
+   *  socket was reported dropped (which is also a kind of silence we trust
+   *  immediately). Drives the freeze+decay. */
+  private isSilent(role: DuelRole, now: number): boolean {
+    if (this.disconnectedAt[role] !== null) return true;
+    return now - this.lastInputAt[role] >= DUEL_INPUT_SILENCE_MS;
+  }
+
+  /** True if `role` has crossed the FORFEIT threshold: its disconnect-grace
+   *  elapsed (DUEL_DISCONNECT_GRACE_MS from the socket drop) OR it has been
+   *  input-silent past DUEL_IDLE_MS. Never true outside the live phase — a
+   *  fighter can't forfeit during the spawn-protection countdown. */
+  private isForfeit(role: DuelRole, now: number): boolean {
+    if (this.phase !== "live") return false;
+    const dcAt = this.disconnectedAt[role];
+    if (dcAt !== null && now - dcAt >= DUEL_DISCONNECT_GRACE_MS) return true;
+    return now - this.lastInputAt[role] >= DUEL_IDLE_MS;
   }
 
   /** Advance the pure sim by exactly one DUEL_DT tick, diff for discrete events
@@ -351,10 +558,44 @@ export class DuelRuntime {
     }
   }
 
-  /** Round-deadline and hard-cap watchdogs. Returns true if the duel resolved.
-   *  Deadline → higher HP-fraction wins (exact tie → owner, "the house wins").
-   *  Hard cap → owner wins outright (defender held → rent paid). */
+  /** Forfeit + round-deadline + hard-cap watchdogs. Returns true if the duel
+   *  resolved. Checked in priority order:
+   *    1. BOTH combatants forfeit-eligible (both disconnect-grace expired, OR
+   *       both idle past DUEL_IDLE_MS) → owner wins ("disconnect"/"idle"),
+   *       matching "owner absent originally → charge rent" (the house collects).
+   *    2. ONE combatant forfeits → the OTHER role wins. Disconnect-grace
+   *       (DUEL_DISCONNECT_GRACE_MS from the socket drop) is the shorter, explicit
+   *       path; input-silence (DUEL_IDLE_MS) is the catch-all that also covers a
+   *       connected-but-AFK fighter the disconnect event never fired for.
+   *    3. Hard cap (DUEL_MAX_MS) → owner wins outright (defender held → rent paid).
+   *    4. Round deadline → higher HP-fraction wins (exact tie → owner).
+   *  The forfeit checks sit FIRST so a silent/dropped fighter is decided promptly
+   *  and can never ride the clock to the (owner-favored) timeout to dodge a loss
+   *  it would otherwise take by dying. */
   private checkDeadlines(now: number): boolean {
+    const landerForfeit = this.isForfeit("lander", now);
+    const ownerForfeit = this.isForfeit("owner", now);
+    if (landerForfeit && ownerForfeit) {
+      // Both gone → owner wins (rent paid), per the "owner absent → charge" rule.
+      // Reason favors disconnect when a socket actually dropped.
+      const reason: DuelEndReason =
+        this.disconnectedAt.lander !== null || this.disconnectedAt.owner !== null
+          ? "disconnect"
+          : "idle";
+      this.resolve("owner", reason);
+      return true;
+    }
+    if (landerForfeit) {
+      // Lander forfeits → owner wins → rent PAID (a quitting/idling lander pays,
+      // never cheaper than dying — closes the rage-quit-to-dodge exploit).
+      this.resolve("owner", this.disconnectedAt.lander !== null ? "disconnect" : "idle");
+      return true;
+    }
+    if (ownerForfeit) {
+      // Owner forfeits → lander wins → rent WAIVED.
+      this.resolve("lander", this.disconnectedAt.owner !== null ? "disconnect" : "idle");
+      return true;
+    }
     if (now >= this.hardCapAt) {
       this.resolve("owner", "cap");
       return true;

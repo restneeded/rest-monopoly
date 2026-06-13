@@ -27,7 +27,8 @@ import { computeRent } from "./rent";
 import type { ActiveDuel } from "./duel";
 // Phase 54: value imports for the debug duel spinner. `./duel` only TYPE-imports
 // from this file, so this value edge resolves cleanly at runtime (CommonJS).
-import { DUEL_LANDER_HP, ownerSpawnHp } from "./duel";
+// Phase 57 adds DUEL_MAX_CONCURRENT (the shouldDuel admission cap).
+import { DUEL_LANDER_HP, DUEL_MAX_CONCURRENT, ownerSpawnHp } from "./duel";
 // Phase 54: Rent Gulag server runtime. The runtime owns the authoritative
 // 30 Hz tick loop for ONE duel; this file only feeds it validated inputs and
 // (behind the debug guard) spins test duels up. NO rent wiring here (Phase 57).
@@ -39,9 +40,6 @@ import {
   type Combatant,
   type DuelOutcome,
 } from "./duel-runtime";
-// ARENA_DEFAULT for the debug duel:start descriptor. duel-sim.ts is a PURE
-// module (no socket.io / no runtime), so importing it here adds no side effects.
-import { ARENA_DEFAULT } from "./duel-sim";
 import { simulateDiceRoll, DiceTrajectory } from "./dicephysics";
 import {
   tryBuildHouse,
@@ -511,6 +509,9 @@ function isValidPlayerIdShape(raw: unknown): raw is string {
  *   - room.gameState.pendingPayment.{debtorId, creditor (if not "bank")}
  *   - room.gameState.pendingTrade.{proposerId, targetId}
  *   - room.gameState.winnerId
+ *   - room.gameState.activeDuel.{landerSocketId, ownerSocketId}   (Phase 58)
+ *   - the LIVE DuelRuntime (activeDuels.get(code)): combatant socketId +
+ *     spectators set, and a markReconnected to resume the fight (Phase 58)
  *   - global playerSockets map
  */
 function remapSocketId(room: Room, oldId: string, newId: string): void {
@@ -549,6 +550,26 @@ function remapSocketId(room: Room, oldId: string, newId: string): void {
       if (gs.pendingTrade.targetId === oldId) gs.pendingTrade.targetId = newId;
     }
     if (gs.winnerId === oldId) gs.winnerId = newId;
+    // Phase 58: rewrite the COARSE, serializable duel summary so a reconnecting
+    // combatant stays addressed correctly on the wire (this rides lobby:state).
+    if (gs.activeDuel) {
+      if (gs.activeDuel.landerSocketId === oldId) gs.activeDuel.landerSocketId = newId;
+      if (gs.activeDuel.ownerSocketId === oldId) gs.activeDuel.ownerSocketId = newId;
+    }
+  }
+
+  // Phase 58: reach into the LIVE runtime — keyed by ROLE, so only the
+  // combatant's socketId field (and the spectators set) changes; HP/position are
+  // preserved. If the remapped socket is a combatant, mark them RECONNECTED so
+  // the runtime cancels its disconnect-grace and the fight resumes at preserved
+  // HP. The stable playerId never changes, so role is unaffected.
+  const runtime = activeDuels.get(room.code);
+  if (runtime) {
+    const role = runtime.remapCombatantSocket(oldId, newId);
+    if (role) {
+      const gp = room.gameState?.players.find((p) => p.socketId === newId);
+      if (gp?.playerId) runtime.markReconnected(gp.playerId);
+    }
   }
 
   if (playerSockets.get(oldId) === room.code) playerSockets.delete(oldId);
@@ -560,6 +581,17 @@ function remapSocketId(room: Room, oldId: string, newId: string): void {
  * Does NOT auto-bankrupt or advance the turn — those are forfeit-time effects
  * deferred to `forfeitDisconnected` when the timer fires. Idempotent: a second
  * call (e.g. another connection drop while still in grace) re-arms the timer.
+ *
+ * Phase 58 — DUEL-AWARE: if a duel is live for this room (turnPhase==='dueling'
+ * or a runtime is registered) AND the dropped playerId is one of the two
+ * combatants, notify the runtime (`onCombatantDisconnect`) so it freezes+decays
+ * that fighter and arms its OWN shorter disconnect-grace. The slow ~60 s board
+ * REJOIN_GRACE forfeit timer is STILL armed (it governs whether the player keeps
+ * their seat in the GAME afterward), but `forfeitDisconnected` will NOT resolve
+ * or strand the duel — the runtime's own short grace decides the fight first,
+ * and `forfeitDisconnected`'s backstop only steps in if the duel somehow outlives
+ * it (resolving it deterministically before the board cleanup). A combatant is
+ * thus never double-penalized: absence is decided once, by the duel.
  */
 function markDisconnected(io: SocketIOServer, room: Room, playerId: string): void {
   const lobbyP = room.players.find((p) => p.playerId === playerId);
@@ -569,6 +601,13 @@ function markDisconnected(io: SocketIOServer, room: Room, playerId: string): voi
   if (room.gameState) {
     const gp = room.gameState.players.find((p) => p.playerId === playerId);
     if (gp) gp.disconnected = true;
+  }
+  // Phase 58: tell a live duel one of its combatants just dropped. The runtime
+  // decides the fight on ITS short grace; the board REJOIN_GRACE below still
+  // arms for seat-keeping but defers to the duel (forfeitDisconnected backstop).
+  const runtime = activeDuels.get(room.code);
+  if (runtime && runtime.roleForPlayer(playerId)) {
+    runtime.onCombatantDisconnect(playerId);
   }
   // Reset any pending forfeit timer; reschedule fresh.
   const existing = disconnectTimers.get(playerId);
@@ -604,10 +643,9 @@ function forfeitDisconnected(io: SocketIOServer, room: Room, playerId: string): 
       const wasHost = room.players[idx].isHost;
       room.players.splice(idx, 1);
       if (room.players.length === 0) {
-        // Phase 54: leak-guard chokepoint — clear any live duel's 30 Hz timer
-        // before the room vanishes so no interval is ever stranded.
-        teardownDuel(room.code);
-        rooms.delete(room.code);
+        // Phase 58: single teardown chokepoint — clears any live duel's 30 Hz
+        // timer + the board AFK timer before the room vanishes.
+        teardownRoom(room.code);
         playerIdToRoom.delete(playerId);
         return;
       }
@@ -619,6 +657,30 @@ function forfeitDisconnected(io: SocketIOServer, room: Room, playerId: string): 
   }
   const gs = room.gameState;
   const gp = gs.players.find((p) => p.playerId === playerId);
+
+  // Phase 58 BACKSTOP: if the slow board grace fires while a duel is STILL live
+  // for this room and this player is a combatant, resolve the duel first so the
+  // room can never be stranded in "dueling" forever. The runtime's own short
+  // disconnect-grace normally fires long before this (DUEL_DISCONNECT_GRACE_MS ≪
+  // REJOIN_GRACE_MS), but a torn-down-runtime-without-resolution edge (or a test
+  // shrinking REJOIN_GRACE below the duel grace) must still terminate cleanly.
+  // The disconnector LOSES: lander-DC → owner wins → rent paid; owner-DC →
+  // lander wins → rent waived. teardownDuel first (clears any lingering timer),
+  // then resolveDuel (idempotent — a no-op if the runtime already resolved).
+  if (gs.turnPhase === "dueling" && gs.activeDuel) {
+    const duel = gs.activeDuel;
+    const combatant =
+      duel.landerPlayerId === playerId
+        ? "lander"
+        : duel.ownerPlayerId === playerId
+        ? "owner"
+        : null;
+    if (combatant) {
+      teardownDuel(room.code);
+      // Disconnector loses → the OTHER role wins.
+      resolveDuel(io, room, combatant === "lander" ? "owner-won" : "lander-won", "disconnect");
+    }
+  }
 
   if (gp && gs.pendingPayment && gs.pendingPayment.debtorId === gp.socketId) {
     const events = gs.lastMove?.events ?? [];
@@ -660,9 +722,8 @@ function forfeitDisconnected(io: SocketIOServer, room: Room, playerId: string): 
   broadcastRoomState(io, room.code);
 
   if (room.players.every((p) => p.disconnected)) {
-    // Phase 54: tear down any live duel timer before deleting the room.
-    teardownDuel(room.code);
-    rooms.delete(room.code);
+    // Phase 58: single teardown chokepoint (duel interval + AFK timer + delete).
+    teardownRoom(room.code);
     for (const p of room.players) if (p.playerId) playerIdToRoom.delete(p.playerId);
     console.log(`[room] deleted code=${room.code} (all disconnected)`);
   }
@@ -713,6 +774,23 @@ function clearAfkTimer(code: string): void {
 }
 
 /**
+ * Phase 58: the SINGLE chokepoint for deleting a room. Every site that drops a
+ * room funnels through here so a vanishing room can NEVER strand a 30 Hz duel
+ * interval or a board AFK timer:
+ *   - teardownDuel(code): clears the live runtime's interval + any duel timers
+ *     and removes the activeDuels entry (idempotent / no-op if no duel),
+ *   - clearAfkTimer(code): clears the board AFK timer + its expiry bookkeeping,
+ *   - rooms.delete(code).
+ * Idempotent and safe to call for an unknown room. (Caller still removes the
+ * relevant playerIdToRoom entries — those are per-player, not per-room.)
+ */
+function teardownRoom(code: string): void {
+  teardownDuel(code);
+  clearAfkTimer(code);
+  rooms.delete(code);
+}
+
+/**
  * Decide whether a room currently *wants* an armed AFK timer, and emit
  * `turn:timer` accordingly. Called from broadcastRoomState so every state
  * mutation re-evaluates implicitly. Cancellation rules:
@@ -740,6 +818,11 @@ function evaluateAfkTimer(io: SocketIOServer, code: string): void {
     !active.bankrupt &&
     !gs.pendingPayment &&
     !gs.pendingTrade &&
+    // Phase 57 freeze: during a duel the whole board (turn loop + AFK clock) is
+    // frozen. `"dueling"` is already absent from AFK_AUTO_PHASES, but guard the
+    // live-runtime registry too so even a stale timer can never re-arm mid-duel.
+    gs.turnPhase !== "dueling" &&
+    !activeDuels.has(code) &&
     AFK_AUTO_PHASES.has(gs.turnPhase);
 
   if (!shouldArm) {
@@ -782,6 +865,10 @@ function fireAfkAutoAction(io: SocketIOServer, room: Room): void {
   if (!room.gameState) return;
   const gs = room.gameState;
   if (gs.phase === "finished") return;
+  // Phase 57 freeze: never auto-act during a duel (the board is frozen for the
+  // whole room until resolveDuel restores the turn phase). Belt-and-suspenders
+  // alongside the AFK_AUTO_PHASES omission of "dueling".
+  if (gs.turnPhase === "dueling" || activeDuels.has(room.code)) return;
   const player = gs.players[gs.currentTurnIdx];
   if (!player || player.disconnected || player.bankrupt) return;
   if (gs.pendingPayment || gs.pendingTrade) return;
@@ -1097,6 +1184,9 @@ function initGameState(players: Player[]): GameState {
 let moveSeqCounter = 0;
 let cardSeqCounter = 0;
 let tradeIdCounter = 0;
+// Phase 57: monotonic per-process duel seq, stamped onto gs.activeDuel.seq so a
+// client can detect a fresh duel (the lastMove.seq idiom).
+let duelSeqCounter = 0;
 
 // ---- Phase 8: payment / bankruptcy / trade helpers ----------------------
 
@@ -1933,6 +2023,25 @@ function resolveLanding(gs: GameState, room?: Room, io?: SocketIOServer): boolea
     if (ownerP && rent > 0) {
       const tag = ovr ? " (card)" : "";
       const reason = `rent on ${tile.name}${tag}`;
+      // Phase 57 (Rent Gulag) GATE — in FRONT of the unchanged charge. If
+      // eligible, the lander fights the owner instead of paying immediately;
+      // the turn is PARKED at "dueling" (return false, exactly like awaiting-
+      // buy-decision) and resolveDuel later either waives the rent (lander won)
+      // or replays the SAME tryDeductOrPend below (owner won). `rent` here is
+      // the frozen, override-aware value — NEVER recomputed in the duel path.
+      if (shouldDuel(gs, room, player, ownerP, tileIdx, io)) {
+        beginDuel(io!, room!, gs, {
+          tileIdx,
+          landerSocketId: player.socketId,
+          ownerSocketId: ownerP.socketId,
+          rent,
+          reason,
+        });
+        gs.turnPhase = "dueling";
+        events.push(`${player.name} entered the Gulag against ${ownerP.name} over ${tile.name}!`);
+        return false; // turn parked — resolveDuel resumes it when the duel ends
+      }
+      // ---- unchanged existing rent path ----
       if (tryDeductOrPend(gs, player, rent, ownerP.socketId, reason, room, io)) {
         events.push(`${player.name} paid $${rent} rent to ${ownerP.name}${tag}`);
         return true;
@@ -2031,9 +2140,8 @@ function removePlayerFromRoom(io: SocketIOServer, socketId: string) {
   if (goneId) playerIdToRoom.delete(goneId);
 
   if (room.players.length === 0) {
-    // Phase 54: tear down any live duel timer before deleting the room.
-    teardownDuel(code);
-    rooms.delete(code);
+    // Phase 58: single teardown chokepoint (duel interval + AFK timer + delete).
+    teardownRoom(code);
     console.log(`[room] deleted code=${code} (empty)`);
     return;
   }
@@ -2085,6 +2193,236 @@ function finalizeTurn(gs: GameState) {
     // Reset the new active player's doubles counter so they start fresh.
     gs.players[nextIdx].doublesInARow = 0;
   }
+}
+
+// ---- Phase 57 (Rent Gulag): the rent incision ----------------------------
+//
+// The duel is a GATE in front of the UNCHANGED rent charge, not a replacement.
+// `shouldDuel` decides eligibility; `beginDuel` spins up the runtime + parks the
+// turn at "dueling"; `resolveDuel` (the runtime's onResolve) either WAIVES rent
+// (lander won) or replays the SAME tryDeductOrPend (owner won) so card-rent /
+// mortgage-zeroing / the awaiting-payment fallback / the bankruptcy cascade all
+// behave byte-for-byte as they do without a duel.
+
+/**
+ * Eligibility for the Rent Gulag. Returns true ONLY when a real, present,
+ * solvent, distinct owner is collecting >0 rent and the concurrency cap has
+ * headroom. Every false branch falls through to the UNCHANGED rent charge —
+ * money is always safe. Because the only caller sits inside resolveLanding's
+ * `if (ownerP && rent > 0)` block, the `rent === 0` / unowned / owner-is-bank /
+ * owner-is-lander cases already can't reach here; the re-guards below are
+ * defensive (and keep `shouldDuel` correct if ever called elsewhere).
+ */
+function shouldDuel(
+  gs: GameState,
+  room: Room | undefined,
+  lander: GamePlayer,
+  ownerP: GamePlayer | undefined,
+  tileIdx: number,
+  io?: SocketIOServer,
+): boolean {
+  // Room-less / io-less calls (rent.test's pure computeRent path, afk.test's
+  // unowned-railroad path) keep the legacy rent behavior — no duel.
+  if (!room || !io) return false;
+  if (!ownerP) return false;
+  if (ownerP.socketId === lander.socketId) return false; // owner is the lander
+  if (ownerP.bankrupt) return false; // owner being liquidated → charge rent
+  if (ownerP.disconnected) return false; // owner absent → charge rent (spec skip)
+  if (gs.building[tileIdx]?.mortgaged) return false; // computeRent already 0; explicit-safe
+  if (activeDuels.size >= DUEL_MAX_CONCURRENT) return false; // admission guard → rent
+  return true;
+}
+
+/**
+ * Spin up the authoritative DuelRuntime for `room`, set the coarse serializable
+ * `gs.activeDuel` summary, park the turn at "dueling", and wire the runtime's
+ * onResolve to `resolveDuel`. The runtime owns the 30 Hz tick loop + the
+ * duel:start/state/event broadcasts; this just builds it and records the coarse
+ * truth that rides lobby:state and survives rejoin.
+ *
+ * `rent` and `reason` are FROZEN here (override-aware, computed by resolveLanding
+ * BEFORE this call) and charged VERBATIM on an owner-win — never recomputed.
+ *
+ * `landerGetsBonusTurn` is SNAPSHOTTED from lander.doublesInARow at entry (the
+ * stress-test blocker): lastMove stays live + stale for the whole 60-90s duel,
+ * so resolveDuel MUST honor this snapshot, never live lastMove/doublesInARow.
+ */
+function beginDuel(
+  io: SocketIOServer,
+  room: Room,
+  gs: GameState,
+  args: {
+    tileIdx: number;
+    landerSocketId: string;
+    ownerSocketId: string;
+    rent: number;
+    reason: string;
+  },
+): void {
+  const { tileIdx, landerSocketId, ownerSocketId, rent, reason } = args;
+  const lander = gs.players.find((p) => p.socketId === landerSocketId);
+  const ownerP = gs.players.find((p) => p.socketId === ownerSocketId);
+  const tile = TILES[tileIdx];
+
+  const landerC: Combatant = {
+    role: "lander",
+    socketId: landerSocketId,
+    playerId: lander?.playerId ?? landerSocketId,
+  };
+  const ownerC: Combatant = {
+    role: "owner",
+    socketId: ownerSocketId,
+    playerId: ownerP?.playerId ?? ownerSocketId,
+  };
+
+  const ownerMaxHp = ownerSpawnHp(gs.building, tileIdx);
+
+  const runtime = new DuelRuntime({
+    io,
+    roomCode: room.code,
+    lander: landerC,
+    owner: ownerC,
+    landerMaxHp: DUEL_LANDER_HP,
+    ownerMaxHp,
+    // Deterministic per-room seed (never a clock) — a duel is reproducible.
+    seed: hashRoomSeed(room.code),
+    onResolve: (outcome: DuelOutcome) => {
+      resolveDuel(io, room, outcome.winner === "lander" ? "lander-won" : "owner-won", outcome.reason);
+    },
+  });
+  activeDuels.set(room.code, runtime);
+
+  // Snapshot the bonus-turn entitlement NOW (see doc-comment / stress-test).
+  const landerGetsBonusTurn =
+    !!lander && lander.doublesInARow >= 1 && lander.doublesInARow < 3;
+
+  duelSeqCounter += 1;
+  gs.activeDuel = {
+    seq: duelSeqCounter,
+    tileIdx,
+    propertyName: tile?.name ?? `tile ${tileIdx}`,
+    arenaId: runtime.arenaId,
+    landerSocketId,
+    ownerSocketId,
+    landerPlayerId: landerC.playerId,
+    ownerPlayerId: ownerC.playerId,
+    rent,
+    reason,
+    landerGetsBonusTurn,
+    landerMaxHp: runtime.landerMaxHp,
+    ownerMaxHp: runtime.ownerMaxHp,
+    landerHp: runtime.landerMaxHp,
+    ownerHp: runtime.ownerMaxHp,
+    hpTick: 0,
+    phase: "countdown",
+    startedAt: runtime.startedAt,
+    roundDeadlineAt: runtime.roundDeadlineAt,
+    outcome: null,
+  };
+
+  // Tell the whole room a duel started so every client spawns the arena.
+  // Phase 58: include each combatant's STABLE playerId so the client derives its
+  // role by playerId (which survives a reconnect) — NOT the live socket.id, which
+  // changes on reconnect and would silently strip a rejoining combatant back to
+  // a spectator (the Appendix A role-by-playerId blocker).
+  io.to(room.code).emit("duel:start", {
+    seq: gs.activeDuel.seq,
+    roomCode: room.code,
+    tileIdx,
+    propertyName: gs.activeDuel.propertyName,
+    arenaId: runtime.arenaId,
+    rent,
+    lander: {
+      socketId: landerSocketId,
+      playerId: landerC.playerId,
+      name: lander?.name ?? "?",
+      maxHp: runtime.landerMaxHp,
+    },
+    owner: {
+      socketId: ownerSocketId,
+      playerId: ownerC.playerId,
+      name: ownerP?.name ?? "?",
+      maxHp: runtime.ownerMaxHp,
+      houses: gs.building[tileIdx]?.houses ?? 0,
+    },
+  });
+}
+
+/**
+ * Re-enter the turn engine when a duel resolves (the runtime's onResolve). The
+ * runtime has ALREADY emitted duel:event{kind:'end'} and torn itself down.
+ *
+ *   lander-won → rent WAIVED (no charge at all).
+ *   owner-won  → replay the SAME tryDeductOrPend(lander, frozenRent, owner,
+ *                frozenReason) — identical to the no-duel rent charge, so an
+ *                unaffordable owner-win cascades into awaiting-payment /
+ *                bankruptcy exactly as it does today.
+ *
+ * Then clear gs.activeDuel, restore the turn phase, and resume via finalizeTurn
+ * — HONORING the landerGetsBonusTurn SNAPSHOT (never live lastMove) so a doubles
+ * lander keeps the extra turn. If the owner-win pended at awaiting-payment, we
+ * leave the turn PARKED (do NOT finalize — that would clear the fresh debt).
+ *
+ * Idempotent: guarded on gs.activeDuel + turnPhase==='dueling' against a
+ * double-resolve (e.g. a forfeit backstop racing the runtime's own resolution).
+ */
+function resolveDuel(
+  io: SocketIOServer,
+  room: Room,
+  outcome: "lander-won" | "owner-won",
+  reason?: string,
+): void {
+  const gs = room.gameState;
+  if (!gs || !gs.activeDuel || gs.turnPhase !== "dueling") return; // idempotent guard
+  const duel = gs.activeDuel;
+  const lander = gs.players.find((p) => p.socketId === duel.landerSocketId);
+  const ownerP = gs.players.find((p) => p.socketId === duel.ownerSocketId);
+  const events = gs.lastMove?.events ?? [];
+  let turnDone = true;
+
+  if (outcome === "lander-won") {
+    events.push(`${lander?.name ?? "Lander"} survived the Gulag — rent on ${duel.propertyName} WAIVED`);
+  } else {
+    // Owner won → the SAME charge the no-duel path would have run.
+    if (lander && ownerP) {
+      if (tryDeductOrPend(gs, lander, duel.rent, ownerP.socketId, duel.reason, room, io)) {
+        events.push(`${lander.name} lost the Gulag — paid $${duel.rent} to ${ownerP.name}`);
+      } else {
+        events.push(`${lander.name} lost the Gulag — owes $${duel.rent}, must settle`);
+        turnDone = false; // tryDeductOrPend parked at awaiting-payment; DO NOT finalize
+      }
+    } else {
+      // A combatant vanished (shouldn't reach here in practice — disconnect is
+      // owned by Phase 58). Nothing to charge; just resume the turn.
+    }
+  }
+
+  duel.outcome = outcome;
+  gs.activeDuel = null;
+  if (gs.lastMove) gs.lastMove.events = events;
+
+  if (turnDone) {
+    // Restore from "dueling" so finalizeTurn operates on a sane phase, then let
+    // it decide the bonus turn off the LIVE lander.doublesInARow. Review fix:
+    // we do NOT realign the counter to the landerGetsBonusTurn snapshot — the
+    // whole room (every game:* handler + the AFK actor) is frozen during the
+    // duel, so doublesInARow is never mutated and still holds its post-roll
+    // value; finalizeTurn (gated on doublesInARow since Phase 56) reads it
+    // correctly. Forcing it to 1/0 was redundant AND collapsed a count of 2,
+    // breaking the triple-doubles-to-jail rule on the bonus roll.
+    gs.turnPhase = "awaiting-roll"; // safety; finalizeTurn resets it anyway
+    finalizeTurn(gs);
+  }
+  // Else: the owner-win pended at awaiting-payment — turnPhase is already
+  // "awaiting-payment", pendingPayment is set; the existing settle/bankrupt
+  // handlers take over (zero duel-specific debt code).
+
+  io.to(room.code).emit("duel:end", {
+    winner: outcome === "lander-won" ? "lander" : "owner",
+    reason: reason ?? null,
+    rentCharged: outcome === "owner-won" ? duel.rent : 0,
+  });
+  broadcastRoomState(io, room.code); // re-arms the board AFK timer for the new phase
 }
 
 // ---- HTTP + Socket.IO ----
@@ -2272,6 +2610,31 @@ io.on("connection", (socket: Socket) => {
     broadcastRoomState(io, codeRaw);
     // Replay chat history to the rejoining socket only.
     socket.emit("chat:history", { messages: room.chatMessages });
+
+    // Phase 58 review fix: if a duel is live, re-send duel:start to THIS socket
+    // so the reconnecting client RE-ENTERS the arena. The client duel UI only
+    // mounts on a duel:start; a plain lobby:state won't bring it back, so a
+    // reconnecting combatant would otherwise sit on the board (not sending
+    // inputs → silence-forfeit). remapSocketId already repointed the runtime +
+    // gs.activeDuel to the new socket.id, and role derives from the stable
+    // playerId, so this resumes the SAME fighter at preserved HP. (Round/
+    // countdown timers re-seed off the next duel:state; the one-shot 'start'
+    // duel:event clocks aren't replayed — a minor cosmetic gap on resume.)
+    const ad = room.gameState?.activeDuel;
+    if (ad) {
+      const nm = (sid: string) =>
+        room.gameState?.players.find((p) => p.socketId === sid)?.name ?? "?";
+      socket.emit("duel:start", {
+        seq: ad.seq,
+        roomCode: codeRaw,
+        tileIdx: ad.tileIdx,
+        propertyName: ad.propertyName,
+        arenaId: ad.arenaId,
+        rent: ad.rent,
+        lander: { socketId: ad.landerSocketId, playerId: ad.landerPlayerId, name: nm(ad.landerSocketId), maxHp: ad.landerMaxHp },
+        owner: { socketId: ad.ownerSocketId, playerId: ad.ownerPlayerId, name: nm(ad.ownerSocketId), maxHp: ad.ownerMaxHp, houses: room.gameState?.building[ad.tileIdx]?.houses ?? 0 },
+      });
+    }
   });
 
   // -------- lobby:leave --------
@@ -2599,6 +2962,7 @@ io.on("connection", (socket: Socket) => {
     const room = rooms.get(code);
     if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
     const gs = room.gameState;
+    if (gs.turnPhase === "dueling") return cb({ ok: false, error: "duel in progress" });
     const tileIdx = Number(payload?.tileIdx);
     if (!Number.isInteger(tileIdx) || tileIdx < 0 || tileIdx >= NUM_TILES) {
       return cb({ ok: false, error: "Bad tile" });
@@ -2633,6 +2997,7 @@ io.on("connection", (socket: Socket) => {
     const room = rooms.get(code);
     if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
     const gs = room.gameState;
+    if (gs.turnPhase === "dueling") return cb({ ok: false, error: "duel in progress" });
     const tileIdx = Number(payload?.tileIdx);
     if (!Number.isInteger(tileIdx) || tileIdx < 0 || tileIdx >= NUM_TILES) {
       return cb({ ok: false, error: "Bad tile" });
@@ -2662,6 +3027,7 @@ io.on("connection", (socket: Socket) => {
     const room = rooms.get(code);
     if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
     const gs = room.gameState;
+    if (gs.turnPhase === "dueling") return cb({ ok: false, error: "duel in progress" });
     const tileIdx = Number(payload?.tileIdx);
     if (!Number.isInteger(tileIdx) || tileIdx < 0 || tileIdx >= NUM_TILES) {
       return cb({ ok: false, error: "Bad tile" });
@@ -2690,6 +3056,7 @@ io.on("connection", (socket: Socket) => {
     const room = rooms.get(code);
     if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
     const gs = room.gameState;
+    if (gs.turnPhase === "dueling") return cb({ ok: false, error: "duel in progress" });
     const tileIdx = Number(payload?.tileIdx);
     if (!Number.isInteger(tileIdx) || tileIdx < 0 || tileIdx >= NUM_TILES) {
       return cb({ ok: false, error: "Bad tile" });
@@ -2721,6 +3088,9 @@ io.on("connection", (socket: Socket) => {
     if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
     const gs = room.gameState;
     if (gs.phase === "finished") return cb({ ok: false, error: "Game is over" });
+    // Phase 57: trades can fire off-turn at any time — explicitly freeze them
+    // during a duel (the whole room is paused until the Gulag resolves).
+    if (gs.turnPhase === "dueling") return cb({ ok: false, error: "duel in progress" });
 
     const me = gs.players.find((p) => p.socketId === socket.id);
     if (!me || me.bankrupt) return cb({ ok: false, error: "Not in game" });
@@ -2771,6 +3141,7 @@ io.on("connection", (socket: Socket) => {
     const room = rooms.get(code);
     if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
     const gs = room.gameState;
+    if (gs.turnPhase === "dueling") return cb({ ok: false, error: "duel in progress" });
     const trade = gs.pendingTrade;
     if (!trade) return cb({ ok: false, error: "No pending trade" });
     if (trade.id !== String(payload?.tradeId ?? "")) {
@@ -2829,6 +3200,7 @@ io.on("connection", (socket: Socket) => {
     const room = rooms.get(code);
     if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
     const gs = room.gameState;
+    if (gs.turnPhase === "dueling") return cb({ ok: false, error: "duel in progress" });
     const trade = gs.pendingTrade;
     if (!trade) return cb({ ok: false, error: "No pending trade" });
     if (trade.proposerId !== socket.id) return cb({ ok: false, error: "Only proposer can cancel" });
@@ -2846,6 +3218,7 @@ io.on("connection", (socket: Socket) => {
     const room = rooms.get(code);
     if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
     const gs = room.gameState;
+    if (gs.turnPhase === "dueling") return cb({ ok: false, error: "duel in progress" });
     const pp = gs.pendingPayment;
     if (!pp) return cb({ ok: false, error: "No outstanding debt" });
     if (pp.debtorId !== socket.id) return cb({ ok: false, error: "Not your debt" });
@@ -2899,6 +3272,7 @@ io.on("connection", (socket: Socket) => {
     const room = rooms.get(code);
     if (!room || !room.gameState) return cb({ ok: false, error: "Game not started" });
     const gs = room.gameState;
+    if (gs.turnPhase === "dueling") return cb({ ok: false, error: "duel in progress" });
     const pp = gs.pendingPayment;
     if (!pp) return cb({ ok: false, error: "No outstanding debt" });
     if (pp.debtorId !== socket.id) return cb({ ok: false, error: "Not your debt" });
@@ -3109,13 +3483,14 @@ io.on("connection", (socket: Socket) => {
       broadcastRoomState(io, code);
     });
 
-    // Phase 54 debug: spin up a headless DuelRuntime for the caller's room so
-    // the netcode (tick loop, snapshots, input path, win detection) can be
-    // exercised end-to-end WITHOUT the Phase-57 rent incision. Strictly a QA
-    // hook — gated by the same debug guard as the other debug:* handlers. NO
-    // resolveLanding wiring, NO rent: onResolve just logs + broadcasts a
-    // duel:end-style room state so the board re-arms normally.
-    // payload: { tileIdx?, ownerSocketId? } — both optional (sensible defaults).
+    // Phase 54 debug → UNIFIED in Phase 57: spin up a duel for the caller's room
+    // through the SAME beginDuel path the rent incision uses, so the board is
+    // actually FROZEN (turnPhase="dueling" + gs.activeDuel set) and the duel
+    // resolves through resolveDuel exactly like a real eligible landing. The
+    // only difference from a real landing is that the debug entry synthesizes a
+    // lastMove (so resolveDuel has an events sink) and a (display-only) rent.
+    // Strictly a QA hook — gated by the same debug guard as the other debug:*
+    // handlers. payload: { tileIdx?, ownerSocketId? } — both optional.
     socket.on("debug:start-duel", (payload, ack) => {
       const cb = typeof ack === "function" ? ack : () => {};
       const code = playerSockets.get(socket.id);
@@ -3126,6 +3501,7 @@ io.on("connection", (socket: Socket) => {
 
       // One duel per room (the board is frozen during a duel).
       if (activeDuels.has(code)) return cb({ ok: false, error: "Duel already active" });
+      if (gs.turnPhase === "dueling") return cb({ ok: false, error: "Already dueling" });
 
       // Caller is the lander; pick the owner from payload or the first other
       // connected player. Both must be real, distinct, connected players.
@@ -3143,50 +3519,34 @@ io.on("connection", (socket: Socket) => {
       const tileIdxRaw = Number(payload?.tileIdx);
       const tileIdx =
         Number.isInteger(tileIdxRaw) && tileIdxRaw >= 0 && tileIdxRaw < NUM_TILES ? tileIdxRaw : 0;
-      const ownerMaxHp = ownerSpawnHp(gs.building, tileIdx);
+      const tile = TILES[tileIdx];
 
-      const landerC: Combatant = {
-        role: "lander",
-        socketId: lander.socketId,
-        playerId: lander.playerId ?? lander.socketId,
-      };
-      const ownerC: Combatant = {
-        role: "owner",
-        socketId: ownerP.socketId,
-        playerId: ownerP.playerId ?? ownerP.socketId,
-      };
+      // Synthesize a lastMove if there isn't one, so resolveDuel's event sink and
+      // finalizeTurn have something coherent to operate on (debug duels are not
+      // entered from a roll). A debug duel's "rent" is illustrative only.
+      if (!gs.lastMove) {
+        moveSeqCounter += 1;
+        gs.lastMove = {
+          seq: moveSeqCounter,
+          playerSocketId: lander.socketId,
+          d1: 0, d2: 0, isDoubles: false,
+          path: [tileIdx], teleportLast: true, passedGo: false,
+          events: [`${lander.name} (debug) started a Gulag duel over ${tile?.name ?? "a tile"}`],
+          trajectory: null,
+        };
+      }
+      const debugRent = tile?.price ?? 0;
 
-      const runtime = new DuelRuntime({
-        io,
-        roomCode: code,
-        lander: landerC,
-        owner: ownerC,
-        landerMaxHp: DUEL_LANDER_HP,
-        ownerMaxHp,
-        // Deterministic seed from the room code so a debug duel is reproducible
-        // (never a clock). Simple stable hash of the 6-char code.
-        seed: hashRoomSeed(code),
-        onResolve: (outcome: DuelOutcome) => {
-          // Phase 54 has NO rent flow: just log the result and re-broadcast the
-          // (unchanged) room state. Phase 57 replaces this with resolveDuel.
-          console.log(
-            `[duel] debug duel in room ${code} resolved: winner=${outcome.winner} ` +
-              `reason=${outcome.reason} tick=${outcome.tick}`,
-          );
-          broadcastRoomState(io, code);
-        },
-      });
-      activeDuels.set(code, runtime);
-
-      // Tell the whole room a duel has started so renderers can spawn.
-      io.to(code).emit("duel:start", {
-        roomCode: code,
+      beginDuel(io, room, gs, {
         tileIdx,
-        arenaId: ARENA_DEFAULT.id,
-        lander: { socketId: landerC.socketId, name: lander.name, maxHp: DUEL_LANDER_HP },
-        owner: { socketId: ownerC.socketId, name: ownerP.name, maxHp: ownerMaxHp },
+        landerSocketId: lander.socketId,
+        ownerSocketId: ownerP.socketId,
+        rent: debugRent,
+        reason: `debug rent on ${tile?.name ?? `tile ${tileIdx}`}`,
       });
+      gs.turnPhase = "dueling"; // freeze the board for the whole room
       cb({ ok: true, roomCode: code });
+      broadcastRoomState(io, code); // push the frozen "dueling" state + clear AFK
     });
   }
 
@@ -3245,6 +3605,10 @@ export {
   discardCard,
   resolveLanding,
   finalizeTurn,
+  // Phase 57 — Rent Gulag rent incision:
+  shouldDuel,
+  beginDuel,
+  resolveDuel,
   // Phase 8:
   validateTradeBundle,
   executeTrade,
@@ -3259,6 +3623,10 @@ export {
   remapSocketId,
   isValidPlayerIdShape,
   genPlayerId,
+  // Phase 58 — duel disconnect / rejoin / forfeit hardening:
+  markDisconnected,
+  forfeitDisconnected,
+  teardownRoom,
   // Phase 42 — AFK auto-play:
   fireAfkAutoAction,
   evaluateAfkTimer,

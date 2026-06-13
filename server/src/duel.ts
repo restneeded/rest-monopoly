@@ -35,6 +35,55 @@ export const DUEL_ROUND_MS = Number(process.env.MONOPOLY_DUEL_ROUND_MS ?? 60_000
 /** Pre-round countdown / spawn protection (ms). */
 export const DUEL_COUNTDOWN_MS = Number(process.env.MONOPOLY_DUEL_COUNTDOWN_MS ?? 3_000);
 
+// ── Phase 58: disconnect / idle / forfeit hardening (docs §7 + Appendix A) ───
+//
+// THREE clocks the duel owns (all runtime-`.unref()`'d), driven off the duel's
+// OWN input silence — NOT the socket.io `disconnect` event (default ping is
+// ~25 s, so the disconnect event lags the actual drop badly). A combatant who
+// stops sending `duel:input` is "silent"; silence is what freezes + decays +
+// (eventually) forfeits them, so a clean tab-kill and a wifi blip are handled
+// identically and promptly:
+//
+//   1. SILENCE → FREEZE+DECAY at DUEL_INPUT_SILENCE_MS (~1.5 s): the silent
+//      fighter is treated as idle (the runtime already feeds `null` = idle on a
+//      missing input — that IS the freeze) AND bleeds DUEL_DECAY_HP_PER_SEC HP so
+//      a silent fighter can never out-stall a fighting opponent ("you must keep
+//      playing"). The decay is a runtime-authoritative HP write (like gas-creep),
+//      never a sim-deterministic op — the client renders HP off duel:state, so it
+//      simply appears in the next snapshot.
+//   2. FORFEIT on prolonged silence at DUEL_IDLE_MS (~10 s): the silent fighter
+//      LOSES (reason "idle"). Symmetric for both roles.
+//   3. DISCONNECT-GRACE at DUEL_DISCONNECT_GRACE_MS (~10 s): when index.ts tells
+//      the runtime a combatant's SOCKET dropped (onCombatantDisconnect), we arm a
+//      shorter, explicit grace; if it expires with the fighter still gone the
+//      fighter LOSES (reason "disconnect"). A rejoin inside the grace (the live
+//      remap) cancels it and the fight resumes at preserved HP.
+//
+// FORFEIT→RENT MAPPING (the truth-table invariant, docs §7 / Phase 59): a
+// combatant who forfeits LOSES, mapped to rent by `resolveDuel`:
+//   lander forfeits  → owner wins → rent PAID
+//   owner  forfeits  → lander wins → rent WAIVED
+//   both gone        → owner wins (rent paid) — matches "owner absent → charge"
+//   DUEL_MAX_MS cap  → owner wins (rent paid)
+// No quadrant lets a player get a strictly-better MONEY result by misbehaving:
+// a losing lander who idles/quits still PAYS (same as dying), never dodges.
+
+/** Silence (ms with no fresh `duel:input`) before a combatant is frozen + bleeds. */
+export const DUEL_INPUT_SILENCE_MS = Number(
+  process.env.MONOPOLY_DUEL_INPUT_SILENCE_MS ?? 1_500,
+);
+/** HP/sec a frozen (silent) fighter bleeds so stalling can never beat playing. */
+export const DUEL_DECAY_HP_PER_SEC = Number(
+  process.env.MONOPOLY_DUEL_DECAY_HP_PER_SEC ?? 12,
+);
+/** Total silence (ms) before a silent combatant forfeits (reason "idle"). */
+export const DUEL_IDLE_MS = Number(process.env.MONOPOLY_DUEL_IDLE_MS ?? 10_000);
+/** Grace (ms) after a combatant's SOCKET drops before they forfeit by
+ *  "disconnect" — a rejoin inside this window resumes the fight at preserved HP. */
+export const DUEL_DISCONNECT_GRACE_MS = Number(
+  process.env.MONOPOLY_DUEL_DISCONNECT_GRACE_MS ?? 10_000,
+);
+
 /**
  * Owner's spawn HP for a duel over `tileIdx`, scaled by what's built there.
  * Bare lot = DUEL_BASE_HP (matches the lander). Each house adds

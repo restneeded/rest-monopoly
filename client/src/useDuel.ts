@@ -68,6 +68,16 @@ import {
   type DuelEventMsg,
   type DuelWirePhase,
 } from "./duelSocket";
+import { loadSession } from "./socket";
+
+/** Phase 58: the client's OWN stable playerId (persisted in localStorage by the
+ *  Phase 40 rejoin session). Role derivation matches THIS against the playerIds
+ *  in duel:start, so a reconnect — which mints a fresh socket.id — keeps the
+ *  player a combatant at preserved HP instead of silently demoting them to a
+ *  spectator. Falls back to "" (→ spectator) if no session is stored. */
+function myPlayerId(): string {
+  return loadSession()?.playerId ?? "";
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PUBLIC CONTRACT (the shared hook shape — Agents B/C + integration match this)
@@ -333,11 +343,11 @@ export function useDuel(): DuelClientState {
   const socket = useMemo(() => duelSocket(), []);
 
   // ── ROLE DERIVATION ─────────────────────────────────────────────────────────
+  // Phase 58: match the client's STABLE playerId (survives reconnect), NOT the
+  // live socket.id (a reconnect mints a new one → would demote a rejoining
+  // combatant to spectator). See myPlayerId / duelSocket.ts DuelStartMsg.
   function deriveRole(s: DuelStartMsg): "lander" | "owner" | "spectator" {
-    const id = socket.id ?? "";
-    if (id && id === s.lander.socketId) return "lander";
-    if (id && id === s.owner.socketId) return "owner";
-    return "spectator";
+    return deriveRoleStable(s, myPlayerId());
   }
 
   // ── SOCKET SUBSCRIPTIONS ─────────────────────────────────────────────────────
@@ -675,7 +685,8 @@ export function useDuel(): DuelClientState {
   }, [start]);
 
   // ── ASSEMBLE THE PUBLIC STATE ─────────────────────────────────────────────────
-  const role: "lander" | "owner" | "spectator" = start ? deriveRoleStable(start, socket.id ?? "") : "spectator";
+  // Phase 58: derive role from the stable playerId (survives reconnect).
+  const role: "lander" | "owner" | "spectator" = start ? deriveRoleStable(start, myPlayerId()) : "spectator";
   const arena = start ? arenaFor(start) : ARENA_DEFAULT;
   const names: Record<DuelRole, string> = {
     lander: start?.lander.name ?? "Lander",
@@ -715,10 +726,12 @@ function stepInputsFor(
   return role === "lander" ? { lander: input, owner: null } : { lander: null, owner: input };
 }
 
-/** Stable (closure-free) role derivation for the render-phase assembly. */
-function deriveRoleStable(s: DuelStartMsg, socketId: string): "lander" | "owner" | "spectator" {
-  if (socketId && socketId === s.lander.socketId) return "lander";
-  if (socketId && socketId === s.owner.socketId) return "owner";
+/** Stable (closure-free) role derivation for the render-phase assembly. Phase 58:
+ *  matches the client's STABLE playerId against the combatants' playerIds (NOT
+ *  socket.id — which changes on reconnect and would demote a rejoiner). */
+function deriveRoleStable(s: DuelStartMsg, playerId: string): "lander" | "owner" | "spectator" {
+  if (playerId && playerId === s.lander.playerId) return "lander";
+  if (playerId && playerId === s.owner.playerId) return "owner";
   return "spectator";
 }
 

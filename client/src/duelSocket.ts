@@ -45,15 +45,18 @@ import type { DuelRole, WeaponKind, DuelInput } from "./duel-sim";
 /** Lifecycle phase, mirrored from the runtime's `DuelStatePayload.phase`. */
 export type DuelWirePhase = "countdown" | "live" | "ending";
 
-/** Room-level 'duel:start' (index.ts → io.to(code).emit). The combatant
- *  socketIds here are the LIVE socket ids the runtime keys on, so matching the
- *  local `socket.id` against them is the canonical role derivation. */
+/** Room-level 'duel:start' (index.ts → io.to(code).emit). Each combatant carries
+ *  both its LIVE socketId AND its STABLE playerId. Phase 58: role derivation
+ *  matches the client's OWN stable playerId (which survives a reconnect) against
+ *  these, NOT the live socket.id — a reconnect mints a NEW socket.id, so matching
+ *  on socket.id would silently demote a rejoining combatant to a spectator. The
+ *  socketId is retained for wire-addressing/back-compat. */
 export interface DuelStartMsg {
   roomCode: string;
   tileIdx: number;
   arenaId: string;
-  lander: { socketId: string; name: string; maxHp: number };
-  owner: { socketId: string; name: string; maxHp: number };
+  lander: { socketId: string; playerId: string; name: string; maxHp: number };
+  owner: { socketId: string; playerId: string; name: string; maxHp: number };
 }
 
 /** One fighter inside a 'duel:state' frame — the frozen WireFighter widened
@@ -122,7 +125,8 @@ export interface DuelKillEvent extends DuelEventBase {
 export interface DuelEndEvent extends DuelEventBase {
   kind: "end";
   winner: DuelRole;
-  reason: "hp" | "timeout" | "cap";
+  // Phase 58: server also emits 'idle' (silence-forfeit) and 'disconnect'.
+  reason: "hp" | "timeout" | "cap" | "idle" | "disconnect";
   winnerSocketId: string;
 }
 export type DuelEventMsg =
