@@ -268,15 +268,26 @@ export function GameCanvas({
   view,
   gameState,
   onMoveComplete,
+  paused = false,
 }: {
   view: "lobby" | "in-game";
   gameState: GameState | null;
   onMoveComplete: (seq: number) => void;
+  /** Phase 59 freeze fix: while a Rent Gulag duel is live the board is frozen
+   *  AND a second full WebGL canvas (the duel arena overlay) is rendering on top.
+   *  Two render loops at once collapsed the framerate to a slideshow ("we went
+   *  to the gulag and it froze"). Setting frameloop="never" halts THIS canvas's
+   *  rAF entirely (no GPU work) so the duel overlay gets the whole frame budget;
+   *  the context is preserved so the board snaps straight back when the duel
+   *  ends (turnPhase leaves 'dueling'). The board has nothing to animate during a
+   *  duel anyway, so pausing it is invisible to the player. */
+  paused?: boolean;
 }) {
   return (
     <Canvas
       style={{ position: "fixed", inset: 0, zIndex: 0 }}
       camera={{ position: [0, 3, 8], fov: 45 }}
+      frameloop={paused ? "never" : "always"}
       // Phase 50: dpr + shadow type follow the resolved quality tier —
       // low: dpr 1, no shadows; medium: 1.5, plain PCF; high: 2, soft PCF.
       dpr={[1, gfxDprMax()]}

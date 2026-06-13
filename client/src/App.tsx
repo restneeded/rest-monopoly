@@ -80,6 +80,10 @@ const MobileShell = lazy(() => import("./MobileShell").then((m) => ({ default: m
 // event — it does NOT gate on gs.activeDuel, because the Phase 55 debug
 // trigger starts a duel without setting that field (rent wiring is Phase 57).
 const DuelLayer = lazy(() => import("./DuelLayer").then((m) => ({ default: m.DuelLayer })));
+// Phase 59 freeze fix: pure-React error boundary (no three) — an outer guard so a
+// throw anywhere in the duel module (even the prediction hook) degrades to null
+// instead of white-screening the whole game.
+import { DuelErrorBoundary } from "./DuelErrorBoundary";
 
 type View = "landing" | "lobby" | "in-game";
 
@@ -770,6 +774,11 @@ export default function App() {
             view={view === "in-game" ? "in-game" : "lobby"}
             gameState={view === "in-game" ? room?.gameState ?? null : null}
             onMoveComplete={onMoveComplete}
+            // Phase 59 freeze fix: pause the board's render loop while a duel is
+            // live (server-authoritative: turnPhase 'dueling' / activeDuel set) so
+            // the duel-arena overlay isn't fighting the whole art-deco city for
+            // the GPU. Resumes the instant the duel resolves.
+            paused={gs?.turnPhase === "dueling" || gs?.activeDuel != null}
           />
         </Suspense>
       )}
@@ -833,8 +842,12 @@ export default function App() {
       {view === "in-game" && room && room.gameState && (
         <>
           {/* Phase 55b: Rent Gulag duel overlay — self-activates on duel:start,
-              renders null otherwise. Lazy so three loads only when it fires. */}
-          <Suspense fallback={null}><DuelLayer /></Suspense>
+              renders null otherwise. Lazy so three loads only when it fires.
+              Phase 59: outer error boundary so a duel-module throw can never take
+              the whole app down (the board keeps running). */}
+          <DuelErrorBoundary label="DuelLayer">
+            <Suspense fallback={null}><DuelLayer /></Suspense>
+          </DuelErrorBoundary>
 
           <Suspense fallback={null}><MoneyFlow gameState={room.gameState} /></Suspense>
 

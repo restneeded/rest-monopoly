@@ -41,10 +41,18 @@ import { GFX_TIER, IS_MOBILE, type GfxTier } from "./perf";
 // must paint immediately alongside the scene. Authored by Agent C.
 import { DuelControls } from "./DuelControls";
 import { DuelHUD } from "./DuelHUD";
+// Phase 59: a render error boundary around the 3D scene only (pure React, no
+// three) so a scene throw degrades the 3D layer instead of white-screening the
+// whole app — the HUD/controls below stay live. See the freeze fix.
+import { DuelErrorBoundary } from "./DuelErrorBoundary";
 
 // The heavy 3D scene — the SOLE three/r3f importer — behind its own lazy split
 // so three downloads only when a duel actually mounts. Authored by Agent B.
 const DuelScene = lazy(() => import("./DuelScene").then((m) => ({ default: m.DuelScene })));
+
+// Backdrop painted if the 3D scene errors out (matches the arena clear color so a
+// degraded duel still reads as "you're in the gulag", just without geometry).
+const ARENA_FALLBACK_BG = "#0b0e12";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SHARED CHILD PROP CONTRACT (Agents B/C implement components with this shape)
@@ -82,10 +90,30 @@ export function DuelLayer({ tier = GFX_TIER }: DuelLayerProps): JSX.Element | nu
   return (
     <>
       {/* 3D arena — lazy so three is fetched only now. Suspense fallback is null:
-          the 2D HUD/controls still paint instantly while the scene streams in. */}
-      <Suspense fallback={null}>
-        <DuelScene {...childProps} />
-      </Suspense>
+          the 2D HUD/controls still paint instantly while the scene streams in.
+          Phase 59: wrapped in DuelErrorBoundary so a three.js throw degrades to a
+          black overlay (fallback below) instead of crashing the whole app — the
+          HUD/controls outside this boundary keep working either way. */}
+      <DuelErrorBoundary
+        label="DuelScene"
+        resetKey={duel.active ? "on" : "off"}
+        fallback={
+          <div
+            style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: 1,
+              background: ARENA_FALLBACK_BG,
+              pointerEvents: "none",
+            }}
+            aria-hidden
+          />
+        }
+      >
+        <Suspense fallback={null}>
+          <DuelScene {...childProps} />
+        </Suspense>
+      </DuelErrorBoundary>
       {/* 2D overlays paint immediately (no Suspense needed — static imports). */}
       <DuelHUD {...childProps} />
       <DuelControls {...childProps} />
