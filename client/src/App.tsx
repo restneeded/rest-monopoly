@@ -287,32 +287,38 @@ export default function App() {
       const t = socket.io?.engine?.transport?.name ?? "";
       setTransport(t);
 
-      // Phase 40: replay localStorage session if present. Fires only on the
-      // first connect after a page load; subsequent transient reconnects
-      // just refresh socket.id (Socket.IO already re-binds to the same
-      // socket-side room, but if it doesn't the user can refresh).
-      if (!rejoinAttemptedRef.current) {
+      // Phase 40 + audit fix: replay the localStorage session on EVERY connect
+      // that has one — not just the first. socket.io reconnects with a NEW
+      // socket.id on any transient blip; without re-emitting lobby:rejoin the
+      // server never re-binds (remapSocketId) or re-joins the new socket to the
+      // room, so the client is orphaned (can't roll, panels vanish, broadcasts
+      // stop). lobby:rejoin is idempotent server-side, so re-emitting is safe.
+      const sess = loadSession();
+      if (sess) {
+        const firstConnect = !rejoinAttemptedRef.current;
         rejoinAttemptedRef.current = true;
-        const sess = loadSession();
-        if (sess) {
-          setReconnecting(true);
-          socket.emit(
-            "lobby:rejoin",
-            { code: sess.roomCode, playerId: sess.playerId },
-            (ack: Ack<{ room: Room; playerId: string; selfId: string }>) => {
-              setReconnecting(false);
-              if (ack?.ok && ack.room) {
-                setRoom(ack.room);
-                setView(ack.room.phase === "in-game" ? "in-game" : "lobby");
-                if (ack.selfId) setSelfId(ack.selfId);
-              } else {
-                // Session is stale (room dead, slot forfeited, etc.) — wipe
-                // and let the user fall through to the landing screen.
-                clearSession();
-              }
-            },
-          );
-        }
+        // The full-screen "Reconnecting…" splash is only wanted on the initial
+        // page-load rejoin (view==='landing'); a mid-game transient reconnect
+        // keeps view==='in-game' so it shows nothing regardless.
+        if (firstConnect) setReconnecting(true);
+        socket.emit(
+          "lobby:rejoin",
+          { code: sess.roomCode, playerId: sess.playerId },
+          (ack: Ack<{ room: Room; playerId: string; selfId: string }>) => {
+            if (firstConnect) setReconnecting(false);
+            if (ack?.ok && ack.room) {
+              setRoom(ack.room);
+              setView(ack.room.phase === "in-game" ? "in-game" : "lobby");
+              if (ack.selfId) setSelfId(ack.selfId);
+            } else if (firstConnect) {
+              // Stale session on initial load (room dead, slot forfeited) —
+              // wipe and fall through to landing. A TRANSIENT reconnect
+              // failure must NOT nuke the session (the room may still be live;
+              // socket.io will retry the next reconnect).
+              clearSession();
+            }
+          },
+        );
       }
     };
     const onDisconnect = () => {

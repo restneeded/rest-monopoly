@@ -1458,10 +1458,16 @@ function resolveRoll(gs: GameState): LastMove {
     player.jailTurns += 1;
     if (player.jailTurns >= MAX_JAIL_TURNS) {
       // Auto-pay $50, exit jail, move per dice.
-      player.money -= JAIL_FINE;
+      // Audit fix: clamp so a player with < $50 can't go negative (the
+      // never-negative-cash invariant). Full debt-deferral of the forced fine
+      // (pend at awaiting-payment before moving) is left to the turn-flow
+      // hardening pass — it would have to restructure the exit-then-move
+      // sequence; clamping removes the state-corrupting bug with zero risk.
+      const fine = Math.min(JAIL_FINE, Math.max(0, player.money));
+      player.money -= fine;
       player.inJail = false;
       player.jailTurns = 0;
-      events.push(`${player.name} paid $${JAIL_FINE} (3rd failed jail roll) and is out`);
+      events.push(`${player.name} paid $${fine} (3rd failed jail roll) and is out`);
       const newPos = (player.position + total) % NUM_TILES;
       const path = forwardPath(player.position, newPos);
       const passedGo = newPos < player.position;
@@ -1681,12 +1687,17 @@ function applyCurrentCardEffect(gs: GameState, room?: Room, io?: SocketIOServer)
       for (const other of gs.players) {
         if (other.socketId === player.socketId) continue;
         if (other.disconnected || other.bankrupt) continue;
-        other.money -= effect.amount;
-        if (room) trackMoneyDelta(room, other.socketId, -effect.amount);
+        // Audit fix: never drive an opponent negative (the codebase's
+        // never-negative-cash invariant). pendingPayment can only freeze ONE
+        // debtor, so an opponent who can't cover pays what they have and the
+        // active player collects only the actually-available sum.
+        const paid = Math.min(effect.amount, Math.max(0, other.money));
+        other.money -= paid;
+        if (room && paid > 0) trackMoneyDelta(room, other.socketId, -paid);
         // Phase 35: each opponent loses money to the active player — toast
         // them too so they feel it.
-        notifyPaymentOut(io, other.socketId, effect.amount, `card to ${player.name}`);
-        total += effect.amount;
+        if (paid > 0) notifyPaymentOut(io, other.socketId, paid, `card to ${player.name}`);
+        total += paid;
       }
       player.money += total;
       if (room && total > 0) trackMoneyDelta(room, player.socketId, total);
@@ -2043,9 +2054,13 @@ function finalizeTurn(gs: GameState) {
   if (gs.phase === "finished") return;
   const player = gs.players[gs.currentTurnIdx];
   // Bankrupt players never get another turn.
+  // Audit fix: gate the doubles bonus turn on player.doublesInARow ALONE (the
+  // authoritative per-turn counter), NOT gs.lastMove.isDoubles — a Chance/CC
+  // card that MOVES the player overwrites lastMove with a synthCardMove whose
+  // isDoubles is hardcoded false, which used to wrongly deny the earned extra
+  // turn. lastMove.isDoubles is now display-only.
   const stillHasTurn =
     !player.bankrupt &&
-    !!gs.lastMove?.isDoubles &&
     !player.inJail &&
     player.doublesInARow >= 1 &&
     player.doublesInARow < 3;
@@ -2053,6 +2068,10 @@ function finalizeTurn(gs: GameState) {
   gs.pendingPurchase = null;
   gs.pendingPayment = null;
   gs.lastMove = null;
+  // Audit fix: clear lastRoll so the NEXT player's rent/utility previews
+  // (MyPropertiesPanel, trade modals — lastDiceSum) don't inherit this
+  // player's dice. Re-set on their roll.
+  gs.lastRoll = null;
   gs.lastCardDrawn = null;
   gs.cardResolutionInProgress = false;
   gs.cardRentOverride = null;

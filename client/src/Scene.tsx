@@ -43,13 +43,18 @@ import { GFX_TIER, gfxDprMax } from "./perf";
 import * as THREE from "three";
 import type { Mesh, PerspectiveCamera } from "three";
 import { useFrame } from "@react-three/fiber";
-import { Board } from "./Board";
+// Explicit .tsx extension: board.ts (pure data) and Board.tsx (3D component)
+// collide on case-insensitive filesystems, where "./Board" resolves to board.ts
+// (tsc tries .ts before .tsx). allowImportingTsExtensions makes this unambiguous.
+import { Board } from "./Board.tsx";
 import { DiceArena } from "./DiceArena";
 import { CardDecks } from "./CardDecks";
 import { CityCenter } from "./CityCenter";
 import { DayNightLights } from "./DayNightCycle";
 import { HouseSmoke, SkyscraperSteam } from "./Smoke";
-import { Tokens, TokenLandingFX } from "./Tokens";
+// Explicit .tsx extension for the same reason as ./Board.tsx above:
+// tokens.ts (data) vs Tokens.tsx (3D component) collide case-insensitively.
+import { Tokens, TokenLandingFX } from "./Tokens.tsx";
 import { Fireworks } from "./Fireworks";
 import { EventFX } from "./EventFX";
 import { Skyline } from "./Skyline";
@@ -188,7 +193,7 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
           replay, the only rigid body left was the FIXED felt base — rapier
           was 769KB gz of WASM stepping an empty world. Biggest single
           mobile load-time win in the pipeline. */}
-      <Board ownership={gameState.propertyOwnership} players={gameState.players} building={gameState.building} lastMove={gameState.lastMove} />
+      <Board ownership={gameState.propertyOwnership ?? {}} players={gameState.players} building={gameState.building ?? {}} lastMove={gameState.lastMove} />
       <Tokens
         players={gameState.players}
         lastMove={gameState.lastMove}
@@ -219,7 +224,7 @@ function InGameContent({ gameState, onMoveComplete }: InGameProps) {
       {/* Phase 20 vehicles + pedestrians removed in Phase 31 — read as
           low-fidelity against the rest of the city polish. Steam/smoke
           systems retained: they fit the art-deco vocabulary cleanly. */}
-      <HouseSmoke building={gameState.building} />
+      <HouseSmoke building={gameState.building ?? {}} />
       <SkyscraperSteam />
 
       {/* Phase 18: 3D card decks live OUTSIDE physics — they're visual only. */}

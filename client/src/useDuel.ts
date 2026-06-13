@@ -322,7 +322,15 @@ export function useDuel(): DuelClientState {
 
   // ── SOCKET SUBSCRIPTIONS ─────────────────────────────────────────────────────
   useEffect(() => {
+    // Audit fix: the duel must TEAR DOWN on the client. Holds the timeout that
+    // resets to idle a few seconds after the outcome card, so DuelLayer
+    // unmounts DuelScene (frees the overlay WebGL context) and DuelControls
+    // releases pointer lock. Without this `start` never returns to null.
+    let endTimerId: ReturnType<typeof setTimeout> | undefined;
+    const DUEL_OUTCOME_DISPLAY_MS = 4500;
+
     const onStart = (msg: DuelStartMsg) => {
+      if (endTimerId) { clearTimeout(endTimerId); endTimerId = undefined; }
       // Reset all per-duel netcode state for a fresh duel.
       snapA.current = null;
       snapB.current = null;
@@ -359,6 +367,16 @@ export function useDuel(): DuelClientState {
       } else if (ev.kind === "end") {
         setOutcome(ev.winner);
         setPhase("ending");
+        // Display the outcome card, then fully reset to idle → DuelLayer
+        // unmounts the scene, pointer lock releases, the next duel starts clean.
+        if (endTimerId) clearTimeout(endTimerId);
+        endTimerId = setTimeout(() => {
+          startRef.current = null;
+          roleRef.current = "spectator";
+          setStart(null);
+          setOutcome(null);
+          setPhase("idle");
+        }, DUEL_OUTCOME_DISPLAY_MS);
       }
       // hit/kill are for Agent C's HUD/feed/SFX; the hook ignores them (they're
       // already reflected in the snapshot hp). Re-emitted untouched on the bus.
@@ -368,6 +386,7 @@ export function useDuel(): DuelClientState {
     socket.on("duel:state", onState);
     socket.on("duel:event", onEvent);
     return () => {
+      if (endTimerId) clearTimeout(endTimerId);
       socket.off("duel:start", onStart);
       socket.off("duel:state", onState);
       socket.off("duel:event", onEvent);
