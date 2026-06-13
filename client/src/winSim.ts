@@ -96,6 +96,7 @@ export function getSimRoom(): Room {
     cardRentOverride: null,
     pendingTrade: null,
     pendingPayment: null,
+    activeDuel: null,
     phase,
     winnerId: "sim-0",
     startedAt: Date.now() - 12 * 60 * 1000,

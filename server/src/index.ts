@@ -22,6 +22,9 @@ import { createServer } from "http";
 import { Server as SocketIOServer, Socket } from "socket.io";
 import { NUM_TILES, TILES, forwardPath, isBuyable, colorGroupTiles, type ColorGroup } from "./board";
 import { computeRent } from "./rent";
+// Phase 52: Rent Gulag duel record (type-only import — erased at compile time,
+// so the duel.ts ↔ index.ts type cycle has no runtime edge).
+import type { ActiveDuel } from "./duel";
 import { simulateDiceRoll, DiceTrajectory } from "./dicephysics";
 import {
   tryBuildHouse,
@@ -184,7 +187,10 @@ type TurnPhase =
   | "awaiting-end-turn"
   // Phase 8: debtor owes more than they hold; can mortgage/sell or declare
   // bankruptcy. Turn is frozen until game:settle-payment or game:bankrupt.
-  | "awaiting-payment";
+  | "awaiting-payment"
+  // Phase 52 (Rent Gulag): a real-time 1v1 duel decides whether rent is paid.
+  // The whole room's turn loop + AFK timer freeze until the duel resolves.
+  | "dueling";
 
 /** Phase 8: high-level game phase. 'finished' = winner declared. */
 type GamePhaseState = "playing" | "finished";
@@ -248,7 +254,7 @@ interface PendingPurchase {
  * houses: 0..4 = number of houses, 5 = hotel.
  * mortgaged: true if mortgaged (rent=0, doesn't count for monopoly).
  */
-interface BuildingState {
+export interface BuildingState {
   houses: number;
   mortgaged: boolean;
 }
@@ -306,6 +312,10 @@ interface GameState {
   pendingTrade: PendingTrade | null;
   /** Phase 8: outstanding debt — turn frozen at 'awaiting-payment'. */
   pendingPayment: PendingPayment | null;
+  /** Phase 52 (Rent Gulag): the live duel, if turnPhase === 'dueling'. Coarse
+   *  + serializable, so it rides lobby:state and survives rejoin. Hot per-tick
+   *  state lives in the in-memory DuelRuntime, not here. */
+  activeDuel: ActiveDuel | null;
   /** Phase 8: 'playing' or 'finished'. */
   phase: GamePhaseState;
   /** Phase 8: socketId of the winner once phase==='finished'. */
@@ -1043,6 +1053,7 @@ function initGameState(players: Player[]): GameState {
     cardRentOverride: null,
     pendingTrade: null,
     pendingPayment: null,
+    activeDuel: null,
     phase: "playing",
     winnerId: null,
     startedAt: Date.now(),

@@ -56,7 +56,37 @@ export type TurnPhase =
   | "awaiting-buy-decision"
   | "awaiting-end-turn"
   /** Phase 8: debtor must settle or declare bankruptcy. */
-  | "awaiting-payment";
+  | "awaiting-payment"
+  /** Phase 52 (Rent Gulag): a real-time 1v1 duel decides the rent. */
+  | "dueling";
+
+/**
+ * Phase 52 (Rent Gulag): mirror of server duel.ts ActiveDuel. Coarse,
+ * serializable record that rides game state. Hot per-tick combat state arrives
+ * separately over the duel:state channel (added in later phases).
+ */
+export interface ActiveDuel {
+  seq: number;
+  tileIdx: number;
+  propertyName: string;
+  arenaId: string;
+  landerSocketId: string;
+  ownerSocketId: string;
+  landerPlayerId: string;
+  ownerPlayerId: string;
+  rent: number;
+  reason: string;
+  landerGetsBonusTurn: boolean;
+  landerMaxHp: number;
+  ownerMaxHp: number;
+  landerHp: number;
+  ownerHp: number;
+  hpTick: number;
+  phase: "countdown" | "live" | "ending";
+  startedAt: number;
+  roundDeadlineAt: number;
+  outcome: "lander-won" | "owner-won" | null;
+}
 
 /** Phase 8. */
 export type GamePhaseState = "playing" | "finished";
@@ -167,6 +197,8 @@ export interface GameState {
   /** Phase 8. */
   pendingTrade: PendingTrade | null;
   pendingPayment: PendingPayment | null;
+  /** Phase 52 (Rent Gulag): live duel when turnPhase === 'dueling'. */
+  activeDuel: ActiveDuel | null;
   phase: GamePhaseState;
   winnerId: string | null;
   startedAt: number;
