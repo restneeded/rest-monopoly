@@ -63,7 +63,7 @@ export function DuelLights({ arena, tier }: { arena: ArenaSpec; tier: GfxTier })
         shadow-camera-top={half + 2}
         shadow-camera-bottom={-half - 2}
         shadow-camera-near={1}
-        shadow-camera-far={half * 5}
+        shadow-camera-far={half * 4}
         shadow-bias={-0.0004}
       />
 

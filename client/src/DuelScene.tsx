@@ -39,11 +39,15 @@ import type { DuelClientState, RenderFighter } from "./useDuel";
 import { ROLE_ORDER, type DuelRole } from "./duel-sim";
 import { gfxDprMax, type GfxTier } from "./perf";
 import { duelShakeEnvelope } from "./duelShake";
+import { duelRecoilEnvelope, triggerDuelRecoil } from "./duelRecoil";
 import { useFighterModel, useRifleModel } from "./duelAssets";
 import { ARENA_PALETTE, TEAM_ACCENT, TEAM_TINT } from "./duelArena";
 import { GulagArena } from "./duelSetPieces";
 import { DuelLights } from "./duelLighting";
 import { DuelAtmosphere } from "./duelAtmosphere";
+import { DuelPostFX } from "./DuelPostFX";
+import { DuelEnvironment } from "./duelEnvMap";
+import { DuelViewmodel } from "./duelViewmodel";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // VISUAL CONSTANTS (presentation only — never fed to the sim, so duplicating the
@@ -356,15 +360,24 @@ function CameraRig({ duel, tier }: { duel: DuelClientState; tier: GfxTier }) {
   const tmpPos = useRef(new THREE.Vector3());
   const killPos = useRef(new THREE.Vector3());
   const killTarget = useRef(new THREE.Vector3());
+  // Phase 60 FPS feel: self-fire edge → recoil; walk bob; FOV punch.
+  const selfFiringPrev = useRef(false);
+  const bobPhase = useRef(0);
+  const baseFov = useRef(0);
+  const lastX = useRef<number | null>(null);
+  const lastZ = useRef<number | null>(null);
 
   useFrame((_, dt) => {
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
     const role = duel.role;
     const half = duel.arena.half;
     const a = duel.fighters.lander;
     const b = duel.fighters.owner;
+    const combatant = role === "lander" || role === "owner";
+    const rec = duelRecoilEnvelope(now);
 
     let snapPos = false;
-    if (role === "lander" || role === "owner") {
+    if (combatant) {
       const self = duel.fighters[role];
       const cp = Math.cos(self.pitch);
       const dx = Math.sin(self.yaw) * cp;
@@ -373,7 +386,37 @@ function CameraRig({ duel, tier }: { duel: DuelClientState; tier: GfxTier }) {
       tmpPos.current.set(self.x, self.y + EYE_HEIGHT, self.z);
       tmpTarget.current.set(self.x + dx, self.y + EYE_HEIGHT + dy, self.z + dz);
       snapPos = true;
+
+      // Self-fire rising edge → recoil kick.
+      if (self.firing && self.alive && !selfFiringPrev.current) triggerDuelRecoil(1);
+      selfFiringPrev.current = self.firing && self.alive;
+
+      // Walk bob, scaled by horizontal speed (right vector on XZ = (cos yaw,-sin yaw)).
+      const px = lastX.current;
+      const pz = lastZ.current;
+      lastX.current = self.x;
+      lastZ.current = self.z;
+      const spd = px === null ? 0 : Math.min(1, Math.hypot(self.x - px, self.z - (pz as number)) / Math.max(dt, 0.001) / 5);
+      bobPhase.current += dt * (6 + spd * 6);
+      const rx = Math.cos(self.yaw);
+      const rz = -Math.sin(self.yaw);
+      const vBob = Math.sin(bobPhase.current * 2) * 0.025 * spd;
+      const hBob = Math.cos(bobPhase.current) * 0.02 * spd;
+      tmpPos.current.y += vBob;
+      tmpPos.current.x += rx * hBob;
+      tmpPos.current.z += rz * hBob;
+
+      // Recoil: kick the view up + push the eye back along aim.
+      if (rec > 0) {
+        tmpTarget.current.y += rec * 0.05;
+        tmpPos.current.x -= dx * rec * 0.03;
+        tmpPos.current.y -= dy * rec * 0.03;
+        tmpPos.current.z -= dz * rec * 0.03;
+      }
     } else {
+      selfFiringPrev.current = false;
+      lastX.current = null;
+      lastZ.current = null;
       orbitT.current += dt * 0.12;
       const midX = (a.x + b.x) / 2;
       const midZ = (a.z + b.z) / 2;
@@ -405,7 +448,18 @@ function CameraRig({ duel, tier }: { duel: DuelClientState; tier: GfxTier }) {
     else camera.position.lerp(pos, 1 - Math.pow(0.001, dt));
     camera.lookAt(target);
 
-    const env = duelShakeEnvelope(typeof performance !== "undefined" ? performance.now() : Date.now());
+    // FOV punch on recoil (combatant, live only).
+    const cam = camera as THREE.PerspectiveCamera;
+    if (cam.isPerspectiveCamera) {
+      if (baseFov.current === 0) baseFov.current = cam.fov;
+      const want = baseFov.current + (combatant && killBlend.current === 0 ? rec * 4 : 0);
+      if (Math.abs(cam.fov - want) > 0.02) {
+        cam.fov = want;
+        cam.updateProjectionMatrix();
+      }
+    }
+
+    const env = duelShakeEnvelope(now);
     if (env > 0) {
       const amp = env * SHAKE_MAX_OFFSET * SHAKE_TIER_SCALE[tier];
       camera.position.x += (Math.random() * 2 - 1) * amp;
@@ -462,6 +516,7 @@ function DuelWorld({ duel, tier }: { duel: DuelClientState; tier: GfxTier }) {
       <color attach="background" args={[ARENA_PALETTE.background]} />
       {tier !== "low" && <fog attach="fog" args={[ARENA_PALETTE.fog, half * 1.3, half * 4.2]} />}
 
+      <DuelEnvironment tier={tier} />
       <DuelAtmosphere arena={duel.arena} tier={tier} />
       <DuelLights arena={duel.arena} tier={tier} />
       <CameraRig duel={duel} tier={tier} />
@@ -480,6 +535,13 @@ function DuelWorld({ duel, tier }: { duel: DuelClientState; tier: GfxTier }) {
       })}
 
       {tier !== "low" && <ImpactFlashes duel={duel} />}
+
+      {/* First-person weapon viewmodel (live combatant only). */}
+      <DuelViewmodel duel={duel} tier={tier} />
+
+      {/* Post-processing LAST: bloom on the emitters + ACES tone map + grade.
+          The single biggest AAA jump (med/high only). */}
+      <DuelPostFX tier={tier} />
     </>
   );
 }
@@ -507,8 +569,12 @@ export function DuelScene(props: DuelSceneProps): JSX.Element {
       dpr={[1, gfxDprMax()]}
       shadows={tier === "low" ? false : tier === "high" ? "soft" : true}
       gl={{
-        antialias: tier !== "low",
-        toneMapping: THREE.ACESFilmicToneMapping,
+        // The composer (med/high) owns MSAA via its multisampling prop, so only
+        // low (no composer) pays canvas antialias. And the renderer does NO tone
+        // mapping while the composer is mounted — DuelPostFX's ToneMapping effect
+        // is the single ACES authority then; low keeps ACES on the renderer.
+        antialias: tier === "low",
+        toneMapping: tier === "low" ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping,
         toneMappingExposure: 1.0,
         powerPreference: "high-performance",
       }}

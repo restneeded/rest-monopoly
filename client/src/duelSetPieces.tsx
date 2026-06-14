@@ -187,6 +187,7 @@ export function useDuelMaterials(tier: GfxTier): DuelMats {
       roughnessMap: floorM.roughnessMap,
       metalness: 0.05,
       roughness: 1,
+      envMapIntensity: 0.35,
       normalScale: new THREE.Vector2(0.7, 0.7),
     });
     const wall = new THREE.MeshStandardMaterial({
@@ -195,9 +196,10 @@ export function useDuelMaterials(tier: GfxTier): DuelMats {
       roughnessMap: wallM.roughnessMap,
       metalness: 0.02,
       roughness: 1,
+      envMapIntensity: 0.3,
       normalScale: new THREE.Vector2(0.8, 0.8),
     });
-    const coping = new THREE.MeshStandardMaterial({ color: ARENA_PALETTE.trim, metalness: 0.1, roughness: 0.8 });
+    const coping = new THREE.MeshStandardMaterial({ color: ARENA_PALETTE.trim, metalness: 0.1, roughness: 0.8, envMapIntensity: 0.4 });
     const drum = new THREE.MeshStandardMaterial({
       map: drumM.map,
       normalMap: drumM.normalMap,
@@ -207,6 +209,7 @@ export function useDuelMaterials(tier: GfxTier): DuelMats {
       // steel rims carry the metallic pop.
       metalness: 0.2,
       roughness: 1,
+      envMapIntensity: 0.6,
       normalScale: new THREE.Vector2(0.6, 0.6),
     });
     const crate = new THREE.MeshStandardMaterial({
@@ -215,16 +218,18 @@ export function useDuelMaterials(tier: GfxTier): DuelMats {
       roughnessMap: crateM.roughnessMap,
       metalness: 0.2,
       roughness: 1,
+      envMapIntensity: 0.6,
       normalScale: new THREE.Vector2(0.6, 0.6),
     });
-    const steel = new THREE.MeshStandardMaterial({ color: ARENA_PALETTE.steel, metalness: 0.7, roughness: 0.55 });
-    const lampHousing = new THREE.MeshStandardMaterial({ color: ARENA_PALETTE.hazard, metalness: 0.4, roughness: 0.6 });
-    const sandbag = new THREE.MeshStandardMaterial({ color: "#6f6a55", metalness: 0.0, roughness: 0.95 });
+    const steel = new THREE.MeshStandardMaterial({ color: ARENA_PALETTE.steel, metalness: 0.7, roughness: 0.55, envMapIntensity: 1.0 });
+    const lampHousing = new THREE.MeshStandardMaterial({ color: ARENA_PALETTE.hazard, metalness: 0.4, roughness: 0.6, envMapIntensity: 0.5 });
+    const sandbag = new THREE.MeshStandardMaterial({ color: "#6f6a55", metalness: 0.0, roughness: 0.95, envMapIntensity: 0.15 });
 
     const fence = new THREE.MeshStandardMaterial({
       color: ARENA_PALETTE.fence,
       metalness: 0.8,
       roughness: 0.5,
+      envMapIntensity: 1.2,
       alphaMap: chainLinkAlpha(),
       transparent: true,
       alphaTest: 0.35,
@@ -341,10 +346,12 @@ function GuardTower({ x, z, height, mats, tier }: { x: number; z: number; height
           <mesh position={[0, 0, -0.16]} material={mats.lamp}>
             <boxGeometry args={[0.55, 0.28, 0.04]} />
           </mesh>
-          {/* A tight bright glow sprite at the bulb. */}
+          {/* A tight hot glow sprite at the bulb. On med/high the composer's bloom
+              defines the halo, so the baked sprite is dialed down to ~0.28 (it
+              would otherwise double-glow); low has no composer so keeps 0.5. */}
           <mesh position={[0, 0, -0.2]}>
             <sphereGeometry args={[0.22, 10, 8]} />
-            <meshBasicMaterial color={ARENA_PALETTE.floodAmber} transparent opacity={0.5} depthWrite={false} blending={THREE.AdditiveBlending} toneMapped={false} />
+            <meshBasicMaterial color="#ffe6b0" transparent opacity={tier === "low" ? 0.5 : 0.28} depthWrite={false} blending={THREE.AdditiveBlending} toneMapped={false} />
           </mesh>
         </group>
       </group>
@@ -357,7 +364,7 @@ function GuardTower({ x, z, height, mats, tier }: { x: number; z: number; height
           from={[0, headY - 0.4, 0]}
           to={[-x, 0.15, -z]}
           radius={tier === "high" ? 3.4 : 2.9}
-          opacity={tier === "high" ? 0.12 : 0.09}
+          opacity={tier === "high" ? 0.1 : 0.077}
         />
       )}
     </group>
