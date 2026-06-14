@@ -40,6 +40,7 @@ import { ROLE_ORDER, type DuelRole } from "./duel-sim";
 import { gfxDprMax, type GfxTier } from "./perf";
 import { duelShakeEnvelope } from "./duelShake";
 import { duelRecoilEnvelope, triggerDuelRecoil } from "./duelRecoil";
+import { beginEntrance, resetEntrance } from "./duelStage";
 import { useFighterModel, useRifleModel } from "./duelAssets";
 import { ARENA_PALETTE, TEAM_ACCENT, TEAM_TINT } from "./duelArena";
 import { GulagArena } from "./duelSetPieces";
@@ -509,6 +510,12 @@ function DuelWorld({ duel, tier }: { duel: DuelClientState; tier: GfxTier }) {
   const selfRole = duel.role === "spectator" ? null : duel.role;
   const ending = duel.phase === "ending" || duel.outcome != null;
   const half = duel.arena.half;
+
+  // Play the lights-snap-on entrance once when the scene mounts (per duel).
+  useEffect(() => {
+    beginEntrance(typeof performance !== "undefined" ? performance.now() : Date.now());
+    return () => resetEntrance();
+  }, []);
 
   return (
     <>

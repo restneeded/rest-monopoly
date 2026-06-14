@@ -22,9 +22,13 @@
 // floods + the centre pool, NO spot shadows (the directional carries shadowing);
 // high → + ONE spot casts a soft shadow for a long dramatic streak.
 
+import { useRef } from "react";
+import { useFrame } from "@react-three/fiber";
+import type * as THREE from "three";
 import type { ArenaSpec } from "./duel-sim";
 import type { GfxTier } from "./perf";
 import { ARENA_PALETTE, towerDescs } from "./duelArena";
+import { litK, flickerK } from "./duelStage";
 
 // ── Tunables (physical units / candela) ──────────────────────────────────────
 const KEY_INTENSITY = 1.15;       // cold moonlight directional (drives the shadow)
@@ -37,7 +41,37 @@ const FLOOD_PENUMBRA = 0.65;
 const FLOOD_DECAY = 2;
 const CENTER_POOL_INTENSITY = 230; // warm amber pool over centre stage (candela)
 
+/** Per-frame driver: the entrance snap-on (scales all floods + the centre pool)
+ *  and the one broken/flickering tower. Runs inside the Canvas; mutates the light
+ *  intensities directly so r3f's static props don't fight it. */
+function StageDriver({
+  floodRefs,
+  centerRef,
+  baseFlood,
+  baseCenter,
+}: {
+  floodRefs: { current: (THREE.SpotLight | null)[] };
+  centerRef: { current: THREE.PointLight | null };
+  baseFlood: number;
+  baseCenter: number;
+}): null {
+  useFrame(() => {
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const k = litK(now);
+    const refs = floodRefs.current;
+    for (let i = 0; i < refs.length; i++) {
+      const l = refs[i];
+      if (!l) continue;
+      l.intensity = baseFlood * k * (i === 1 ? flickerK(now) : 1);
+    }
+    if (centerRef.current) centerRef.current.intensity = baseCenter * k;
+  });
+  return null;
+}
+
 export function DuelLights({ arena, tier }: { arena: ArenaSpec; tier: GfxTier }): JSX.Element | null {
+  const floodRefs = useRef<(THREE.SpotLight | null)[]>([]);
+  const centerRef = useRef<THREE.PointLight | null>(null);
   if (tier === "low") return null;
   const half = arena.half;
   const high = tier === "high";
@@ -74,6 +108,9 @@ export function DuelLights({ arena, tier }: { arena: ArenaSpec; tier: GfxTier })
       {towers.map((t, i) => (
         <spotLight
           key={`flood-${i}`}
+          ref={(el) => {
+            floodRefs.current[i] = el as unknown as THREE.SpotLight | null;
+          }}
           position={[t.pos[0], t.height, t.pos[2]]}
           color={ARENA_PALETTE.floodAmber}
           intensity={floodIntensity}
@@ -94,12 +131,16 @@ export function DuelLights({ arena, tier }: { arena: ArenaSpec; tier: GfxTier })
           duel always has a hot amber heart even if the angled floods fall short.
           No shadow — pure fill. */}
       <pointLight
+        ref={centerRef}
         position={[0, 5.5, 0]}
         color={ARENA_PALETTE.floodAmber}
         intensity={CENTER_POOL_INTENSITY}
         distance={half * 2}
         decay={2}
       />
+
+      {/* Per-frame: entrance snap-on + the one broken/flickering flood. */}
+      <StageDriver floodRefs={floodRefs} centerRef={centerRef} baseFlood={floodIntensity} baseCenter={CENTER_POOL_INTENSITY} />
     </>
   );
 }
