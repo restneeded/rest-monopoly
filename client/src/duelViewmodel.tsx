@@ -28,11 +28,15 @@ const REST_X = 0.22;
 const REST_Y = -0.2;
 const REST_Z = -0.5;
 
-function ViewmodelInner(): JSX.Element {
+function ViewmodelInner({ tier }: { tier: GfxTier }): JSX.Element {
   const camera = useThree((s) => s.camera);
   const rifle = useRifleModel(); // fresh clone, normalised to ~0.7m
   const groupRef = useRef<THREE.Group>(null);
+  const flashRef = useRef<THREE.Group>(null);
+  const flashMat = useRef<THREE.MeshBasicMaterial>(null);
+  const flashLight = useRef<THREE.PointLight>(null);
   const sway = useRef(0);
+  const high = tier === "high";
 
   useFrame((_, dt) => {
     const g = groupRef.current;
@@ -50,12 +54,32 @@ function ViewmodelInner(): JSX.Element {
     g.translateY(REST_Y + sy + rec * 0.02);
     g.translateZ(REST_Z + rec * 0.06); // recoil pulls the gun back toward the lens
     g.rotateX(rec * 0.25); // muzzle climb
+
+    // Muzzle flash: bright only in the first ~75ms of the recoil window. Bloom
+    // turns this into a real flash; the point-light kicks the hands + cover.
+    const flashK = Math.max(0, rec - 0.5) * 2; // 0..1
+    const fg = flashRef.current;
+    if (fg) {
+      const on = flashK > 0.02;
+      fg.visible = on;
+      if (on) fg.scale.setScalar(0.09 * (0.7 + Math.random() * 0.5));
+    }
+    if (flashMat.current) flashMat.current.opacity = flashK;
+    if (flashLight.current) flashLight.current.intensity = high ? 420 * flashK : 0;
   });
 
   return (
     <group ref={groupRef}>
       {/* model forward is −Z after the PI yaw (matches the world RifleProp). */}
       <primitive object={rifle} rotation={[0, Math.PI, 0]} />
+      {/* Muzzle flash at the barrel tip (~0.4m ahead of the gun centre). */}
+      <group ref={flashRef} position={[0, -0.01, -0.42]} visible={false}>
+        <mesh>
+          <sphereGeometry args={[1, 8, 6]} />
+          <meshBasicMaterial ref={flashMat} color="#fff1b0" transparent opacity={0} toneMapped={false} depthWrite={false} blending={THREE.AdditiveBlending} />
+        </mesh>
+        {high && <pointLight ref={flashLight} color="#ffd98a" intensity={0} distance={5} decay={2} />}
+      </group>
     </group>
   );
 }
@@ -68,7 +92,7 @@ export function DuelViewmodel({ duel, tier }: { duel: DuelClientState; tier: Gfx
   if (tier === "low" || !combatant || !self || !self.alive || ending) return null;
   return (
     <Suspense fallback={null}>
-      <ViewmodelInner />
+      <ViewmodelInner tier={tier} />
     </Suspense>
   );
 }

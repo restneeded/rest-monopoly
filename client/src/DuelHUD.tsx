@@ -171,6 +171,11 @@ export function DuelHUD(props: DuelHUDProps): JSX.Element | null {
         <LowHpVignette hpFrac={selfHpFrac} />
       )}
 
+      {/* ── Damage feedback: red hurt-pulse + directional indicator (combatants) ── */}
+      {isCombatant && selfRole && selfFighter && selfFighter.alive && (
+        <DamageFeedback duel={duel} selfRole={selfRole} />
+      )}
+
       {/* ── Kill feed (top-right; newest first; fades by age) ─────────────── */}
       <KillFeed feed={duel.feed} names={duel.names} selfRole={selfRole} />
 
@@ -336,6 +341,58 @@ function HpBar(props: {
         />
       </div>
     </div>
+  );
+}
+
+/** Phase 60 (AAA): damage feedback. On a feed `hit` where the self is the target,
+ *  flash a red hurt-pulse over the whole screen and pop a directional indicator
+ *  pointing at the attacker (bearing computed from the two fighters' XZ positions
+ *  relative to the self's facing). Pure DOM/CSS — zero render cost. Combatants
+ *  only; auto-prunes. */
+function DamageFeedback({ duel, selfRole }: { duel: DuelHUDProps["duel"]; selfRole: DuelRole }): JSX.Element {
+  const [hurts, setHurts] = useState<{ id: number; angle: number }[]>([]);
+  const [flashKey, setFlashKey] = useState(0);
+  const lastId = useRef(0);
+
+  useEffect(() => {
+    const feed = duel.feed;
+    if (feed.length === 0) return;
+    const newest = feed[feed.length - 1].id;
+    if (newest === lastId.current) return;
+    const adds: { id: number; angle: number }[] = [];
+    for (const ev of feed) {
+      if (ev.id <= lastId.current) continue;
+      if (ev.kind === "hit" && ev.target === selfRole) {
+        const self = duel.fighters[selfRole];
+        const atk = duel.fighters[ev.attacker];
+        // 0 rad = +Z (the way yaw 0 faces); CSS rotate is clockwise from "up".
+        const worldAng = Math.atan2(atk.x - self.x, atk.z - self.z);
+        adds.push({ id: ev.id, angle: ((worldAng - self.yaw) * 180) / Math.PI });
+      }
+    }
+    lastId.current = newest;
+    if (adds.length > 0) {
+      setHurts((h) => [...h, ...adds].slice(-4));
+      setFlashKey((k) => k + 1);
+    }
+  });
+
+  // Prune the oldest indicator ~1s after it appears.
+  useEffect(() => {
+    if (hurts.length === 0) return;
+    const t = window.setTimeout(() => setHurts((h) => h.slice(1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [hurts]);
+
+  return (
+    <>
+      {flashKey > 0 && <div key={flashKey} className="duel-hurt" aria-hidden />}
+      {hurts.map((h) => (
+        <div key={h.id} className="duel-dmg-dir" style={{ transform: `rotate(${h.angle}deg)` }} aria-hidden>
+          <div className="duel-dmg-arc" />
+        </div>
+      ))}
+    </>
   );
 }
 

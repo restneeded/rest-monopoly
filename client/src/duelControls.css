@@ -686,6 +686,48 @@
 .duel-lock-hint strong { color: var(--accent-gold-bright); }
 
 /* ─────────────────────────────────────────────────────────────────────────
+ * DAMAGE FEEDBACK (Phase 60 AAA) — full-screen red hurt-pulse on taking a hit +
+ * a directional indicator that points at the attacker. Combatants only.
+ * ───────────────────────────────────────────────────────────────────────── */
+.duel-hurt {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+  background: radial-gradient(ellipse at center, rgba(180, 0, 0, 0) 32%, rgba(210, 24, 18, 0.55) 100%);
+  animation: duel-hurt-flash 420ms ease-out forwards;
+}
+@keyframes duel-hurt-flash {
+  0% { opacity: 0; }
+  12% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.duel-dmg-dir {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 6;
+}
+.duel-dmg-arc {
+  position: absolute;
+  left: -46px;
+  top: -176px;
+  width: 92px;
+  height: 46px;
+  background: radial-gradient(ellipse at bottom, rgba(255, 64, 44, 0.9), rgba(255, 64, 44, 0) 72%);
+  border-radius: 50% 50% 0 0;
+  animation: duel-dmg-arc-fade 1000ms ease-out forwards;
+}
+@keyframes duel-dmg-arc-fade {
+  0% { opacity: 0; transform: scaleY(0.6); }
+  10% { opacity: 1; transform: scaleY(1); }
+  100% { opacity: 0; }
+}
+
+/* ─────────────────────────────────────────────────────────────────────────
  * REDUCED MOTION — kill every transition/animation introduced above.
  * ───────────────────────────────────────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
@@ -702,6 +744,8 @@
   .duel-hitmark.is-kill,
   .duel-dmg-num,
   .duel-bar-track.is-low-self,
+  .duel-hurt,
+  .duel-dmg-arc,
   .duel-vignette.is-critical {
     animation: none !important;
   }

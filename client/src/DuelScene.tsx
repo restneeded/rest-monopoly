@@ -49,6 +49,7 @@ import { DuelAtmosphere } from "./duelAtmosphere";
 import { DuelPostFX } from "./DuelPostFX";
 import { DuelEnvironment } from "./duelEnvMap";
 import { DuelViewmodel } from "./duelViewmodel";
+import { DuelParticles } from "./duelParticles";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // VISUAL CONSTANTS (presentation only — never fed to the sim, so duplicating the
@@ -525,6 +526,7 @@ function DuelWorld({ duel, tier }: { duel: DuelClientState; tier: GfxTier }) {
 
       <DuelEnvironment tier={tier} />
       <DuelAtmosphere arena={duel.arena} tier={tier} />
+      <DuelParticles arena={duel.arena} tier={tier} />
       <DuelLights arena={duel.arena} tier={tier} />
       <CameraRig duel={duel} tier={tier} />
       <GulagArena arena={duel.arena} tier={tier} />
