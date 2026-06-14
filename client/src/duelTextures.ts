@@ -260,17 +260,76 @@ function buildConcrete(opts: {
     }
   }
 
-  // Roughness: build off the height (high spots a touch smoother). Mostly rough.
+  // Spalling — chipped patches that expose lighter aggregate (irregular blobs).
+  const spall = Math.max(3, Math.round((opts.cracks ?? 5) * 0.6));
+  for (let k = 0; k < spall; k++) {
+    const sx = rng() * size;
+    const sy = rng() * size;
+    const r = 6 + rng() * 16;
+    ctx.beginPath();
+    const pts = 7;
+    for (let p = 0; p <= pts; p++) {
+      const a = (p / pts) * Math.PI * 2;
+      const rr = r * (0.7 + rng() * 0.5);
+      const xx = sx + Math.cos(a) * rr;
+      const yy = sy + Math.sin(a) * rr;
+      if (p === 0) ctx.moveTo(xx, yy);
+      else ctx.lineTo(xx, yy);
+    }
+    ctx.closePath();
+    ctx.fillStyle = `rgba(${Math.min(255, base.r + 24)},${Math.min(255, base.g + 22)},${Math.min(255, base.b + 18)},0.5)`;
+    ctx.fill();
+    hctx.fillStyle = "rgba(195,195,195,0.5)"; // chipped = proud exposed aggregate
+    hctx.beginPath();
+    hctx.arc(sx, sy, r * 0.8, 0, Math.PI * 2);
+    hctx.fill();
+  }
+
+  // Oil stains + wet patches — dark blotches that also read GLOSSY (low rough),
+  // painted to a wet mask the roughness map samples. This is what makes the floor
+  // catch the floodlights as wet sheen.
+  const { c: wc, ctx: wctx } = makeCanvas(size);
+  wctx.fillStyle = "#000";
+  wctx.fillRect(0, 0, size, size);
+  const oils = 3 + Math.floor(rng() * 3);
+  for (let k = 0; k < oils; k++) {
+    const ox = rng() * size;
+    const oy = rng() * size;
+    const r = 14 + rng() * 30;
+    const og = ctx.createRadialGradient(ox, oy, 0, ox, oy, r);
+    og.addColorStop(0, "rgba(8,6,5,0.55)");
+    og.addColorStop(0.6, "rgba(8,6,5,0.26)");
+    og.addColorStop(1, "rgba(8,6,5,0)");
+    ctx.fillStyle = og;
+    ctx.beginPath();
+    ctx.arc(ox, oy, r, 0, Math.PI * 2);
+    ctx.fill();
+    const wg = wctx.createRadialGradient(ox, oy, 0, ox, oy, r);
+    wg.addColorStop(0, "rgba(255,255,255,0.9)");
+    wg.addColorStop(0.6, "rgba(255,255,255,0.5)");
+    wg.addColorStop(1, "rgba(255,255,255,0)");
+    wctx.fillStyle = wg;
+    wctx.beginPath();
+    wctx.arc(ox, oy, r, 0, Math.PI * 2);
+    wctx.fill();
+  }
+
+  // Roughness: off the height (rough concrete), driven GLOSSY where the wet mask
+  // says oil/water sits.
   const { c: rc, ctx: rctx } = makeCanvas(size);
   const hdata = hctx.getImageData(0, 0, size, size).data;
+  const wdata = wctx.getImageData(0, 0, size, size).data;
   const rimg = rctx.createImageData(size, size);
   for (let i = 0; i < rimg.data.length; i += 4) {
     const h = hdata[i] / 255;
-    const rough = 200 + (1 - h) * 45; // 0.78–0.96 roughness
+    const wet = wdata[i] / 255;
+    const dry = 200 + (1 - h) * 45; // 0.78–0.96
+    const rough = dry * (1 - wet) + 55 * wet; // wet → ~0.22 (glossy sheen)
     rimg.data[i] = rimg.data[i + 1] = rimg.data[i + 2] = rough;
     rimg.data[i + 3] = 255;
   }
   rctx.putImageData(rimg, 0, 0);
+  void wc;
 
   return {
     map: finishColorTexture(c),

@@ -22,6 +22,7 @@ import type { ArenaSpec, AABB } from "./duel-sim";
 import type { GfxTier } from "./perf";
 import {
   ARENA_PALETTE,
+  WALL_HEIGHT,
   floorBox,
   wallBoxes,
   wallCapBoxes,
@@ -637,6 +638,100 @@ function HazardLines({ arena, tier }: { arena: ArenaSpec; tier: GfxTier }) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// PRISON STRUCTURES — what turns the bare yard into a gulag: concrete pilasters
+// ribbing the walls, a heavy barred GATE, and a guard CATWALK around the top.
+// All cosmetic (above the ~1.1m jump apex), so no collision change.
+// ─────────────────────────────────────────────────────────────────────────────
+function PrisonStructures({ arena, mats, tier }: { arena: ArenaSpec; mats: DuelMats; tier: GfxTier }) {
+  const half = arena.half;
+  const shadows = tier !== "low";
+  const high = tier === "high";
+  const ribZ = [-half * 0.66, -half * 0.22, half * 0.22, half * 0.66];
+
+  return (
+    <group>
+      {/* Concrete pilasters on the +X / -X / +Z walls (the -Z wall carries the gate). */}
+      {ribZ.map((z, i) => (
+        <group key={`pil-${i}`}>
+          <mesh position={[half - 0.3, WALL_HEIGHT / 2, z]} material={mats.wall} castShadow={shadows}>
+            <boxGeometry args={[0.5, WALL_HEIGHT, 1.3]} />
+          </mesh>
+          <mesh position={[-half + 0.3, WALL_HEIGHT / 2, z]} material={mats.wall} castShadow={shadows}>
+            <boxGeometry args={[0.5, WALL_HEIGHT, 1.3]} />
+          </mesh>
+          <mesh position={[z, WALL_HEIGHT / 2, half - 0.3]} material={mats.wall} castShadow={shadows}>
+            <boxGeometry args={[1.3, WALL_HEIGHT, 0.5]} />
+          </mesh>
+        </group>
+      ))}
+
+      {/* Heavy barred gate on the -Z wall. */}
+      <group position={[0, 1.9, -half + 0.06]}>
+        <mesh position={[0, 0, -0.18]}>
+          <boxGeometry args={[5.4, 4.2, 0.12]} />
+          <meshStandardMaterial color="#05070a" roughness={1} metalness={0} />
+        </mesh>
+        <mesh position={[0, 2.15, 0]} material={mats.steel}>
+          <boxGeometry args={[5.8, 0.35, 0.5]} />
+        </mesh>
+        <mesh position={[-2.85, 0, 0]} material={mats.steel} castShadow={shadows}>
+          <boxGeometry args={[0.35, 4.4, 0.5]} />
+        </mesh>
+        <mesh position={[2.85, 0, 0]} material={mats.steel} castShadow={shadows}>
+          <boxGeometry args={[0.35, 4.4, 0.5]} />
+        </mesh>
+        {Array.from({ length: 7 }).map((_, i) => (
+          <mesh key={i} position={[(i / 6 - 0.5) * 5, 0, 0]} material={mats.steel}>
+            <boxGeometry args={[0.12, 3.9, 0.12]} />
+          </mesh>
+        ))}
+        <mesh position={[0, 1.2, 0]} material={mats.steel}>
+          <boxGeometry args={[5, 0.1, 0.1]} />
+        </mesh>
+        <mesh position={[0, -1.2, 0]} material={mats.steel}>
+          <boxGeometry args={[5, 0.1, 0.1]} />
+        </mesh>
+      </group>
+
+      {/* Guard catwalk ringing the inner top of the walls (high only). */}
+      {high &&
+        (() => {
+          const y = WALL_HEIGHT - 0.7;
+          const inset = 0.85;
+          const w = 1.0;
+          const len = half * 2;
+          const planks: BoxDesc[] = [
+            { pos: [half - inset, y, 0], size: [w, 0.12, len] },
+            { pos: [-half + inset, y, 0], size: [w, 0.12, len] },
+            { pos: [0, y, half - inset], size: [len, 0.12, w] },
+            { pos: [0, y, -half + inset], size: [len, 0.12, w] },
+          ];
+          const rails: BoxDesc[] = [
+            { pos: [half - inset - w / 2, y + 0.85, 0], size: [0.06, 0.06, len] },
+            { pos: [-half + inset + w / 2, y + 0.85, 0], size: [0.06, 0.06, len] },
+            { pos: [0, y + 0.85, half - inset - w / 2], size: [len, 0.06, 0.06] },
+            { pos: [0, y + 0.85, -half + inset + w / 2], size: [len, 0.06, 0.06] },
+          ];
+          return (
+            <group>
+              {planks.map((p, i) => (
+                <mesh key={`cw-${i}`} position={p.pos} material={mats.steel} receiveShadow>
+                  <boxGeometry args={p.size} />
+                </mesh>
+              ))}
+              {rails.map((r, i) => (
+                <mesh key={`cr-${i}`} position={r.pos} material={mats.steel}>
+                  <boxGeometry args={r.size} />
+                </mesh>
+              ))}
+            </group>
+          );
+        })()}
+    </group>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // THE WHOLE ARENA — shell + every set piece. This is what DuelScene renders.
 // ─────────────────────────────────────────────────────────────────────────────
 export function GulagArena({ arena, tier }: { arena: ArenaSpec; tier: GfxTier }): JSX.Element {
@@ -665,6 +760,9 @@ export function GulagArena({ arena, tier }: { arena: ArenaSpec; tier: GfxTier })
       {geom.caps.map((c, i) => (
         <MeshBox key={`cap-${i}`} desc={c} material={mats.coping} cast={false} tier={tier} />
       ))}
+
+      {/* Prison structures — pilasters, gate, catwalk (med/high). */}
+      {tier !== "low" && <PrisonStructures arena={arena} mats={mats} tier={tier} />}
 
       {/* Chain-link + razor-wire perimeter (med/high). */}
       {tier !== "low" && geom.fence.map((run, i) => <FenceSegment key={`fence-${i}`} run={run} mats={mats} tier={tier} />)}
