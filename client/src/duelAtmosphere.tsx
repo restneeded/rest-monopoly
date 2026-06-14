@@ -4,13 +4,12 @@
 //
 // Imports three/r3f + drei Sparkles — on the lazy duel chunk (via DuelScene).
 
-import { useMemo, useRef } from "react";
-import { useFrame } from "@react-three/fiber";
+import { useMemo } from "react";
 import { Sparkles } from "@react-three/drei";
 import * as THREE from "three";
 import type { ArenaSpec } from "./duel-sim";
 import type { GfxTier } from "./perf";
-import { ARENA_PALETTE, towerDescs } from "./duelArena";
+import { ARENA_PALETTE } from "./duelArena";
 
 // Height of the drifting-dust volume (a bit above the walls).
 const WALL_VOL_Y = 6.5;
@@ -58,40 +57,6 @@ function NightBackdrop({ arena }: { arena: ArenaSpec }): JSX.Element {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// SWEEPING SEARCHLIGHT — high only. A slow cold additive cone from a back-corner
-// tower, rotating to rake the yard. Cheap fake-volumetric; no extra real light.
-// ─────────────────────────────────────────────────────────────────────────────
-function SweepingSearchlight({ arena }: { arena: ArenaSpec }): JSX.Element {
-  const ref = useRef<THREE.Group>(null);
-  const towers = towerDescs(arena);
-  const t = towers[2] ?? towers[0]; // a back corner
-  const headY = t.height;
-  const len = arena.half * 1.9;
-  useFrame((_, dt) => {
-    if (ref.current) ref.current.rotation.y += dt * 0.18;
-  });
-  return (
-    <group position={[t.pos[0], headY, t.pos[2]]} ref={ref}>
-      {/* Tilt the beam down into the yard, then it sweeps as the group spins. */}
-      <group rotation={[Math.PI / 2.5, 0, 0]}>
-        <mesh position={[0, -len / 2, 0]}>
-          <coneGeometry args={[2.4, len, 20, 1, true]} />
-          <meshBasicMaterial
-            color={ARENA_PALETTE.floodCool}
-            transparent
-            opacity={0.05}
-            depthWrite={false}
-            side={THREE.DoubleSide}
-            blending={THREE.AdditiveBlending}
-            toneMapped={false}
-          />
-        </mesh>
-      </group>
-    </group>
-  );
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
 // GROUND HAZE — a faint additive disc hovering just above the floor so the
 // floodlight pools read as light catching low fog. Subtle.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -127,7 +92,6 @@ export function DuelAtmosphere({ arena, tier }: { arena: ArenaSpec; tier: GfxTie
           noise={1.2}
         />
       )}
-      {tier === "high" && <SweepingSearchlight arena={arena} />}
     </>
   );
 }

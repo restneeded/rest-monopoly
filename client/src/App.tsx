@@ -768,23 +768,23 @@ export default function App() {
           player has actually committed to playing. The lobby screen still
           shows a 3D scene (lobby spinning knot) — we just defer it past the
           first interaction so the landing form is interactive immediately. */}
-      {view !== "landing" && !((gs?.turnPhase === "dueling" || gs?.activeDuel != null) && IS_MOBILE) && (
+      {view !== "landing" && !(gs?.turnPhase === "dueling" || gs?.activeDuel != null) && (
         <Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: 0, background: "#0a1422" }} />}>
           <GameCanvas
             view={view === "in-game" ? "in-game" : "lobby"}
             gameState={view === "in-game" ? room?.gameState ?? null : null}
             onMoveComplete={onMoveComplete}
-            // Phase 59 freeze fix: while a duel is live (server-authoritative:
-            // turnPhase 'dueling' / activeDuel set) the duel arena is a 2nd full
-            // WebGL canvas. On DESKTOP we keep the board mounted but PAUSE its
-            // render loop (instant resume). On MOBILE the condition above UNMOUNTS
-            // the board entirely during a duel so only ONE GL context lives at a
-            // time (weak GPUs can lose a context under two) — it remounts when the
-            // duel ends, a ~200ms cost the kill-cam/outcome card covers.
-            paused={gs?.turnPhase === "dueling" || gs?.activeDuel != null}
           />
         </Suspense>
       )}
+      {/* THE FREEZE FIX: a Rent Gulag duel mounts its OWN full-screen WebGL canvas
+          (the arena). Running it alongside the heavy board canvas (the whole 3D
+          city + its post-FX) means TWO big GL contexts at once — on real GPUs one
+          gets dropped ("context lost") and the screen freezes on its last frame.
+          So while a duel is live (server-authoritative: turnPhase 'dueling' /
+          activeDuel set) we UNMOUNT the board entirely on EVERY platform, leaving
+          exactly one context. The board remounts when the duel resolves (a brief
+          reload the outcome card / kill-cam covers). */}
 
       {(view !== "in-game" || !connected) && (
         <div className="status-pill">
