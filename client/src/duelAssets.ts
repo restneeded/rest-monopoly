@@ -46,9 +46,15 @@ const RIFLE_TARGET_LENGTH = 0.7;
 
 // Preload at module scope so the GLBs start fetching the instant DuelScene's
 // chunk evaluates (well before the first fighter actually renders).
-useGLTF.preload(FIGHTER_GLB.lander);
-useGLTF.preload(FIGHTER_GLB.owner);
-useGLTF.preload(RIFLE_GLB);
+//
+// Phase 59: the SECOND arg `false` disables drei's DRACOLoader setup. Our GLBs
+// are NOT draco-compressed, but the default path configures a DRACOLoader that
+// reaches for a gstatic CDN decoder — an external fetch we don't want anywhere
+// near the (now error-boundaried) duel path. Disabling it keeps the duel 100%
+// self-hosted: zero third-party fetches, one less thing that can throw.
+useGLTF.preload(FIGHTER_GLB.lander, false);
+useGLTF.preload(FIGHTER_GLB.owner, false);
+useGLTF.preload(RIFLE_GLB, false);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // FIGHTER MODEL
@@ -70,7 +76,7 @@ export interface FighterModel {
  * render; the returned object is mutated only via animation, never per-frame.
  */
 export function useFighterModel(role: DuelRole): FighterModel {
-  const gltf = useGLTF(FIGHTER_GLB[role]);
+  const gltf = useGLTF(FIGHTER_GLB[role], false);
   const tint = TEAM_TINT[role];
 
   return useMemo(() => {
@@ -121,7 +127,7 @@ export function useFighterModel(role: DuelRole): FighterModel {
  * it freely at a fighter's hands. The rifle is a static prop (no skinning), so a
  * plain clone(true) is fine. Memoised per call site. */
 export function useRifleModel(): THREE.Group {
-  const gltf = useGLTF(RIFLE_GLB);
+  const gltf = useGLTF(RIFLE_GLB, false);
   return useMemo(() => {
     const object = gltf.scene.clone(true);
     const box = new THREE.Box3().setFromObject(object);

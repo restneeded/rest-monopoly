@@ -768,16 +768,19 @@ export default function App() {
           player has actually committed to playing. The lobby screen still
           shows a 3D scene (lobby spinning knot) — we just defer it past the
           first interaction so the landing form is interactive immediately. */}
-      {view !== "landing" && (
+      {view !== "landing" && !((gs?.turnPhase === "dueling" || gs?.activeDuel != null) && IS_MOBILE) && (
         <Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: 0, background: "#0a1422" }} />}>
           <GameCanvas
             view={view === "in-game" ? "in-game" : "lobby"}
             gameState={view === "in-game" ? room?.gameState ?? null : null}
             onMoveComplete={onMoveComplete}
-            // Phase 59 freeze fix: pause the board's render loop while a duel is
-            // live (server-authoritative: turnPhase 'dueling' / activeDuel set) so
-            // the duel-arena overlay isn't fighting the whole art-deco city for
-            // the GPU. Resumes the instant the duel resolves.
+            // Phase 59 freeze fix: while a duel is live (server-authoritative:
+            // turnPhase 'dueling' / activeDuel set) the duel arena is a 2nd full
+            // WebGL canvas. On DESKTOP we keep the board mounted but PAUSE its
+            // render loop (instant resume). On MOBILE the condition above UNMOUNTS
+            // the board entirely during a duel so only ONE GL context lives at a
+            // time (weak GPUs can lose a context under two) — it remounts when the
+            // duel ends, a ~200ms cost the kill-cam/outcome card covers.
             paused={gs?.turnPhase === "dueling" || gs?.activeDuel != null}
           />
         </Suspense>

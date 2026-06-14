@@ -96,7 +96,10 @@ export function DuelLayer({ tier = GFX_TIER }: DuelLayerProps): JSX.Element | nu
           HUD/controls outside this boundary keep working either way. */}
       <DuelErrorBoundary
         label="DuelScene"
-        resetKey={duel.active ? "on" : "off"}
+        // Key off the duel's participants + role so a boundary that somehow
+        // survives into a NEW duel (without a full unmount) clears its caught
+        // error. (Between duels DuelLayer returns null and unmounts this anyway.)
+        resetKey={`${duel.role}|${duel.names.lander}|${duel.names.owner}`}
         fallback={
           <div
             style={{
