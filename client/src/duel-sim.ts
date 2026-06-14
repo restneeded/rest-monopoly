@@ -267,25 +267,35 @@ export function minTicksBetweenShots(spec: WeaponSpec): number {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// DEFAULT ARENA — compact (~24×24, half-extent 12) and 180°-symmetric so the
-// two opposite spawns are mirror-equal. 5 cover boxes: a central jump-on
-// platform plus four mirrored side-cover blocks. All AABBs, in fixed array
-// order (collision iterates them in this order — part of the contract).
+// DEFAULT ARENA — a 36×36 (half-extent 18) prison yard, 180°-symmetric so the two
+// opposite spawns are mirror-equal. The cover is COVER WALLS you hide behind: two
+// long walls break the direct spawn-to-spawn sightline (forcing a flank), two
+// flank walls give cover in the side lanes, four short walls give spawn-side
+// cover, and a central low platform is jump-on high ground. Every wall is
+// point-symmetric about the origin so neither spawn is favoured. All AABBs, in
+// fixed array order (collision + hitscan iterate them in this order — contract).
 // ─────────────────────────────────────────────────────────────────────────────
-const ARENA_HALF = 12;
-/** Tall sentinel `top` so a box is treated as un-standable side cover. */
+const ARENA_HALF = 18;
+/** Tall sentinel `top` so a box is treated as un-standable side cover (a wall you
+ *  cannot jump over or shoot through — full hide-behind cover). */
 const COVER_TOP = 100;
 export const ARENA_DEFAULT: ArenaSpec = {
-  id: "gulag-v1",
+  id: "gulag-v2",
   half: ARENA_HALF,
   cover: [
-    // Central raised platform — jump-reachable high ground (top = 1.1 m, §8).
-    { cx: 0, cz: 0, hx: 1.5, hz: 1.5, top: 1.1 },
-    // Four mirrored side-cover blocks (point-symmetric about the origin).
-    { cx: 5, cz: 5, hx: 1.2, hz: 1.2, top: COVER_TOP },
-    { cx: -5, cz: -5, hx: 1.2, hz: 1.2, top: COVER_TOP },
-    { cx: -5, cz: 5, hx: 1.2, hz: 1.2, top: COVER_TOP },
-    { cx: 5, cz: -5, hx: 1.2, hz: 1.2, top: COVER_TOP },
+    // Central low platform — jump-reachable high ground.
+    { cx: 0, cz: 0, hx: 2.5, hz: 1.5, top: 1.2 },
+    // Two long walls breaking the central lane (point-symmetric N/S of centre).
+    { cx: 0, cz: 6, hx: 5, hz: 0.5, top: COVER_TOP },
+    { cx: 0, cz: -6, hx: 5, hz: 0.5, top: COVER_TOP },
+    // Two flank walls in the side lanes (point-symmetric E/W).
+    { cx: 9, cz: 0, hx: 0.5, hz: 4, top: COVER_TOP },
+    { cx: -9, cz: 0, hx: 0.5, hz: 4, top: COVER_TOP },
+    // Four short walls giving spawn-side cover (two point-symmetric pairs).
+    { cx: 7, cz: 12, hx: 0.5, hz: 2.5, top: COVER_TOP },
+    { cx: -7, cz: -12, hx: 0.5, hz: 2.5, top: COVER_TOP },
+    { cx: -7, cz: 12, hx: 0.5, hz: 2.5, top: COVER_TOP },
+    { cx: 7, cz: -12, hx: 0.5, hz: 2.5, top: COVER_TOP },
   ],
   // Spawns at opposite ends on the Z axis, each facing arena centre.
   spawns: { lander: { x: 0, z: -ARENA_HALF + 1.5 }, owner: { x: 0, z: ARENA_HALF - 1.5 } },

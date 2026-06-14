@@ -97,9 +97,9 @@ export interface BoxDesc {
  *  Collision is the sim's bound clamp, so this is purely how tall it reads. */
 export const WALL_HEIGHT = 5;
 const WALL_THICKNESS = 0.6;
-/** Side-cover crates/drums render at a believable height; the sim treats them as
- *  tall un-standable cover (top = COVER_TOP sentinel). */
-const COVER_VISUAL_HEIGHT = 1.6;
+/** Side cover is a WALL you hide behind; the sim treats it as tall un-standable
+ *  cover (top = COVER_TOP sentinel). Render ~2.4m so it's taller than a fighter. */
+const COVER_VISUAL_HEIGHT = 2.4;
 const COVER_TOP_SENTINEL = 100;
 
 // ── FLOOR ──────────────────────────────────────────────────────────────────
@@ -155,15 +155,13 @@ export function coverBoxes(arena: ArenaSpec): BoxDesc[] {
 // SET-PIECE PLACEMENT (cosmetic — sits on/outside the collision footprint)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** What prop dresses a given cover AABB. The central platform (index 0, a real
- *  jump-on box) becomes a sandbag-ringed concrete bunker; the four side covers
- *  alternate rusted oil-drum clusters and steel shipping crates so the yard
- *  doesn't read as four identical blocks. */
-export type CoverKind = "bunker" | "drums" | "crate";
+/** What a cover AABB renders as. The central jump-on box is a low concrete
+ *  PLATFORM; every other (tall, top=sentinel) box is a concrete WALL you hide
+ *  behind — rendered 1:1 with its collision footprint. */
+export type CoverKind = "platform" | "wall";
 
-export function coverKind(box: AABB, index: number): CoverKind {
-  if (isPlatform(box)) return "bunker";
-  return index % 2 === 0 ? "crate" : "drums";
+export function coverKind(box: AABB): CoverKind {
+  return isPlatform(box) ? "platform" : "wall";
 }
 
 export interface TowerDesc {

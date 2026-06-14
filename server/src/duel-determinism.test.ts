@@ -263,7 +263,11 @@ const IDLE: DuelInput = {
 // the owner idle; return the tick at which the owner dies (winner === "lander"),
 // or -1 if it never dies within `maxTicks`.
 function ticksToKillOwner(landerMaxHp: number, ownerMaxHp: number, maxTicks: number): { tick: number; winner: DuelRole | null } {
-  let s = createDuelState(landerMaxHp, ownerMaxHp);
+  // Combat-mechanics assertions need a CLEAR line of fire — they test that
+  // aimed fire kills, not the map layout. The live ARENA_DEFAULT now has cover
+  // walls that block the spawn-to-spawn shot (intended gameplay), so use a
+  // cover-free copy of it here.
+  let s = createDuelState(landerMaxHp, ownerMaxHp, { ...ARENA_DEFAULT, cover: [] });
   for (let i = 0; i < maxTicks; i++) {
     s = stepDuel(s, { lander: HOLD_FIRE, owner: IDLE }, DUEL_DT);
     if (s.winner !== null) return { tick: i + 1, winner: s.winner };

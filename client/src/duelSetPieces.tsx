@@ -474,39 +474,6 @@ function OilDrums({ box, mats, tier, seed }: { box: AABB; mats: DuelMats; tier: 
   );
 }
 
-function SteelCrate({ box, mats, tier }: { box: AABB; mats: DuelMats; tier: GfxTier }) {
-  const desc = coverBox(box);
-  const shadows = tier !== "low";
-  const w = desc.size[0];
-  const h = desc.size[1];
-  const d = desc.size[2];
-  return (
-    <group position={[box.cx, 0, box.cz]}>
-      <mesh position={[0, h / 2, 0]} material={mats.crate} castShadow={shadows} receiveShadow={shadows}>
-        <boxGeometry args={[w, h, d]} />
-      </mesh>
-      {/* Corner posts (riveted-container read) — four vertical steel edges. */}
-      {tier !== "low" &&
-        [
-          [w / 2, d / 2],
-          [-w / 2, d / 2],
-          [w / 2, -d / 2],
-          [-w / 2, -d / 2],
-        ].map(([px, pz], i) => (
-          <mesh key={i} position={[px, h / 2, pz]} material={mats.steel}>
-            <boxGeometry args={[0.1, h + 0.02, 0.1]} />
-          </mesh>
-        ))}
-      {/* A smaller crate stacked askew on top (high only). */}
-      {tier === "high" && (
-        <mesh position={[0.15, h + h * 0.32, -0.1]} rotation={[0, 0.3, 0]} material={mats.crate} castShadow>
-          <boxGeometry args={[w * 0.62, h * 0.62, d * 0.62]} />
-        </mesh>
-      )}
-    </group>
-  );
-}
-
 function CentralBunker({ box, mats, tier }: { box: AABB; mats: DuelMats; tier: GfxTier }) {
   const desc = coverBox(box); // real platform height (top = 1.1)
   const shadows = tier !== "low";
@@ -634,6 +601,29 @@ function HazardLines({ arena, tier }: { arena: ArenaSpec; tier: GfxTier }) {
         </mesh>
       ))}
     </>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// COVER WALL — a concrete wall you hide behind, rendered 1:1 with its collision
+// AABB (taller than a fighter), with a steel coping cap + a worn rust band.
+// ─────────────────────────────────────────────────────────────────────────────
+function CoverWall({ box, mats, tier }: { box: AABB; mats: DuelMats; tier: GfxTier }) {
+  const desc = coverBox(box);
+  const shadows = tier !== "low";
+  const h = desc.size[1];
+  return (
+    <group position={[box.cx, 0, box.cz]}>
+      <mesh position={[0, h / 2, 0]} material={mats.wall} castShadow={shadows} receiveShadow={shadows}>
+        <boxGeometry args={desc.size} />
+      </mesh>
+      {/* steel coping cap along the top */}
+      {tier !== "low" && (
+        <mesh position={[0, h + 0.08, 0]} material={mats.steel} castShadow={shadows}>
+          <boxGeometry args={[desc.size[0] + 0.12, 0.16, desc.size[2] + 0.12]} />
+        </mesh>
+      )}
+    </group>
   );
 }
 
@@ -772,13 +762,20 @@ export function GulagArena({ arena, tier }: { arena: ArenaSpec; tier: GfxTier })
         <GuardTower key={`tower-${i}`} x={t.pos[0]} z={t.pos[2]} height={t.height} mats={mats} tier={tier} />
       ))}
 
-      {/* Cover props on each collision AABB. */}
+      {/* Cover on each collision AABB: the central jump-on platform + the walls. */}
       {arena.cover.map((box, i) => {
-        const kind = coverKind(box, i);
-        if (kind === "bunker") return <CentralBunker key={`cover-${i}`} box={box} mats={mats} tier={tier} />;
-        if (kind === "drums") return <OilDrums key={`cover-${i}`} box={box} mats={mats} tier={tier} seed={1000 + i * 97} />;
-        return <SteelCrate key={`cover-${i}`} box={box} mats={mats} tier={tier} />;
+        if (coverKind(box) === "platform") return <CentralBunker key={`cover-${i}`} box={box} mats={mats} tier={tier} />;
+        return <CoverWall key={`cover-${i}`} box={box} mats={mats} tier={tier} />;
       })}
+
+      {/* A few rusted oil drums as decoration (not cover) by the spawn walls. */}
+      {tier !== "low" &&
+        [
+          [4.2, 12],
+          [-4.2, -12],
+        ].map(([x, z], i) => (
+          <OilDrums key={`drum-${i}`} box={{ cx: x, cz: z, hx: 0.9, hz: 0.9, top: 100 }} mats={mats} tier={tier} seed={2000 + i * 53} />
+        ))}
 
       {/* Ground scatter + hazard spawn lines (med/high). */}
       {shadows && <GroundScatter arena={arena} mats={mats} tier={tier} />}
