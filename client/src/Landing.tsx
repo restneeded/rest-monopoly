@@ -26,6 +26,8 @@ interface Props {
   error: string | null;
   onCreate: (name: string, piece: PieceId) => void;
   onJoin: (code: string, name: string, piece: PieceId) => void;
+  /** Drop straight into a solo Rent Gulag duel vs a practice dummy (no lobby). */
+  onTestDuel: () => void;
 }
 
 export function Landing({
@@ -35,6 +37,7 @@ export function Landing({
   error,
   onCreate,
   onJoin,
+  onTestDuel,
 }: Props) {
   const [name, setName] = useState(initialName);
   const [piece, setPiece] = useState<PieceId>(
@@ -119,6 +122,18 @@ export function Landing({
           </div>
 
           {error && <div className="error landing-error">{error}</div>}
+
+          {/* Solo practice: jump straight into the Rent Gulag arena vs a
+              stationary dummy — no lobby, no second player. */}
+          <div className="landing-divider"><span>or test</span></div>
+          <button
+            className="btn btn-secondary landing-test-duel"
+            disabled={busy}
+            onClick={onTestDuel}
+            title="Drop solo into the Rent Gulag arena against a practice dummy"
+          >
+            ⚔ Test 1v1 — Rent Gulag
+          </button>
         </section>
 
         <section className="landing-card-v2 landing-col-picker">

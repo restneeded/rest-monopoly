@@ -151,6 +151,17 @@ export interface DuelInput {
   jump: boolean;
   /** Fire held this tick (cadence + ammo gate the actual shot). */
   fire: boolean;
+  /** Aim-down-sights held this tick — tightens hitscan spread to near-pinpoint
+   *  (the client also zooms FOV + centres the viewmodel). Optional on the wire
+   *  (undefined = hip-fire); the sim treats only `=== true` as aiming. */
+  ads?: boolean;
+  /** Sprint held this tick — raises ground speed but DISABLES firing (you must
+   *  release sprint to shoot). Optional (undefined = walk). */
+  sprint?: boolean;
+  /** Reload requested this tick (R key). Starts a reload that refills the
+   *  magazine after RELOAD_TICKS; optional (undefined = no reload). The sim also
+   *  auto-starts a reload when fire is held on an empty magazine. */
+  reload?: boolean;
   /** Requested weapon, or null to keep current. */
   switchWeapon: WeaponKind | null;
   /** Client input sequence number — echoed back as ackSeq for reconciliation.
@@ -183,6 +194,10 @@ export interface FighterState {
   /** Tick of this fighter's last successful shot, per weapon-cadence gate.
    *  -Infinity-equivalent sentinel is `-1` so the first shot always passes. */
   lastFireTick: number;
+  /** Tick at which an in-progress reload COMPLETES, or -1 when not reloading.
+   *  While `tick < reloadEndTick` the fighter cannot fire; on completion the
+   *  current weapon's `ammo` (its magazine) refills to the spec max. */
+  reloadEndTick: number;
   alive: boolean;
 }
 
@@ -229,11 +244,22 @@ export interface DuelSimState {
 // replay compiles the identical numbers — env reads would diverge per machine).
 // ─────────────────────────────────────────────────────────────────────────────
 const MAX_SPEED = 7;          // m/s ground run speed (§8)
+const SPRINT_SPEED = 9.5;     // m/s while sprinting (grounded; firing disabled)
 const GROUND_ACCEL = 60;      // m/s^2 toward the wish-velocity on the ground
 const GROUND_FRICTION = 12;   // 1/s velocity decay when no input on the ground
 const AIR_CONTROL = 0.35;     // fraction of accel usable while airborne
 const GRAVITY = -22;          // m/s^2 (snappy, §8)
 const JUMP_SPEED = 6.8;       // m/s initial — apex ~1.07 m with GRAVITY (§8 ~1.1)
+
+// FPS accuracy model (CoD-style): hitscan shots get a SPREAD cone whose half-
+// angle (radians) depends on the shooter's state. ADS = pinpoint; hip-fire is
+// wide; moving and being airborne add penalties. The cone is sampled from the
+// seeded PRNG so it is deterministic + replay-stable on server and client.
+const ADS_SPREAD = 0.006;     // ~0.34° — aimed shots are near-pinpoint
+const HIP_SPREAD = 0.05;      // ~2.9° — hip-fire is loose; reward aiming
+const MOVE_SPREAD_ADD = 0.035; // added to the cone while moving (>1.5 m/s)
+const AIR_SPREAD_ADD = 0.06;  // added while airborne (jump-shots are wild)
+const MOVE_SPREAD_SPEED = 1.5; // m/s horizontal speed above which "moving" applies
 const CAPSULE_RADIUS = 0.4;   // m — used for wall/cover collision and hit width
 const CAPSULE_HEIGHT = 1.8;   // m — total capsule height (head sphere sits atop)
 const PITCH_LIMIT = (85 * Math.PI) / 180; // ±85° look clamp (§4.4)
@@ -246,13 +272,21 @@ const EYE_HEIGHT = 1.6;
 /** Centre height of the head sphere above the capsule base. */
 const HEAD_CENTER_Y = CAPSULE_HEIGHT - HEAD_RADIUS; // 1.62
 
+/** Reload duration in ticks (~1.5 s at 30 Hz). While reloading a fighter can't
+ *  fire; on completion the current weapon's magazine (`ammo`) refills to its
+ *  spec max. Melee (Infinity ammo) never reloads. */
+const RELOAD_TICKS = 45;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // WEAPONS — Phase 54 ships the rifle end-to-end; launcher/melee are stubs.
 // ─────────────────────────────────────────────────────────────────────────────
-/** All weapon specs, keyed by kind. Use WEAPONS[kind]; iterate WEAPON_ORDER. */
+/** All weapon specs, keyed by kind. Use WEAPONS[kind]; iterate WEAPON_ORDER.
+ *  `ammo` is the MAGAZINE size (rounds per reload) — reserve is unlimited, so a
+ *  reload always refills to this value. */
 export const WEAPONS: Record<WeaponKind, WeaponSpec> = {
-  // Hitscan rifle — the Phase-54 weapon (§8: 18/hit, ×1.6 head, 8 rps, 90 rds).
-  rifle: { kind: "rifle", damage: 18, headMult: 1.6, rps: 8, ammo: 90, range: 40, hitscan: true },
+  // Hitscan rifle — the Phase-54 weapon (§8: 18/hit, ×1.6 head, 8 rps). Mag of
+  // 30 (was 90) so the magazine actually empties and reloading is a real beat.
+  rifle: { kind: "rifle", damage: 18, headMult: 1.6, rps: 8, ammo: 30, range: 40, hitscan: true },
   // Phase-55 projectile launcher (constants only; no step logic this phase).
   launcher: { kind: "launcher", damage: 55, headMult: 1.0, rps: 0.9, ammo: 6, range: 60, hitscan: false },
   // Phase-55 melee bat (constants only; no step logic this phase).
@@ -320,6 +354,7 @@ function freshFighter(spawn: Vec2, yaw: number, maxHp: number): FighterState {
     weapon: "rifle",
     ammo: { rifle: WEAPONS.rifle.ammo, launcher: WEAPONS.launcher.ammo, melee: WEAPONS.melee.ammo },
     lastFireTick: -1,
+    reloadEndTick: -1,
     alive: true,
   };
 }
@@ -445,8 +480,11 @@ function integrate(f: FighterState, input: DuelInput | null, arena: ArenaSpec): 
     }
     wishWorld = localToWorld(mx, mz, f.yaw);
   }
-  const wishVx = wishWorld.x * MAX_SPEED;
-  const wishVz = wishWorld.z * MAX_SPEED;
+  // Sprint raises the ground speed cap (only while grounded; airborne keeps the
+  // base cap so a jump can't launch at sprint speed).
+  const maxSpeed = input && input.sprint === true && grounded ? SPRINT_SPEED : MAX_SPEED;
+  const wishVx = wishWorld.x * maxSpeed;
+  const wishVz = wishWorld.z * maxSpeed;
 
   let vx = f.vx;
   let vz = f.vz;
@@ -465,10 +503,10 @@ function integrate(f: FighterState, input: DuelInput | null, arena: ArenaSpec): 
   vx = approach(vx, wishVx, accel);
   vz = approach(vz, wishVz, accel);
 
-  // Clamp horizontal speed to MAX_SPEED (no diagonal/cheat over-speed).
+  // Clamp horizontal speed to the (sprint-adjusted) cap (no diagonal over-speed).
   const hSpeed = Math.sqrt(vx * vx + vz * vz);
-  if (hSpeed > MAX_SPEED) {
-    const k = MAX_SPEED / hSpeed;
+  if (hSpeed > maxSpeed) {
+    const k = maxSpeed / hSpeed;
     vx *= k;
     vz *= k;
   }
@@ -536,6 +574,7 @@ function integrate(f: FighterState, input: DuelInput | null, arena: ArenaSpec): 
     weapon: f.weapon,
     ammo: { rifle: f.ammo.rifle, launcher: f.ammo.launcher, melee: f.ammo.melee },
     lastFireTick: f.lastFireTick,
+    reloadEndTick: f.reloadEndTick,
     alive: f.alive,
   };
 }
@@ -705,13 +744,18 @@ export function traceHitscan(
   target: FighterState,
   arena: ArenaSpec,
   range: number,
+  yawJit = 0,
+  pitchJit = 0,
 ): HitResult {
   const miss: HitResult = { hit: false, headshot: false, dist: 0 };
   if (!target.alive) return miss;
   const ox = shooter.pos.x;
   const oy = shooter.y + EYE_HEIGHT;
   const oz = shooter.pos.z;
-  const d = aimDir(shooter.yaw, shooter.pitch);
+  // Spread cone offsets (yawJit/pitchJit) are added to the aim — pinpoint when
+  // aiming, wide on the hip. They come from the seeded PRNG so the trace stays
+  // deterministic + replay-stable.
+  const d = aimDir(shooter.yaw + yawJit, shooter.pitch + pitchJit);
 
   // Head sphere (checked first).
   const headCx = target.pos.x;
@@ -753,6 +797,11 @@ function resolveFire(
   prngSeedRef: { v: number },
 ): boolean {
   if (!input || !input.fire || !shooter.alive) return false;
+  // Can't shoot while sprinting (CoD-style: drop sprint to fire).
+  if (input.sprint === true) return false;
+  // Can't shoot mid-reload (reloadEndTick is -1 when not reloading, so this only
+  // blocks while a reload is actively in progress).
+  if (tick < shooter.reloadEndTick) return false;
   const spec = WEAPONS[shooter.weapon];
   // Cadence gate (frame-exact).
   const gap = minTicksBetweenShots(spec);
@@ -761,12 +810,13 @@ function resolveFire(
   const ammo = shooter.ammo[shooter.weapon];
   if (ammo <= 0) return false;
 
-  // Advance the seeded PRNG once per shot so any future spread draw is
-  // deterministic and replay-stable (the rifle itself draws nothing yet, but
-  // consuming the stream here keeps the seed evolution identical to a spread
-  // implementation that would draw exactly once per shot).
-  const r = mulberry32(prngSeedRef.v);
-  prngSeedRef.v = r.next >>> 0;
+  // Draw TWO seeded values per shot — a deterministic spread cone (angle +
+  // radius). Same seed + same shot order on server and client → identical cone.
+  const r1 = mulberry32(prngSeedRef.v);
+  const r2 = mulberry32(r1.next >>> 0);
+  prngSeedRef.v = r2.next >>> 0;
+  const u1 = (r1.next >>> 0) / 4294967296;
+  const u2 = (r2.next >>> 0) / 4294967296;
 
   // Stamp cadence + spend ammo regardless of hit (a missed shot still costs).
   shooter.lastFireTick = tick;
@@ -775,7 +825,19 @@ function resolveFire(
   // Only the hitscan rifle resolves damage this phase.
   if (!spec.hitscan) return true;
 
-  const res = traceHitscan(shooter, target, arena, spec.range);
+  // Spread half-angle from shooter state: ADS = pinpoint, hip = wide, +moving,
+  // +airborne. Sample the cone uniformly (sqrt of u2 for area-uniform radius).
+  const moving = Math.sqrt(shooter.vx * shooter.vx + shooter.vz * shooter.vz) > MOVE_SPREAD_SPEED;
+  const airborne = shooter.y > 1e-3 || Math.abs(shooter.vy) > 0.1;
+  let spread = input.ads === true ? ADS_SPREAD : HIP_SPREAD;
+  if (moving) spread += MOVE_SPREAD_ADD;
+  if (airborne) spread += AIR_SPREAD_ADD;
+  const ang = u1 * Math.PI * 2;
+  const mag = Math.sqrt(u2) * spread;
+  const yawJit = Math.cos(ang) * mag;
+  const pitchJit = Math.sin(ang) * mag;
+
+  const res = traceHitscan(shooter, target, arena, spec.range, yawJit, pitchJit);
   if (res.hit) {
     const dmg = res.headshot ? spec.damage * spec.headMult : spec.damage;
     target.hp = target.hp - dmg;
@@ -785,6 +847,29 @@ function resolveFire(
     }
   }
   return true;
+}
+
+/**
+ * Reload state machine for one fighter this tick (called BEFORE resolveFire so a
+ * reload that completes this tick can fire immediately). Deterministic, mutates
+ * the already-copied fighter:
+ *   1. Complete an in-progress reload whose timer elapsed → magazine refilled.
+ *   2. Otherwise start a reload — on an explicit R (input.reload) OR automatically
+ *      when fire is held on an empty magazine — if the mag isn't already full.
+ * Melee (Infinity ammo) never reloads. Reserve is unlimited (always refills full).
+ */
+function processReload(tick: number, f: FighterState, input: DuelInput | null): void {
+  if (!f.alive) return;
+  if (f.reloadEndTick >= 0 && tick >= f.reloadEndTick) {
+    f.ammo[f.weapon] = WEAPONS[f.weapon].ammo;
+    f.reloadEndTick = -1;
+  }
+  if (f.reloadEndTick >= 0) return; // still reloading
+  const cap = WEAPONS[f.weapon].ammo;
+  if (!Number.isFinite(cap) || f.ammo[f.weapon] >= cap) return; // melee / full mag
+  const wantReload =
+    input != null && (input.reload === true || (input.fire === true && f.ammo[f.weapon] <= 0));
+  if (wantReload) f.reloadEndTick = tick + RELOAD_TICKS;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -849,6 +934,9 @@ export function stepDuel(
   for (let i = 0; i < ROLE_ORDER.length; i++) {
     const role = ROLE_ORDER[i];
     const other: DuelRole = role === "lander" ? "owner" : "lander";
+    // Reload BEFORE fire so a reload that completes this tick can shoot, and a
+    // fire-on-empty starts a reload (which then blocks this tick's shot).
+    processReload(state.tick, next[role], inputs[role]);
     resolveFire(state.tick, next[role], next[other], state.arena, inputs[role], seedRef);
   }
 
@@ -888,6 +976,7 @@ function copyFighter(f: FighterState): FighterState {
     weapon: f.weapon,
     ammo: { rifle: f.ammo.rifle, launcher: f.ammo.launcher, melee: f.ammo.melee },
     lastFireTick: f.lastFireTick,
+    reloadEndTick: f.reloadEndTick,
     alive: f.alive,
   };
 }

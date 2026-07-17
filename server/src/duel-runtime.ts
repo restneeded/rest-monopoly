@@ -122,6 +122,11 @@ export interface DuelRuntimeConfig {
   /** Invoked exactly once when the duel is decided (the runtime has already
    *  emitted `duel:event{kind:'end'}` and stopped itself before this fires). */
   onResolve: (outcome: DuelOutcome) => void;
+  /** Solo PRACTICE duel (landing "Test 1v1"): the owner is a stationary bot, so
+   *  the idle/disconnect FORFEIT watchdogs are disabled (the bot sends no input
+   *  by design, and the lone player shouldn't be timed out). It still ends on hp
+   *  / round-timeout / hard-cap / explicit teardown. Defaults to false. */
+  practice?: boolean;
 }
 
 /** A fighter as it appears in the runtime's wire snapshot — the frozen
@@ -161,6 +166,8 @@ export class DuelRuntime {
 
   private readonly io: SocketIOServer;
   private readonly onResolve: (outcome: DuelOutcome) => void;
+  /** Solo practice duel — see DuelRuntimeConfig.practice. Disables forfeits. */
+  private readonly practice: boolean;
 
   /** The pure, authoritative simulation state — the ONLY mutable sim truth. */
   private sim: DuelSimState;
@@ -223,6 +230,7 @@ export class DuelRuntime {
     this.lander = cfg.lander;
     this.owner = cfg.owner;
     this.onResolve = cfg.onResolve;
+    this.practice = cfg.practice === true;
 
     this.sim = createDuelState(cfg.landerMaxHp, cfg.ownerMaxHp, cfg.arena, cfg.seed);
 
@@ -452,6 +460,10 @@ export class DuelRuntime {
    */
   private applySilenceDecay(now: number): boolean {
     if (this.phase !== "live") return false;
+    // Practice duels (solo vs a stationary bot) don't bleed: the bot owner is
+    // intentionally input-silent, and the lone player shouldn't take anti-stall
+    // decay. Without this the dummy bleeds out in ~8s and the duel "auto-wins".
+    if (this.practice) return false;
     const decayPerTick = DUEL_DECAY_HP_PER_SEC * (TICK_MS / 1000);
     let bled = false;
     for (let i = 0; i < ROLE_ORDER.length; i++) {
@@ -501,6 +513,9 @@ export class DuelRuntime {
    *  fighter can't forfeit during the spawn-protection countdown. */
   private isForfeit(role: DuelRole, now: number): boolean {
     if (this.phase !== "live") return false;
+    // Practice duels (solo vs a stationary bot) never forfeit: the bot owner
+    // sends no input by design, and the lone player shouldn't be idle-timed-out.
+    if (this.practice) return false;
     const dcAt = this.disconnectedAt[role];
     if (dcAt !== null && now - dcAt >= DUEL_DISCONNECT_GRACE_MS) return true;
     return now - this.lastInputAt[role] >= DUEL_IDLE_MS;
@@ -762,6 +777,9 @@ export function sanitizeDuelInput(raw: unknown): DuelInput | null {
     lookDY,
     jump: r.jump === true,
     fire: r.fire === true,
+    ads: r.ads === true,
+    sprint: r.sprint === true,
+    reload: r.reload === true,
     switchWeapon,
     seq,
   };

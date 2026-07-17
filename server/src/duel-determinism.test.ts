@@ -253,7 +253,7 @@ console.log("\n== Phase 54: (3) COMBAT SANITY — aimed fire kills; hotel HP out
 // spawns at (0,-10.5) facing +Z (yaw 0) and the owner at (0,+10.5) facing -Z, so
 // a level shot at eye height passes OVER the 1.1 m central platform and connects.
 const HOLD_FIRE: DuelInput = {
-  moveX: 0, moveZ: 0, lookDX: 0, lookDY: 0, jump: false, fire: true, switchWeapon: null, seq: 0,
+  moveX: 0, moveZ: 0, lookDX: 0, lookDY: 0, jump: false, fire: true, ads: true, switchWeapon: null, seq: 0,
 };
 const IDLE: DuelInput = {
   moveX: 0, moveZ: 0, lookDX: 0, lookDY: 0, jump: false, fire: false, switchWeapon: null, seq: 0,

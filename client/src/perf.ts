@@ -26,10 +26,17 @@ if (typeof document !== "undefined") {
 // it for dpr, postFX tiers, shadow sizes, particle counts, light counts.
 // ---------------------------------------------------------------------------
 
+// A device is "mobile" (touch-primary) only when the PRIMARY pointer is coarse
+// AND there is no fine pointer anywhere. The old check also OR'd in
+// `maxTouchPoints > 1`, which is TRUE on touchscreen LAPTOPS/monitors that also
+// have a mouse — wrongly forcing the on-screen joysticks (and the medium GFX
+// tier) on a desktop. `(any-pointer: fine)` is true whenever a mouse/trackpad is
+// present, so a touchscreen PC now correctly reads as desktop (pointer-lock +
+// WASD), while a phone/tablet (coarse, no fine pointer) still reads as mobile.
 export const IS_MOBILE: boolean =
   typeof window !== "undefined" &&
-  (window.matchMedia?.("(pointer: coarse)").matches ||
-    (navigator.maxTouchPoints ?? 0) > 1);
+  window.matchMedia?.("(pointer: coarse)").matches === true &&
+  window.matchMedia?.("(any-pointer: fine)").matches !== true;
 
 /** Mobile AND few cores — the lowest tier: postFX fully off, no dice trails. */
 export const IS_WEAK_MOBILE: boolean =

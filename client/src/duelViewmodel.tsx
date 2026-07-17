@@ -20,13 +20,19 @@ import { useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import { useRifleModel } from "./duelAssets";
 import { duelRecoilEnvelope } from "./duelRecoil";
+import { isDuelAds } from "./duelAds";
 import type { DuelClientState } from "./useDuel";
 import type { GfxTier } from "./perf";
 
-// Rest pose in CAMERA-LOCAL space: right, down, forward (−Z is forward).
+// Rest (hip) pose in CAMERA-LOCAL space: right, down, forward (−Z is forward).
 const REST_X = 0.22;
 const REST_Y = -0.2;
 const REST_Z = -0.5;
+// Aimed (ADS) pose: gun pulled to screen centre, sights raised to the crosshair,
+// drawn a touch closer to the lens. Blended in/out so the raise reads smoothly.
+const ADS_X = 0.0;
+const ADS_Y = -0.052;
+const ADS_Z = -0.4;
 
 function ViewmodelInner({ tier }: { tier: GfxTier }): JSX.Element {
   const camera = useThree((s) => s.camera);
@@ -36,6 +42,7 @@ function ViewmodelInner({ tier }: { tier: GfxTier }): JSX.Element {
   const flashMat = useRef<THREE.MeshBasicMaterial>(null);
   const flashLight = useRef<THREE.PointLight>(null);
   const sway = useRef(0);
+  const ads = useRef(0); // 0 = hip, 1 = aimed (smoothed, matches camera zoom)
   const high = tier === "high";
 
   useFrame((_, dt) => {
@@ -43,17 +50,27 @@ function ViewmodelInner({ tier }: { tier: GfxTier }): JSX.Element {
     if (!g) return;
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
     const rec = duelRecoilEnvelope(now);
+    ads.current += ((isDuelAds() ? 1 : 0) - ads.current) * Math.min(1, dt * 12);
+    const a = ads.current;
     sway.current += dt;
-    const sx = Math.sin(sway.current * 1.3) * 0.004;
-    const sy = Math.sin(sway.current * 0.9) * 0.004;
+    // Idle sway fades out as we aim (steady hold on the sights).
+    const swayK = 1 - a * 0.85;
+    const sx = Math.sin(sway.current * 1.3) * 0.004 * swayK;
+    const sy = Math.sin(sway.current * 0.9) * 0.004 * swayK;
+
+    // Blend hip → aimed pose, then add recoil. (1 − a) keeps recoil from
+    // shoving the gun off-centre while sighted, but still gives a kick.
+    const restX = REST_X + (ADS_X - REST_X) * a;
+    const restY = REST_Y + (ADS_Y - REST_Y) * a;
+    const restZ = REST_Z + (ADS_Z - REST_Z) * a;
 
     // Pin to the camera, then offset in camera-local space + recoil.
     g.position.copy(camera.position);
     g.quaternion.copy(camera.quaternion);
-    g.translateX(REST_X + sx);
-    g.translateY(REST_Y + sy + rec * 0.02);
-    g.translateZ(REST_Z + rec * 0.06); // recoil pulls the gun back toward the lens
-    g.rotateX(rec * 0.25); // muzzle climb
+    g.translateX(restX + sx);
+    g.translateY(restY + sy + rec * 0.01);
+    g.translateZ(restZ + rec * 0.03); // recoil pulls the gun back toward the lens
+    g.rotateX(rec * 0.06 * (1 - a * 0.6)); // muzzle climb (subtle; damped while aiming)
 
     // Muzzle flash: bright only in the first ~75ms of the recoil window. Bloom
     // turns this into a real flash; the point-light kicks the hands + cover.

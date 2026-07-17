@@ -323,6 +323,22 @@
   transform: translate(calc(6px + var(--spread)), 0);
 }
 
+/* Aiming down sights: drop the hipfire spread ticks and tighten to a single
+   precise dot so the sighted shot reads as pinpoint. Toggled by the `is-ads`
+   class the crosshair adds while the ADS signal is high. */
+.duel-crosshair.is-ads {
+  opacity: 1;
+}
+.duel-crosshair.is-ads .duel-ch-tick {
+  opacity: 0;
+  transition: opacity 90ms ease-out;
+}
+.duel-crosshair.is-ads .duel-crosshair-dot {
+  width: 2px;
+  height: 2px;
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.95), 0 0 5px var(--accent-gold-bright);
+}
+
 /* ── Center hitmarker (combatants only; flashes on a self-landed hit) ────── */
 .duel-hitmark {
   position: absolute;
@@ -436,6 +452,18 @@
 }
 .duel-weapon-ammo.is-inf { font-size: 22px; }
 .duel-weapon-ammo.is-empty { color: var(--accent-danger); }
+/* Mid-reload: smaller amber label that gently pulses so it reads as a transient
+   state, not a round count. */
+.duel-weapon-ammo.is-reloading {
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  color: var(--accent-gold-bright, #ffcf6b);
+  animation: duel-reload-pulse 0.7s ease-in-out infinite;
+}
+@keyframes duel-reload-pulse {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 1; }
+}
 
 /* ─────────────────────────────────────────────────────────────────────────
  * COUNTDOWN ("3..2..1.. FIGHT")

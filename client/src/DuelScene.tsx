@@ -40,6 +40,7 @@ import { ROLE_ORDER, type DuelRole } from "./duel-sim";
 import { gfxDprMax, type GfxTier } from "./perf";
 import { duelShakeEnvelope } from "./duelShake";
 import { duelRecoilEnvelope, triggerDuelRecoil } from "./duelRecoil";
+import { isDuelAds } from "./duelAds";
 import { useFighterModel, useRifleModel } from "./duelAssets";
 import { ARENA_PALETTE, TEAM_ACCENT, TEAM_TINT } from "./duelArena";
 import { GulagArena } from "./duelSetPieces";
@@ -351,6 +352,8 @@ function Spark({ x, y, z, bornAt }: { x: number; y: number; z: number; bornAt: n
 // ─────────────────────────────────────────────────────────────────────────────
 const SHAKE_TIER_SCALE: Record<GfxTier, number> = { low: 0.4, medium: 0.75, high: 1 };
 const SHAKE_MAX_OFFSET = 0.32;
+/** Zoomed FOV while aiming down sights (combatant base is 75 → ~1.5x zoom). */
+const ADS_FOV = 48;
 
 function CameraRig({ duel, tier }: { duel: DuelClientState; tier: GfxTier }) {
   const { camera } = useThree();
@@ -365,6 +368,7 @@ function CameraRig({ duel, tier }: { duel: DuelClientState; tier: GfxTier }) {
   const selfFiringPrev = useRef(false);
   const bobPhase = useRef(0);
   const baseFov = useRef(0);
+  const adsBlend = useRef(0); // 0 = hip, 1 = fully aimed (smoothed)
   const lastX = useRef<number | null>(null);
   const lastZ = useRef<number | null>(null);
 
@@ -449,11 +453,15 @@ function CameraRig({ duel, tier }: { duel: DuelClientState; tier: GfxTier }) {
     else camera.position.lerp(pos, 1 - Math.pow(0.001, dt));
     camera.lookAt(target);
 
-    // FOV punch on recoil (combatant, live only).
+    // FOV: smooth ADS zoom blended with a recoil punch (combatant, live only).
     const cam = camera as THREE.PerspectiveCamera;
     if (cam.isPerspectiveCamera) {
       if (baseFov.current === 0) baseFov.current = cam.fov;
-      const want = baseFov.current + (combatant && killBlend.current === 0 ? rec * 4 : 0);
+      const adsTarget = combatant && killBlend.current === 0 && isDuelAds() ? 1 : 0;
+      adsBlend.current += (adsTarget - adsBlend.current) * Math.min(1, dt * 12);
+      const zoomed =
+        baseFov.current - adsBlend.current * (baseFov.current - ADS_FOV);
+      const want = zoomed + (combatant && killBlend.current === 0 ? rec * 1.4 : 0);
       if (Math.abs(cam.fov - want) > 0.02) {
         cam.fov = want;
         cam.updateProjectionMatrix();

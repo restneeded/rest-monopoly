@@ -41,7 +41,7 @@ import { Environment, Lightformer, OrbitControls, Sparkles } from "@react-three/
 import { useMemo, useRef, useState } from "react";
 import { GFX_TIER, gfxDprMax } from "./perf";
 import * as THREE from "three";
-import type { Mesh, PerspectiveCamera } from "three";
+import type { PerspectiveCamera } from "three";
 import { useFrame } from "@react-three/fiber";
 // Explicit .tsx extension: board.ts (pure data) and Board.tsx (3D component)
 // collide on case-insensitive filesystems, where "./Board" resolves to board.ts
@@ -78,17 +78,56 @@ function StudioEnvironment() {
   );
 }
 
-function SpinningKnot() {
-  const ref = useRef<Mesh>(null!);
+// Lobby centerpiece: a single ivory die tumbling slowly. Replaces the old
+// placeholder torus-knot (read as programmer-art "slop") with an unmistakably
+// on-theme board-game object — pips laid out correctly on all six faces
+// (opposite faces sum to 7).
+function LobbyDie() {
+  const ref = useRef<THREE.Group>(null!);
   useFrame((_, delta) => {
-    ref.current.rotation.x += delta * 0.15;
-    ref.current.rotation.y += delta * 0.25;
+    ref.current.rotation.x += delta * 0.18;
+    ref.current.rotation.y += delta * 0.26;
   });
+  const S = 1.5; // half-edge
+  const PR = 0.16; // pip radius
+  const P = 0.42; // pip offset within a face (unit fraction)
+  const layouts: Record<number, [number, number][]> = {
+    1: [[0, 0]],
+    2: [[-P, P], [P, -P]],
+    3: [[-P, P], [0, 0], [P, -P]],
+    4: [[-P, -P], [-P, P], [P, -P], [P, P]],
+    5: [[-P, -P], [-P, P], [0, 0], [P, -P], [P, P]],
+    6: [[-P, -P], [-P, 0], [-P, P], [P, -P], [P, 0], [P, P]],
+  };
+  // Each face: value + its outward normal + the two in-plane axes (u,v).
+  const faces: { val: number; n: [number, number, number]; u: [number, number, number]; v: [number, number, number] }[] = [
+    { val: 1, n: [0, 0, 1], u: [1, 0, 0], v: [0, 1, 0] },
+    { val: 6, n: [0, 0, -1], u: [-1, 0, 0], v: [0, 1, 0] },
+    { val: 3, n: [1, 0, 0], u: [0, 0, -1], v: [0, 1, 0] },
+    { val: 4, n: [-1, 0, 0], u: [0, 0, 1], v: [0, 1, 0] },
+    { val: 2, n: [0, 1, 0], u: [1, 0, 0], v: [0, 0, -1] },
+    { val: 5, n: [0, -1, 0], u: [1, 0, 0], v: [0, 0, 1] },
+  ];
   return (
-    <mesh ref={ref} position={[0, 0, 0]} castShadow>
-      <torusKnotGeometry args={[1.4, 0.45, 128, 24, 2, 3]} />
-      <meshStandardMaterial color="#3498db" roughness={0.3} metalness={0.4} />
-    </mesh>
+    <group ref={ref} rotation={[0.35, 0.5, 0]}>
+      <mesh castShadow>
+        <boxGeometry args={[S * 2, S * 2, S * 2]} />
+        <meshStandardMaterial color="#f3ead3" roughness={0.38} metalness={0.04} />
+      </mesh>
+      {faces.flatMap((f) =>
+        layouts[f.val].map(([uu, vv], i) => {
+          const x = f.n[0] * S + f.u[0] * uu * S + f.v[0] * vv * S;
+          const y = f.n[1] * S + f.u[1] * uu * S + f.v[1] * vv * S;
+          const z = f.n[2] * S + f.u[2] * uu * S + f.v[2] * vv * S;
+          return (
+            <mesh key={`${f.val}-${i}`} position={[x, y, z]}>
+              <sphereGeometry args={[PR, 12, 10]} />
+              <meshStandardMaterial color="#1a1f29" roughness={0.45} />
+            </mesh>
+          );
+        }),
+      )}
+    </group>
   );
 }
 
@@ -98,7 +137,7 @@ function LobbyContent() {
       <ambientLight intensity={0.6} />
       <directionalLight position={[5, 8, 4]} intensity={1.4} />
       <directionalLight position={[-4, 2, -3]} intensity={0.4} color="#a370ff" />
-      <SpinningKnot />
+      <LobbyDie />
     </>
   );
 }

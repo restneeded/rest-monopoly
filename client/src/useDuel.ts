@@ -69,6 +69,7 @@ import {
   type DuelWirePhase,
 } from "./duelSocket";
 import { loadSession } from "./socket";
+import { consumePracticeRequest } from "./duelPractice";
 
 /** Phase 58: the client's OWN stable playerId (persisted in localStorage by the
  *  Phase 40 rejoin session). Role derivation matches THIS against the playerIds
@@ -126,6 +127,13 @@ export interface DuelClientState {
   outcome: DuelRole | null;
   countdownMsLeft: number;
   roundMsLeft: number;
+  /** Live magazine count for the SELF combatant's current weapon (client-
+   *  predicted, so it counts down the instant you fire). 0 for spectators. */
+  selfAmmo: number;
+  /** Magazine capacity of the self combatant's current weapon (for "n / max"). */
+  selfMagSize: number;
+  /** True while the self combatant is mid-reload (HUD shows RELOADING). */
+  selfReloading: boolean;
   /** Phase 57: recent hit/kill events (last few, auto-pruned) for HUD + SFX. */
   feed: DuelFeedEvent[];
   /** Stamp seq, throttle to tick rate, buffer for replay, emit 'duel:input'. */
@@ -158,6 +166,9 @@ const NEUTRAL_INPUT: Omit<DuelInput, "seq"> = {
   lookDY: 0,
   jump: false,
   fire: false,
+  ads: false,
+  sprint: false,
+  reload: false,
   switchWeapon: null,
 };
 
@@ -224,6 +235,9 @@ function fighterFromWire(
       ? { rifle: prev.ammo.rifle, launcher: prev.ammo.launcher, melee: prev.ammo.melee }
       : { rifle: WEAPONS.rifle.ammo, launcher: WEAPONS.launcher.ammo, melee: WEAPONS.melee.ammo },
     lastFireTick: prev ? prev.lastFireTick : -1,
+    // Reload state is local prediction bookkeeping (not on the wire) — carry it
+    // from the previous prediction, or "not reloading" (-1) on the first frame.
+    reloadEndTick: prev ? prev.reloadEndTick : -1,
     alive: wf.alive,
   };
 }
@@ -305,6 +319,9 @@ export function useDuel(): DuelClientState {
     fighters: Record<DuelRole, RenderFighter>;
     countdownMsLeft: number;
     roundMsLeft: number;
+    selfAmmo: number;
+    selfMagSize: number;
+    selfReloading: boolean;
   } | null>(null);
 
   // ── Refs (mutated by socket + rAF without forcing renders) ──────────────────
@@ -347,7 +364,7 @@ export function useDuel(): DuelClientState {
   // live socket.id (a reconnect mints a new one → would demote a rejoining
   // combatant to spectator). See myPlayerId / duelSocket.ts DuelStartMsg.
   function deriveRole(s: DuelStartMsg): "lander" | "owner" | "spectator" {
-    return deriveRoleStable(s, myPlayerId());
+    return deriveRoleStable(s, myPlayerId(), socket.id ?? "");
   }
 
   // ── SOCKET SUBSCRIPTIONS ─────────────────────────────────────────────────────
@@ -372,7 +389,11 @@ export function useDuel(): DuelClientState {
       nextSeq.current = 0;
       pendingIntent.current = { ...NEUTRAL_INPUT };
       lastSendAt.current = 0;
-      clocks.current = null;
+      // NOTE: do NOT null clocks here. The server emits duel:event{start} (which
+      // carries the clocks) BEFORE the room-level duel:start, so onEvent has
+      // already set clocks.current for THIS duel by the time onStart runs —
+      // nulling it would wipe the fresh clocks and freeze the round timer at
+      // 0:00. Clocks are owned by onEvent(start) and cleared on duel end below.
       startRef.current = msg;
       roleRef.current = deriveRole(msg);
       setStart(msg);
@@ -418,6 +439,7 @@ export function useDuel(): DuelClientState {
         endTimerId = setTimeout(() => {
           startRef.current = null;
           roleRef.current = "spectator";
+          clocks.current = null; // clear the round clocks between duels
           setStart(null);
           setOutcome(null);
           setPhase("idle");
@@ -432,6 +454,18 @@ export function useDuel(): DuelClientState {
     socket.on("duel:start", onStart);
     socket.on("duel:state", onState);
     socket.on("duel:event", onEvent);
+
+    // Solo "Test 1v1": now that the listeners above are attached, fire the
+    // practice request (if one is pending) so the server's reliable "duel:start"
+    // reply can't arrive before we're listening. Consumed once (StrictMode-safe).
+    const practiceCb = consumePracticeRequest();
+    if (practiceCb) {
+      socket.emit("duel:practice", {}, (ack: { ok?: boolean; error?: string } | undefined) => {
+        if (ack?.ok) practiceCb(true);
+        else practiceCb(false, ack?.error);
+      });
+    }
+
     return () => {
       if (endTimerId) clearTimeout(endTimerId);
       socket.off("duel:start", onStart);
@@ -510,6 +544,9 @@ export function useDuel(): DuelClientState {
     if (partial.moveZ !== undefined) p.moveZ = partial.moveZ;
     if (partial.jump) p.jump = true;
     if (partial.fire !== undefined) p.fire = partial.fire || p.fire;
+    if (partial.ads !== undefined) p.ads = partial.ads; // level state (held)
+    if (partial.sprint !== undefined) p.sprint = partial.sprint; // level state
+    if (partial.reload) p.reload = true; // edge-latched, consumed on flush
     if (partial.switchWeapon !== undefined) p.switchWeapon = partial.switchWeapon;
   }
 
@@ -536,6 +573,9 @@ export function useDuel(): DuelClientState {
       lookDY: intent.lookDY,
       jump: intent.jump,
       fire: intent.fire,
+      ads: intent.ads,
+      sprint: intent.sprint,
+      reload: intent.reload,
       switchWeapon: intent.switchWeapon,
       seq: nextSeq.current++,
     };
@@ -548,6 +588,9 @@ export function useDuel(): DuelClientState {
       lookDY: 0,
       jump: false,
       fire: intent.fire,
+      ads: intent.ads, // held until released
+      sprint: intent.sprint,
+      reload: false, // edge consumed
       switchWeapon: null,
     };
 
@@ -632,7 +675,14 @@ export function useDuel(): DuelClientState {
 
         // Countdown / round clocks off the 'start' event wall-clock deadlines.
         const { countdownMsLeft, roundMsLeft } = computeClocks();
-        setRenderState({ fighters, countdownMsLeft, roundMsLeft });
+        // Live ammo for the HUD, read off the client-predicted self fighter so it
+        // counts down the instant you fire and reflects an in-progress reload.
+        const pf = predicted.current;
+        const selfIsCombatant = role !== "spectator" && pf != null;
+        const selfAmmo = selfIsCombatant ? pf!.ammo[pf!.weapon] : 0;
+        const selfMagSize = selfIsCombatant ? WEAPONS[pf!.weapon].ammo : 0;
+        const selfReloading = selfIsCombatant && pf!.reloadEndTick >= 0;
+        setRenderState({ fighters, countdownMsLeft, roundMsLeft, selfAmmo, selfMagSize, selfReloading });
       }
       raf = requestAnimationFrame(frame);
     };
@@ -686,7 +736,7 @@ export function useDuel(): DuelClientState {
 
   // ── ASSEMBLE THE PUBLIC STATE ─────────────────────────────────────────────────
   // Phase 58: derive role from the stable playerId (survives reconnect).
-  const role: "lander" | "owner" | "spectator" = start ? deriveRoleStable(start, myPlayerId()) : "spectator";
+  const role: "lander" | "owner" | "spectator" = start ? deriveRoleStable(start, myPlayerId(), socket.id ?? "") : "spectator";
   const arena = start ? arenaFor(start) : ARENA_DEFAULT;
   const names: Record<DuelRole, string> = {
     lander: start?.lander.name ?? "Lander",
@@ -706,6 +756,9 @@ export function useDuel(): DuelClientState {
     outcome,
     countdownMsLeft: renderState?.countdownMsLeft ?? 0,
     roundMsLeft: renderState?.roundMsLeft ?? 0,
+    selfAmmo: renderState?.selfAmmo ?? WEAPONS.rifle.ammo,
+    selfMagSize: renderState?.selfMagSize ?? WEAPONS.rifle.ammo,
+    selfReloading: renderState?.selfReloading ?? false,
     feed,
     sendInput,
   };
@@ -729,9 +782,19 @@ function stepInputsFor(
 /** Stable (closure-free) role derivation for the render-phase assembly. Phase 58:
  *  matches the client's STABLE playerId against the combatants' playerIds (NOT
  *  socket.id — which changes on reconnect and would demote a rejoiner). */
-function deriveRoleStable(s: DuelStartMsg, playerId: string): "lander" | "owner" | "spectator" {
+function deriveRoleStable(
+  s: DuelStartMsg,
+  playerId: string,
+  socketId: string,
+): "lander" | "owner" | "spectator" {
   if (playerId && playerId === s.lander.playerId) return "lander";
   if (playerId && playerId === s.owner.playerId) return "owner";
+  // Fallback for the no-session case (e.g. the solo "Test 1v1" practice duel
+  // started from the landing page, where there's no stored playerId yet): match
+  // the LIVE socket id. Safe — a real player's stable playerId already matched
+  // above, so this never demotes a reconnecting combatant (its playerId hits).
+  if (socketId && socketId === s.lander.socketId) return "lander";
+  if (socketId && socketId === s.owner.socketId) return "owner";
   return "spectator";
 }
 

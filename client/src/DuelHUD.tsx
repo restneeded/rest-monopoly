@@ -48,8 +48,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { DuelChildProps } from "./DuelLayer";
 import type { RenderFighter, DuelFeedEvent } from "./useDuel";
-import { WEAPONS, type DuelRole, type WeaponKind } from "./duel-sim";
+import { type DuelRole, type WeaponKind } from "./duel-sim";
 import { duelSocket, type DuelStartMsg } from "./duelSocket";
+import { isDuelAds } from "./duelAds";
 import { TILES } from "./board";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -91,12 +92,6 @@ function weaponLabel(w: WeaponKind): string {
   return w === "rifle" ? "Rifle" : w === "launcher" ? "Launcher" : "Bat";
 }
 
-/** Display ammo for the local weapon. The hook does not surface live ammo on the
- *  render fighter (the wire omits it — it's prediction bookkeeping), so we show
- *  the weapon's magazine capacity as the canonical figure; melee is unlimited. */
-function weaponAmmo(w: WeaponKind): number {
-  return WEAPONS[w].ammo;
-}
 
 /** The best rent figure to put "at stake" for a tile, given only the static
  *  catalog (live house count isn't on the duel contract). Prefer the monopoly
@@ -222,9 +217,13 @@ export function DuelHUD(props: DuelHUDProps): JSX.Element | null {
         <div className="duel-weapon" aria-label="Current weapon">
           <span className="duel-weapon-name">{weaponLabel(selfWeapon)}</span>
           <span
-            className={`duel-weapon-ammo ${selfWeapon === "melee" ? "is-inf" : ""}`}
+            className={`duel-weapon-ammo ${selfWeapon === "melee" ? "is-inf" : ""} ${duel.selfReloading ? "is-reloading" : ""}`}
           >
-            {selfWeapon === "melee" ? "∞" : weaponAmmo(selfWeapon)}
+            {selfWeapon === "melee"
+              ? "∞"
+              : duel.selfReloading
+                ? "RELOADING"
+                : `${duel.selfAmmo} / ${duel.selfMagSize}`}
           </span>
         </div>
       )}
@@ -575,9 +574,27 @@ function HitFeedback(props: {
 function DynamicCrosshair({ firing }: { firing: boolean }): JSX.Element {
   const reduced = prefersReducedMotion();
   const [spread, setSpread] = useState(0);
+  const [aiming, setAiming] = useState(false);
   const spreadRef = useRef(0);
   const prevFiring = useRef(false);
   const rafRef = useRef<number>(0);
+
+  // Poll the client-local ADS signal and toggle the sighted reticle. Cheap
+  // bool compare each frame; setState only fires on an actual aim transition.
+  useEffect(() => {
+    let raf = 0;
+    let prev = false;
+    const poll = () => {
+      const on = isDuelAds();
+      if (on !== prev) {
+        prev = on;
+        setAiming(on);
+      }
+      raf = requestAnimationFrame(poll);
+    };
+    raf = requestAnimationFrame(poll);
+    return () => cancelAnimationFrame(raf);
+  }, []);
 
   // Inject a kick on the rising edge of `firing`. Under reduced motion we keep a
   // static reticle (no bloom/decay churn) — the crosshair stays centered.
@@ -615,7 +632,7 @@ function DynamicCrosshair({ firing }: { firing: boolean }): JSX.Element {
 
   return (
     <div
-      className="duel-crosshair"
+      className={`duel-crosshair${aiming ? " is-ads" : ""}`}
       style={{ ["--spread" as string]: `${spread.toFixed(1)}px` }}
       aria-hidden
     >

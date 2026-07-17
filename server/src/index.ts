@@ -3316,8 +3316,9 @@ io.on("connection", (socket: Socket) => {
   // runtime even sees it (the pure sim re-sanitizes too — defense in depth).
   // The runtime coalesces latest-wins and rejects stale seqs internally.
   socket.on("duel:input", (payload) => {
-    const code = playerSockets.get(socket.id);
-    if (!code) return;
+    // Normal duels route via the player's room; a solo PRACTICE duel ("Test 1v1")
+    // has no room and is keyed by the socket's own id, so fall back to that.
+    const code = playerSockets.get(socket.id) ?? socket.id;
     const runtime = activeDuels.get(code);
     if (!runtime) return;
     // Bind the input to a combatant role; spectator/foreign inputs are dropped.
@@ -3326,6 +3327,61 @@ io.on("connection", (socket: Socket) => {
     const input = sanitizeDuelInput(payload);
     if (!input) return;
     runtime.applyInput(role, input);
+  });
+
+  // -------- Solo PRACTICE duel ("Test 1v1" on the landing page) --------
+  // A real DuelRuntime vs a STATIONARY bot owner, keyed by THIS socket (its own
+  // Socket.IO room), so it needs no lobby/gameState and never touches the rent or
+  // turn engine. `practice: true` disables the forfeit watchdogs so the lone
+  // player can take their time; it still ends on hp / round-timeout / hard-cap /
+  // explicit leave / disconnect. One per socket, and it shares the global
+  // concurrency budget with real duels.
+  socket.on("duel:practice", (_payload, ack) => {
+    const cb = typeof ack === "function" ? ack : () => {};
+    if (activeDuels.has(socket.id)) return cb({ ok: false, error: "Already in a practice duel" });
+    if (activeDuels.size >= DUEL_MAX_CONCURRENT) return cb({ ok: false, error: "Server busy — try again shortly" });
+
+    const botId = `bot:${socket.id}`;
+    const landerC: Combatant = { role: "lander", socketId: socket.id, playerId: socket.id };
+    const ownerC: Combatant = { role: "owner", socketId: botId, playerId: botId };
+    const ownerMaxHp = ownerSpawnHp(undefined, 0); // bare-lot dummy HP
+
+    const runtime = new DuelRuntime({
+      io,
+      roomCode: socket.id, // broadcast to the caller's own socket room
+      lander: landerC,
+      owner: ownerC,
+      landerMaxHp: DUEL_LANDER_HP,
+      ownerMaxHp,
+      seed: hashRoomSeed(socket.id),
+      practice: true,
+      // No rent, no turn engine: the runtime already emitted duel:event{end}; the
+      // client returns to the landing page on its own (or via duel:practice-leave).
+      onResolve: () => {},
+    });
+    activeDuels.set(socket.id, runtime);
+
+    // The room-level start message the client's useDuel needs to spawn the arena
+    // and derive its role (mirrors beginDuel's emit; no rent for practice).
+    io.to(socket.id).emit("duel:start", {
+      seq: 0,
+      roomCode: socket.id,
+      tileIdx: 0,
+      propertyName: "Training Yard",
+      arenaId: runtime.arenaId,
+      rent: 0,
+      lander: { socketId: socket.id, playerId: socket.id, name: "You", maxHp: runtime.landerMaxHp },
+      owner: { socketId: botId, playerId: botId, name: "Training Dummy", maxHp: runtime.ownerMaxHp, houses: 0 },
+    });
+    cb({ ok: true });
+  });
+
+  // Leave a practice duel early (the "Exit" button). Idempotent — safe if the
+  // duel already resolved (teardownDuel no-ops on an unknown key).
+  socket.on("duel:practice-leave", (_payload, ack) => {
+    const cb = typeof ack === "function" ? ack : () => {};
+    teardownDuel(socket.id);
+    cb({ ok: true });
   });
 
   // -------- DEBUG: force position (dev only) --------
@@ -3585,6 +3641,9 @@ io.on("connection", (socket: Socket) => {
 
   socket.on("disconnect", (reason) => {
     console.log(`[socket] disconnected id=${socket.id} reason=${reason}`);
+    // Tear down any solo practice duel this socket owned (keyed by socket.id) so
+    // its 30 Hz timer never outlives the connection. No-op for normal players.
+    teardownDuel(socket.id);
     removePlayerFromRoom(io, socket.id);
   });
 });

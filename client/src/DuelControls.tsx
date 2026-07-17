@@ -37,6 +37,7 @@ import { useEffect, useRef, useState } from "react";
 import type { DuelChildProps } from "./DuelLayer";
 import type { WeaponKind } from "./duel-sim";
 import { WEAPON_ORDER } from "./duel-sim";
+import { setDuelAds } from "./duelAds";
 import "./duelControls.css";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -68,6 +69,9 @@ interface InputIntent {
   lookDY: number;
   jump: boolean; // edge: set true on a jump press, cleared after one flush
   fire: boolean; // level: held state
+  ads: boolean; // level: aim-down-sights held
+  sprint: boolean; // level: sprint held
+  reload: boolean; // edge: set on an R press, cleared after one flush
   switchWeapon: WeaponKind | null; // edge: a pending switch request, cleared on flush
   /** True while any input changed since the last flush — lets us skip dead frames. */
   dirty: boolean;
@@ -81,6 +85,9 @@ function freshIntent(): InputIntent {
     lookDY: 0,
     jump: false,
     fire: false,
+    ads: false,
+    sprint: false,
+    reload: false,
     switchWeapon: null,
     dirty: false,
   };
@@ -142,17 +149,21 @@ export function DuelControls(props: DuelControlsProps): JSX.Element | null {
           lookDY,
           jump: it.jump,
           fire: it.fire,
+          ads: it.ads,
+          sprint: it.sprint,
+          reload: it.reload,
           switchWeapon: it.switchWeapon,
         });
-        // Consume the per-frame edges/deltas; KEEP level state (move/fire) so a
-        // held key/stick keeps driving the next frame. Stays dirty while held so
-        // the hook receives a continuous stream until release.
+        // Consume the per-frame edges/deltas; KEEP level state (move/fire/ads/
+        // sprint) so a held key/stick keeps driving the next frame. Stays dirty
+        // while any is held so the hook receives a continuous stream until release.
         it.lookDX = 0;
         it.lookDY = 0;
         it.jump = false;
+        it.reload = false;
         it.switchWeapon = null;
         const stillHeld =
-          it.moveX !== 0 || it.moveZ !== 0 || it.fire;
+          it.moveX !== 0 || it.moveZ !== 0 || it.fire || it.ads || it.sprint;
         it.dirty = stillHeld;
       }
       raf = requestAnimationFrame(flush);
@@ -169,6 +180,7 @@ export function DuelControls(props: DuelControlsProps): JSX.Element | null {
   useEffect(() => {
     if (!canAct) {
       intent.current = freshIntent();
+      setDuelAds(false);
     }
   }, [canAct]);
 
@@ -221,6 +233,15 @@ function DesktopControls({ intent, canActRef, weaponRef }: ModalityProps): JSX.E
     };
 
     const onMouseDown = (e: MouseEvent) => {
+      if (e.button === 2) {
+        // Right button = aim-down-sights (hold).
+        if (document.pointerLockElement != null && canActRef.current) {
+          it.ads = true;
+          it.dirty = true;
+          setDuelAds(true);
+        }
+        return;
+      }
       if (e.button !== 0) return; // left button = fire
       if (document.pointerLockElement == null) {
         // First click grabs the lock; don't also fire on that click.
@@ -232,10 +253,18 @@ function DesktopControls({ intent, canActRef, weaponRef }: ModalityProps): JSX.E
       it.dirty = true;
     };
     const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 2) {
+        it.ads = false;
+        it.dirty = true;
+        setDuelAds(false);
+        return;
+      }
       if (e.button !== 0) return;
       it.fire = false;
       it.dirty = true;
     };
+    // Suppress the right-click context menu so RMB can drive ADS.
+    const onContextMenu = (e: MouseEvent) => e.preventDefault();
 
     const onWheel = (e: WheelEvent) => {
       if (document.pointerLockElement == null || !canActRef.current) return;
@@ -262,6 +291,9 @@ function DesktopControls({ intent, canActRef, weaponRef }: ModalityProps): JSX.E
         case "Space":
           e.preventDefault();
           it.jump = true; it.dirty = true; break;
+        case "ShiftLeft":
+        case "ShiftRight": it.sprint = true; it.dirty = true; break;
+        case "KeyR": it.reload = true; it.dirty = true; break;
         case "Digit1": it.switchWeapon = "rifle"; it.dirty = true; break;
         case "Digit2": it.switchWeapon = "launcher"; it.dirty = true; break;
         case "Digit3": it.switchWeapon = "melee"; it.dirty = true; break;
@@ -274,6 +306,8 @@ function DesktopControls({ intent, canActRef, weaponRef }: ModalityProps): JSX.E
         case "KeyA": keys.a = false; recompute(); break;
         case "KeyS": keys.s = false; recompute(); break;
         case "KeyD": keys.d = false; recompute(); break;
+        case "ShiftLeft":
+        case "ShiftRight": it.sprint = false; it.dirty = true; break;
         default: break;
       }
     };
@@ -282,6 +316,7 @@ function DesktopControls({ intent, canActRef, weaponRef }: ModalityProps): JSX.E
     document.addEventListener("mousemove", onMouseMove);
     document.addEventListener("mousedown", onMouseDown);
     document.addEventListener("mouseup", onMouseUp);
+    window.addEventListener("contextmenu", onContextMenu);
     window.addEventListener("wheel", onWheel, { passive: false });
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
@@ -291,9 +326,11 @@ function DesktopControls({ intent, canActRef, weaponRef }: ModalityProps): JSX.E
       document.removeEventListener("mousemove", onMouseMove);
       document.removeEventListener("mousedown", onMouseDown);
       document.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("contextmenu", onContextMenu);
       window.removeEventListener("wheel", onWheel);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      setDuelAds(false); // never leave ADS stuck on when the controls unmount
       // Release the lock when the duel tears this component down.
       if (document.pointerLockElement != null) document.exitPointerLock?.();
     };
@@ -310,8 +347,8 @@ function DesktopControls({ intent, canActRef, weaponRef }: ModalityProps): JSX.E
         className="duel-lock-hint"
         onClick={() => document.querySelector("canvas")?.requestPointerLock?.()}
       >
-        Click to aim · <strong>WASD</strong> move · <strong>Space</strong> jump ·{" "}
-        <strong>1/2/3</strong> weapon
+        Click to lock · <strong>WASD</strong> move · <strong>Space</strong> jump ·{" "}
+        <strong>RMB</strong> aim · <strong>R</strong> reload
       </button>
     </div>
   );

@@ -24,6 +24,7 @@ import { useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
 import { getSocket, loadSession, saveSession, clearSession } from "./socket";
 import { Landing } from "./Landing";
 import { Lobby } from "./Lobby";
+import { requestPractice } from "./duelPractice";
 import { getDicePhaseMs } from "./anim";
 import { HOP_MS } from "./anim";
 import {
@@ -136,6 +137,10 @@ function labelForDelta(p: GamePlayer, delta: number, events: string[]): string {
 export default function App() {
   const [view, setView] = useState<View>("landing");
   const [room, setRoom] = useState<Room | null>(null);
+  // Solo "Test 1v1" practice duel: true once a practice duel is requested (drops
+  // straight into the Rent Gulag arena, no lobby). Mounts DuelLayer + hides the
+  // landing form; cleared on Exit. See onTestDuel / onExitPractice.
+  const [practice, setPractice] = useState(false);
 
   // Phase 26: ?winsim=1 — locally render the win celebration without a real game.
   useEffect(() => {
@@ -415,6 +420,46 @@ export default function App() {
       },
     );
   };
+
+  // Solo "Test 1v1": drop straight into a practice duel vs a stationary dummy
+  // (keyed by this socket — no room). We DON'T emit here: flipping `practice`
+  // mounts the lazy DuelLayer, and useDuel fires the actual "duel:practice"
+  // request once it's listening (so the server's one-shot duel:start can't be
+  // missed — see duelPractice.ts). The callback only fires on failure.
+  const onTestDuel = () => {
+    setError(null);
+    requestPractice((ok, err) => {
+      if (!ok) {
+        setPractice(false);
+        setError(err ?? "Could not start practice duel");
+      }
+    });
+    setPractice(true);
+  };
+
+  const onExitPractice = () => {
+    getSocket().emit("duel:practice-leave", {}, () => {});
+    setPractice(false);
+  };
+
+  // While in a practice duel, return to the landing page shortly after it ends
+  // (the player killed the dummy, or the round timed out) — the delay lets the
+  // outcome card show first (matches useDuel's DUEL_OUTCOME_DISPLAY_MS).
+  useEffect(() => {
+    if (!practice) return;
+    const socket = getSocket();
+    let backTimer: ReturnType<typeof setTimeout> | undefined;
+    const onEnd = (ev: { kind?: string }) => {
+      if (ev?.kind !== "end") return;
+      if (backTimer) clearTimeout(backTimer);
+      backTimer = setTimeout(() => setPractice(false), 4500);
+    };
+    socket.on("duel:event", onEnd);
+    return () => {
+      if (backTimer) clearTimeout(backTimer);
+      socket.off("duel:event", onEnd);
+    };
+  }, [practice]);
 
   // Phase 32: token picker — server pulls colour into lockstep with the
   // chosen piece, so we don't send a colour from the client. The legacy
@@ -815,7 +860,7 @@ export default function App() {
         </div>
       )}
 
-      {view === "landing" && !reconnecting && (
+      {view === "landing" && !reconnecting && !practice && (
         <div className="overlay">
           <Landing
             initialName={initialName}
@@ -824,6 +869,7 @@ export default function App() {
             error={error}
             onCreate={onCreate}
             onJoin={onJoin}
+            onTestDuel={onTestDuel}
           />
         </div>
       )}
@@ -842,16 +888,30 @@ export default function App() {
         </div>
       )}
 
+      {/* Phase 55b: Rent Gulag duel overlay — self-activates on duel:start,
+          renders null otherwise. Lazy so three loads only when it fires. Mounted
+          once here (not inside the in-game block) so it also covers the solo
+          "Test 1v1" practice duel started from the landing page. Phase 59: outer
+          error boundary so a duel-module throw can never take the whole app down. */}
+      {((view === "in-game" && room && room.gameState) || practice) && (
+        <DuelErrorBoundary label="DuelLayer">
+          <Suspense fallback={null}><DuelLayer /></Suspense>
+        </DuelErrorBoundary>
+      )}
+      {/* Exit affordance for the solo practice duel (press Esc first to free the
+          cursor if the pointer is locked, then click). */}
+      {practice && (
+        <button
+          className="btn btn-secondary"
+          onClick={onExitPractice}
+          style={{ position: "fixed", top: 12, right: 12, zIndex: 100000 }}
+        >
+          ✕ Exit
+        </button>
+      )}
+
       {view === "in-game" && room && room.gameState && (
         <>
-          {/* Phase 55b: Rent Gulag duel overlay — self-activates on duel:start,
-              renders null otherwise. Lazy so three loads only when it fires.
-              Phase 59: outer error boundary so a duel-module throw can never take
-              the whole app down (the board keeps running). */}
-          <DuelErrorBoundary label="DuelLayer">
-            <Suspense fallback={null}><DuelLayer /></Suspense>
-          </DuelErrorBoundary>
-
           <Suspense fallback={null}><MoneyFlow gameState={room.gameState} /></Suspense>
 
           {/* HudTintBridge (day/night CSS var) runs on both; the draggable
